@@ -100,6 +100,20 @@ app.get('/api/health', wrap(async (_req, res) => { await pool.query('SELECT 1');
 app.get('/api/providers', (_req, res) => res.json({ football: { name: 'API-Football', configured: footballConfigured() }, upcoming: 'SportyBet available fixtures', live: 'SportyBet in-play fixtures' }));
 app.get('/api/fixtures', wrap(async (req, res) => res.json(await loadSportyBoard(requestDate(req)))));
 app.get('/api/fixtures/live', wrap(async (_req, res) => res.json(await loadSportyLive())));
+app.get('/api/live/:id/odds', wrap(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const fixture = fixtures.get(req.params.id);
+  if (fixture?.provider !== 'sportybet' || fixture.state !== 'in'
+      || !(Date.now() - Date.parse(fixture.observedAt) < 90000)) {
+    return res.status(409).json({ error: 'Refresh live fixtures for updated odds.' });
+  }
+  try {
+    res.json({ prices: await sportyBet.liveOdds(fixture) });
+  } catch (error) {
+    console.warn('Live odds:', error.message);
+    res.status(502).json({ error: 'SportyBet odds temporarily unavailable.' });
+  }
+}));
 app.get('/api/live/:id', wrap(async (req, res) => {
   const fixture = fixtures.get(req.params.id);
   if (!fixture) return res.status(404).json({ error: 'Reload the fixture list before requesting live analysis.' });

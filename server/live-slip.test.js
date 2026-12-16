@@ -8,7 +8,7 @@ for (const sport of ['soccer', 'basketball']) {
   test(sport + ' live estimates map to exact, unsettled regulation markets', async () => {
     const now = Date.now();
     const soccer = sport === 'soccer';
-    const fixture = { id: 'sportybet:sr:match:1', sport, state: 'in', league: 'Euro',
+    const fixture = { id: 'sportybet:sr:match:1', providerId: 'sr:match:1', sport, state: 'in', league: 'Euro',
       home: 'Alpha', away: 'Beta', homeScore: soccer ? 1 : 40, awayScore: soccer ? 0 : 39,
       period: soccer ? 'H2' : 'Q2', clock: soccer ? '60:00' : '18:00',
       kickoff: new Date(now - 3600000).toISOString(), observedAt: new Date(now).toISOString() };
@@ -36,6 +36,7 @@ for (const sport of ['soccer', 'basketball']) {
           : { shareCode: 'TEST01', outcomes: [event], unavailableOutcomes: [], deadline: now + 60000 };
         return { ok: true, json: async () => ({ bizCode: 10000, data }) };
       } });
+      assert.deepEqual(await booking.liveOdds(fixture), { [estimate.id]: 1.8 });
       assert.equal((await booking.book([pick])).selections[0].id, estimate.id);
       market.specifier = 'total=999.5';
       await assert.rejects(booking.book([pick]), /does not currently offer/);
@@ -44,3 +45,30 @@ for (const sport of ['soccer', 'basketball']) {
     }
   });
 }
+
+test('live prices ignore suspended, duplicate, overtime and wrong-fixture offers and share requests', async () => {
+  const fixture = { id: 'sportybet:sr:match:1', providerId: 'sr:match:1', sport: 'basketball',
+    home: 'Alpha', away: 'Beta', kickoff: '2026-12-16T10:00:00Z' };
+  const market = { id: '18', product: 1, status: 0, name: 'Over/Under', specifier: 'total=165.5',
+    outcomes: [{ id: '1', desc: 'Under 165.5', odds: '1.91', isActive: 1 }] };
+  const event = { eventId: fixture.providerId, sport: { id: 'sr:sport:2' }, homeTeamName: 'Alpha',
+    awayTeamName: 'Beta', estimateStartTime: Date.parse(fixture.kickoff), status: 1, markets: [market] };
+  let calls = 0, time = 0;
+  const provider = createSportyBetBooking({ now: () => time, fetcher: async () => {
+    calls++;
+    return { ok: true, json: async () => ({ bizCode: 10000, data: structuredClone(event) }) };
+  } });
+  const results = await Promise.all([provider.liveOdds(fixture), provider.liveOdds(fixture)]);
+  assert.equal(calls, 1);
+  assert.deepEqual(results[0], { [fixture.id + ':live:under165.5']: 1.91 });
+  for (const markets of [[market, market], [{ ...market, banned: true }], [{ ...market, id: '225' }],
+    [{ ...market, outcomes: [{ ...market.outcomes[0], isActive: 0 }] }]]) {
+    time += 16000;
+    event.markets = markets;
+    assert.deepEqual(await provider.liveOdds(fixture), {});
+  }
+  event.markets = [market];
+  event.eventId = 'sr:match:2';
+  time += 16000;
+  assert.deepEqual(await provider.liveOdds(fixture), {});
+});

@@ -41,6 +41,14 @@
 .live-fixture-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); }
 .live-score .kickoff { margin: 6px 0 0; }
 
+.live-estimate-price {
+  display: block;
+  margin-top: 4px;
+  color: #075b3e;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
 .live-estimate .add-pick { flex: none; min-height: 36px; padding: 8px 12px; white-space: nowrap; }
 .live-estimate .add-pick[aria-pressed="true"] { color: #075b3e; background: #e4f3ea; }
 .inplay-panel .live-call {

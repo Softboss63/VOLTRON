@@ -122,7 +122,7 @@ function matchOutcome(event, pick, specification) {
         market.banned === true || Number(market.status) !== 0 || (market.specifier || '') !== specifier) return [];
     return (market.outcomes || []).filter(outcome => outcome.desc === label && Number(outcome.isActive) === 1 &&
       Number.isFinite(Number(outcome.odds)) && Number(outcome.odds) > 1 && /^\d+$/.test(outcome.id))
-      .map(outcome => ({ eventId: event.eventId, marketId, specifier, outcomeId: String(outcome.id), product }));
+      .map(outcome => ({ eventId: event.eventId, marketId, specifier, outcomeId: String(outcome.id), product, odds: Number(outcome.odds) }));
   });
   return matches.length === 1 ? matches[0] : null;
 }
@@ -146,6 +146,7 @@ function verify(booking, selections) {
 
 export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {}) {
   const catalogs = new Map();
+  const quotes = new Map();
 
   async function request(route, params, payload) {
     const url = new URL(route, baseUrl);
@@ -191,6 +192,34 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
       if (catalogs.get(key)?.work === work) catalogs.delete(key);
       throw error;
     }
+  }
+
+  // Fetch details only for expanded cards. Booking still rechecks the event independently.
+  async function liveOdds(fixture) {
+    const key = fixture.providerId;
+    const start = now();
+    for (const [id, entry] of quotes) if (entry.expires <= start) quotes.delete(id);
+    if (!quotes.has(key)) {
+      const work = request('factsCenter/event', { eventId: key });
+      quotes.set(key, { work, expires: start + 15000 });
+    }
+    const event = await quotes.get(key).work;
+    const checked = matchFixture({ ...fixture, kind: 'live' }, [event], now());
+    const prices = {};
+    if (!checked || checked.eventId !== key) return prices;
+    const keys = new Set(fixture.sport === 'soccer' ? ['btts'] : []);
+    for (const market of event.markets || []) {
+      if (String(market.id) !== '18') continue;
+      const line = /^total=(\d+\.5)$/.exec(market.specifier)?.[1];
+      if (line) { keys.add('over' + line); keys.add('under' + line); }
+    }
+    for (const suffix of keys) {
+      const id = fixture.id + ':live:' + suffix;
+      const pick = { id, sport: fixture.sport, kind: 'live' };
+      const outcome = matchOutcome(checked, pick, marketFor(pick));
+      if (outcome) prices[id] = outcome.odds;
+    }
+    return prices;
   }
 
   async function book(picks) {
@@ -407,5 +436,5 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
       fixtures, errors: [], source: 'SportyBet live fixtures', fetchedAt: new Date(now()).toISOString(), timezone: 'Africa/Lagos' };
   }
 
-  return { book, daily, live, inspect, check };
+  return { book, daily, live, liveOdds, inspect, check };
 }

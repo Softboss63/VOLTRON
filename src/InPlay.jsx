@@ -31,6 +31,39 @@ function SoccerForecast({ prediction }) {
   </>;
 }
 
+function LiveEstimates({ fixtureId, children }) {
+  const [open, setOpen] = useState(false);
+  const [prices, setPrices] = useState(null);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    let timer;
+    async function refresh() {
+      try {
+        const response = await fetch('/api/live/' + encodeURIComponent(fixtureId) + '/odds', {
+          signal: controller.signal, cache: 'no-store',
+        });
+        if (!response.ok) throw new Error('Odds unavailable');
+        const result = await response.json();
+        if (!controller.signal.aborted) setPrices(result.prices || {});
+      } catch {
+        if (!controller.signal.aborted) setPrices({});
+      }
+      if (!controller.signal.aborted) timer = setTimeout(refresh, 15000);
+    }
+    refresh();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [open, fixtureId]);
+  return <details onToggle={event => {
+    setOpen(event.currentTarget.open);
+    if (!event.currentTarget.open) setPrices(null);
+  }}>
+    <summary>More goal and total estimates</summary>
+    <p className="model-note">SportyBet decimal odds · refreshed every 15s. One pick per match. Prices are rechecked at booking.</p>
+    {children(prices)}
+  </details>;
+}
+
 export default function InPlay({ fixture, onStatusChange, onAddPick, selected, saving }) {
   const [data, setData] = useState(null), [error, setError] = useState(''), [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -72,12 +105,16 @@ export default function InPlay({ fixture, onStatusChange, onAddPick, selected, s
     : ['shots', 'fieldGoals', 'freeThrows', 'rebounds', 'offensiveRebounds', 'turnovers', 'fouls'];
   const action = market => selected?.id === market.id ? 'Remove' : selected ? 'Replace pick' : 'Add to slip';
   const choose = market => onAddPick({ ...market, kind: 'live' });
-  const showMarket = m => {
+  const showMarket = (m, prices) => {
+    const price = prices?.[m.id];
     const available = data.bookingMarkets?.some(market => market.id === m.id);
     const saved = selected?.id === m.id;
     const label = available || saved ? action(m) : 'Unavailable';
     return <div className="prediction-row live-estimate" key={m.id}>
-      <div><strong>{m.label}</strong><small>{m.probability.toFixed(1)}% model estimate</small></div>
+      <div><strong>{m.label}</strong><small>{m.probability.toFixed(1)}% model estimate</small>
+        <span className="live-estimate-price">{Number.isFinite(price) ? 'Odds ' + price.toFixed(2)
+          : prices === null ? 'Loading odds…' : 'Odds unavailable'}</span>
+      </div>
       <button type="button" className="add-pick" aria-pressed={saved} aria-label={label + ': ' + m.label}
         disabled={saving || !onAddPick || (!available && !saved)} onClick={() => choose(m)}>{label}</button>
     </div>;
@@ -100,10 +137,9 @@ export default function InPlay({ fixture, onStatusChange, onAddPick, selected, s
       </div>}
       {p.kind === 'bookmaker-fallback' ? <p role="status">No score prediction: a reliable regulation score and clock are required. Only bookmaker odds are available.</p> : fixture.sport === 'soccer' ? <SoccerForecast prediction={p}/>
         : <div className="live-projection"><span>Projected regulation score</span><strong>{Math.round(p.expectedFinal.home)} – {Math.round(p.expectedFinal.away)}</strong><small>Model’s central 80% total range: {p.totalRange.lower}–{p.totalRange.upper} points</small></div>}
-      {p.clock && <details><summary>More goal and total estimates</summary>
-        <p className="model-note">One pick per match. SportyBet availability is checked when you generate a code.</p>
-        {markets.filter(m => m !== nextGoal && ['totals', 'goals'].includes(m.category)).map(showMarket)}
-      </details>}
+      {p.clock && <LiveEstimates fixtureId={fixture.id}>
+        {prices => markets.filter(m => m !== nextGoal && ['totals', 'goals'].includes(m.category)).map(m => showMarket(m, prices))}
+      </LiveEstimates>}
     </>}
     {fixture.sport === 'soccer' && <section className="live-bet-market" aria-label="SportyBet live odds">
       <div className="live-bet-heading"><strong>Live 1X2 odds</strong><small>SportyBet · refresh before booking</small></div>
