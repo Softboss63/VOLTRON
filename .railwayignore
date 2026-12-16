@@ -1,0 +1,9 @@
+.env*
+node_modules/
+.npm-cache/
+node-v*/
+node-runtime.tar.gz
+dist/
+server/data/
+.vscode/
+.git/

@@ -1,0 +1,8 @@
+*
+!package.json
+!package-lock.json
+!src/
+!index.html
+!vite.config.js
+!server/
+server/data/

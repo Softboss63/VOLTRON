@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.npm-cache/
+node-v*/
+node-runtime.tar.gz
+.env
+.env.*
+!.env.example
+server/data/football-usage.json*
+server/data/slips.json*
+server/data/picks.json*

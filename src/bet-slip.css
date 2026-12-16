@@ -1,0 +1,22 @@
+/* Generated using AppDeploy UI skill */
+.sporty-slip {
+  margin: 0 0 0 auto;
+  border: 0;
+  max-width: 100%;
+  max-height: 100dvh;
+  height: 100dvh;
+  color: var(--ink);
+}
+.sporty-slip::backdrop { background: rgba(7, 21, 34, .35); }
+.sporty-slip .drawer-header p { margin: 0; color: #50645b; font-size: 13px; }
+.slip-selections { margin: 0; padding: 0; list-style: none; }
+.sporty-slip .drawer-pick p { margin: 5px 0; font-size: 14px; }
+.sporty-slip .remove-pick { align-self: flex-start; color: #50645b; font-size: 13px; }
+.slip-hint, .slip-error { font-size: 13px; line-height: 1.5; }
+.slip-hint { color: #50645b; }
+.slip-error { color: #922c24; }
+.slip-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; font-size: 13px; }
+.slip-actions a { color: #19634f; font-weight: 600; }
+.live-outcomes button { justify-self: start; }
+.selection-action { display: flex; align-items: center; gap: 8px; }
+.selection-action .add-pick { margin-left: auto; }
