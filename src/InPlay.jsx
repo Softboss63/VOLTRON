@@ -54,13 +54,14 @@ function LiveEstimates({ fixtureId, children }) {
     refresh();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [open, fixtureId]);
-  return <details onToggle={event => {
+  return <details className="live-estimates" onToggle={event => {
     setOpen(event.currentTarget.open);
     if (!event.currentTarget.open) setPrices(null);
   }}>
     <summary>More goal and total estimates</summary>
-    <p className="model-note">SportyBet decimal odds · refreshed every 15s. One pick per match. Prices are rechecked at booking.</p>
+    <div className="estimate-heading"><strong>SportyBet decimal odds</strong><span>Updates every 15s</span></div>
     {children(prices)}
+    <p className="model-note">One pick per match. Prices are rechecked at booking.</p>
   </details>;
 }
 
@@ -111,10 +112,10 @@ export default function InPlay({ fixture, onStatusChange, onAddPick, selected, s
     const saved = selected?.id === m.id;
     const label = available || saved ? action(m) : 'Unavailable';
     return <div className="prediction-row live-estimate" key={m.id}>
-      <div><strong>{m.label}</strong><small>{m.probability.toFixed(1)}% model estimate</small>
-        <span className="live-estimate-price">{Number.isFinite(price) ? 'Odds ' + price.toFixed(2)
-          : prices === null ? 'Loading odds…' : 'Odds unavailable'}</span>
-      </div>
+      <div><strong>{m.label}</strong><small>{m.probability.toFixed(1)}% model estimate</small></div>
+      {Number.isFinite(price)
+        ? <span className="live-estimate-price"><span>Odds</span>{price.toFixed(2)}</span>
+        : <span className="estimate-missing">{prices === null ? 'Loading odds…' : 'Odds unavailable'}</span>}
       <button type="button" className="add-pick" aria-pressed={saved} aria-label={label + ': ' + m.label}
         disabled={saving || !onAddPick || (!available && !saved)} onClick={() => choose(m)}>{label}</button>
     </div>;
