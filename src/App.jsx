@@ -9,8 +9,6 @@ import { matchStage } from './match-stage.js';
 import Auth from './Auth.jsx';
 import './auth.css';
 
-let legacySlipId = localStorage.getItem('voltron-slip-id');
-if (!legacySlipId) { legacySlipId = crypto.randomUUID(); localStorage.setItem('voltron-slip-id', legacySlipId); }
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(new Date());
 const emptyBoard = { fixtures: [], errors: [] };
 const emptyDaily = { predictions: {}, job: { state: 'idle' } };
@@ -38,7 +36,7 @@ export default function App() {
     try { localStorage.setItem('voltron-active-workspace', page); } catch { /* Storage can be disabled. */ }
   }, [page]);
   const api = useCallback(async (url, options = {}) => {
-    const headers = { 'Content-Type': 'application/json', ...(user ? { 'X-Slip-ID': user.id } : {}), ...options.headers };
+    const headers = { 'Content-Type': 'application/json', ...options.headers };
     const response = await fetch(url, { ...options, credentials: 'same-origin', headers });
     const data = await response.json();
     if (response.status === 401 && user) { setUser(null); setPicks([]); }
@@ -149,7 +147,7 @@ export default function App() {
   }
   async function logout() {
     try {
-      const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      const response = await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } });
       if (!response.ok) throw new Error('Could not reach the account service. You are still signed in.');
       setUser(null); setPicks([]); setDrawer(false); setAuthOpen(false); setPage('live'); setMessage('You’re logged out.');
     } catch (error) { setMessage(error.message); }
@@ -237,7 +235,7 @@ export default function App() {
       <footer><a href="https://www.sportybet.com/ng/" target="_blank" rel="noreferrer">SportyBet live fixtures ↗</a><span>Scores refresh every 30 seconds · Dates and times: Africa/Lagos</span></footer>
     </>}</main>
     <BetSlip open={drawer} picks={picks} api={api} onClose={() => setDrawer(false)} onRemove={save} saving={saving}/>
-    {authOpen && <Auth key={authMode} initialMode={authMode} onAuthenticated={account => { setUser(account); setAuthOpen(false); setMessage('You’re signed in.'); }} onClose={() => setAuthOpen(false)} legacySlipId={legacySlipId}/>}
+    {authOpen && <Auth key={authMode} initialMode={authMode} onAuthenticated={account => { setUser(account); setAuthOpen(false); setMessage('You’re signed in.'); }} onClose={() => setAuthOpen(false)}/>}
     {message && <div className="toast" role="status" onClick={() => setMessage('')}>{message} · Dismiss</div>}
   </div>;
 }

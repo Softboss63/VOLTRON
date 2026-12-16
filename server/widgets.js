@@ -14,7 +14,7 @@ export function widgetRouter(fixtures) {
       <p>Official API-Sports match details. Data is cached for up to one hour to conserve the free-plan quota; this is not a live score stream.</p>
       <api-sports-widget data-type="config" data-sport="football" data-key="" data-url-football="/api/widgets/football/" data-theme="white" data-lang="en" data-refresh="3600" data-show-error="true" data-show-logos="true" data-game-tab="statistics"></api-sports-widget>
       <api-sports-widget data-type="game" data-game-id="${fixture.footballId}"></api-sports-widget>
-      <script type="module">document.querySelector('api-sports-widget[data-type="config"]').setAttribute('data-url-football', new URL('/api/widgets/football/', location.origin).href); import('https://widgets.api-sports.io/3.1.0/widgets.js').catch(() => { document.body.append('Match widget could not load. Please retry.'); });</script>
+      <script nonce="${res.locals.nonce}" type="module">document.querySelector('api-sports-widget[data-type="config"]').setAttribute('data-url-football', new URL('/api/widgets/football/', location.origin).href); import('https://widgets.api-sports.io/3.1.0/widgets.js').catch(() => { document.body.append('Match widget could not load. Please retry.'); });</script>
     </body></html>`);
   });
   router.get('/football/*', async (req, res) => {
@@ -26,7 +26,7 @@ export function widgetRouter(fixtures) {
       if (![...fixtures.values()].some(f => f.sport === 'soccer' && String(f.footballId) === id)) return res.status(404).json({ errors: { fixture: 'Load this fixture in Voltron first.' }, response: [] });
       const result = await footballRequest(`${endpoint}?${parameter}=${id}`);
       res.set('Cache-Control', 'private, max-age=60').json(result.payload);
-    } catch (e) { res.status(502).json({ errors: { provider: e.message }, response: [] }); }
+    } catch { res.status(502).json({ errors: { provider: 'Match details unavailable.' }, response: [] }); }
   });
   return router;
 }

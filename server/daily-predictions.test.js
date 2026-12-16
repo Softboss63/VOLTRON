@@ -29,7 +29,8 @@ test('save failure is visible and never counted as saved; later fixtures still f
   const s = setup(); s.store.save = async (_date, f, p) => { if (f.id === 'bad') throw new Error('disk unavailable'); s.rows[f.id] = p; };
   const job = s.daily.start('2026-12-01', [fixture('bad'), fixture('good')]); await s.daily.wait();
   assert.equal(job.state, 'partial'); assert.equal(job.saved, 1); assert.equal(job.failed, 1); assert.equal(job.processed, 2);
-  assert.match(job.errors.bad, /disk unavailable/);
+  assert.match(job.errors.bad, /Analysis unavailable/);
+  assert.doesNotMatch(JSON.stringify(job), /disk unavailable/);
 });
 test('database outage fails the job before computations instead of claiming success', async () => {
   const s = setup(); s.store.list = async () => { throw new Error('database offline'); };

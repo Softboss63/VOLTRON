@@ -6,3 +6,10 @@
 !vite.config.js
 !server/
 server/data/
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.sql
+**/*.log
+**/.npmrc

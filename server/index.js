@@ -1,4 +1,5 @@
 import express from 'express';
+import { secureApp, apiError } from './security.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,7 @@ import { widgetRouter } from './widgets.js';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 if (process.env.RAILWAY_ENVIRONMENT) app.set('trust proxy', 1);
+secureApp(app);
 app.use(express.json({ limit: '32kb' }));
 const fixtures = new Map(), selections = new Map();
 const feed = createLiveFeed();
@@ -258,9 +260,9 @@ app.post('/api/slips', requireUser(pool), identifySlip, bookingLimit, wrap(async
   }
 }));
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Unknown endpoint' }));
-app.use(express.static(path.join(root, '..', 'dist')));
+app.use(express.static(path.join(root, '..', 'dist'), { dotfiles: 'deny' }));
 app.get('*', (_req, res) => res.sendFile(path.join(root, '..', 'dist', 'index.html')));
-app.use((error, _req, res, _next) => { console.error(error.message); res.status(error.status || 502).json({ error: error.code ? 'Database unavailable. Check XAMPP MySQL and run database setup.' : error.message }); });
+app.use(apiError);
 const port = Number(process.env.PORT || 4000);
 const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 app.listen(port, host, () => console.log(`Voltron API http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`));

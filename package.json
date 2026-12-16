@@ -6,7 +6,7 @@
   "scripts": {
     "db:setup": "node server/database-setup.js",
     "db:check": "node server/database-setup.js --check",
-    "dev": "concurrently \"vite --host 0.0.0.0\" \"node server/index.js\"",
+    "dev": "concurrently \"vite\" \"node server/index.js\"",
     "build": "vite build",
     "test": "node --test server/*.test.js",
     "backtest": "node server/backtest.js",

@@ -7,3 +7,10 @@ dist/
 server/data/
 .vscode/
 .git/
+**/.env*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.sql
+**/*.log
+**/.npmrc

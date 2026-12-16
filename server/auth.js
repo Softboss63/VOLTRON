@@ -5,8 +5,13 @@ import { rateLimit } from 'express-rate-limit';
 
 const scrypt = promisify(scryptCallback);
 const cookieName = 'voltron_session';
-const cookieLifetimeSeconds = 60 * 60 * 24 * 365 * 10;
-const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const cookieLifetimeSeconds = 60 * 60 * 24 * 7;
+async function sessionUser(pool, token) {
+  const [rows] = await pool.execute(
+    'SELECT u.id, u.email FROM auth_sessions s JOIN auth_users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.created_at > TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP) LIMIT 1',
+    [digest(token), -cookieLifetimeSeconds]);
+  return rows[0];
+}
 
 function readCookie(req, name) {
   const cookies = String(req.headers.cookie || '').split(';');
@@ -52,26 +57,6 @@ export function authRouter(pool) {
   const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false,
     message: { error: 'Too many sign-in attempts. Wait a little while and try again.' } });
   router.use(['/signup', '/login'], loginLimit);
-  async function migrateBrowserAccount(legacyId, userId) {
-    // A browser-supplied ID is not proof of ownership of a remote ledger.
-    if (process.env.NODE_ENV === 'production') return;
-    if (!uuidPattern.test(String(legacyId || '')) || legacyId === userId) return;
-    const connection = await pool.getConnection();
-    try {
-      await connection.beginTransaction();
-      const [legacySettings] = await connection.execute('SELECT account_id FROM accounting_settings WHERE account_id = ? FOR UPDATE', [legacyId]);
-      const [userSettings] = await connection.execute('SELECT account_id FROM accounting_settings WHERE account_id = ? FOR UPDATE', [userId]);
-      if (legacySettings.length && !userSettings.length) {
-        await connection.execute('UPDATE accounting_settings SET account_id = ? WHERE account_id = ?', [userId, legacyId]);
-      } else if (legacySettings.length) {
-        await connection.execute('DELETE FROM accounting_settings WHERE account_id = ?', [legacyId]);
-      }
-      await connection.execute('UPDATE accounting_entries SET account_id = ? WHERE account_id = ?', [userId, legacyId]);
-      await connection.execute('UPDATE accounting_audit SET account_id = ? WHERE account_id = ?', [userId, legacyId]);
-      await connection.commit();
-    } catch (error) { await connection.rollback(); throw error; }
-    finally { connection.release(); }
-  }
   async function issueSession(user, res) {
     const token = randomBytes(32).toString('hex');
     await pool.execute('INSERT INTO auth_sessions (token_hash, user_id) VALUES (?, ?)', [digest(token), user.id]);
@@ -88,7 +73,6 @@ export function authRouter(pool) {
       if (error.code === 'ER_DUP_ENTRY') { const conflict = new Error('An account with this email already exists. Log in instead.'); conflict.status = 409; throw conflict; }
       throw error;
     }
-    await migrateBrowserAccount(req.body?.legacySlipId, id);
     const user = { id, email };
     res.status(201).json({ user: await issueSession(user, res) });
   }));
@@ -98,15 +82,14 @@ export function authRouter(pool) {
     const dummyHash = `scrypt$${'0'.repeat(32)}$${'0'.repeat(128)}`;
     const matches = await passwordMatches(password, rows[0]?.password_hash || dummyHash);
     if (!rows[0] || !matches) { const error = new Error('Email or password is incorrect.'); error.status = 401; throw error; }
-    await migrateBrowserAccount(req.body?.legacySlipId, rows[0].id);
     res.json({ user: await issueSession(rows[0], res) });
   }));
   router.get('/me', respond(async (req, res) => {
     const token = readCookie(req, cookieName);
     if (!/^[a-f0-9]{64}$/i.test(token)) return res.json({ user: null });
-    const [rows] = await pool.execute('SELECT u.id, u.email FROM auth_sessions s JOIN auth_users u ON u.id = s.user_id WHERE s.token_hash = ? LIMIT 1', [digest(token)]);
-    if (!rows[0]) { clearSessionCookie(res); return res.json({ user: null }); }
-    res.json({ user: rows[0] });
+    const user = await sessionUser(pool, token);
+    if (!user) clearSessionCookie(res);
+    res.json({ user: user || null });
   }));
   router.post('/logout', respond(async (req, res) => {
     const token = readCookie(req, cookieName);
@@ -122,10 +105,10 @@ export function requireUser(pool) {
     try {
       const token = readCookie(req, cookieName);
       if (!/^[a-f0-9]{64}$/i.test(token)) return res.status(401).json({ error: 'Sign in to continue.' });
-      const [rows] = await pool.execute('SELECT u.id, u.email FROM auth_sessions s JOIN auth_users u ON u.id = s.user_id WHERE s.token_hash = ? LIMIT 1', [digest(token)]);
-      if (!rows[0]) { clearSessionCookie(res); return res.status(401).json({ error: 'Your session is no longer valid. Please log in again.' }); }
-      req.user = rows[0];
-      req.slip = rows[0].id;
+      const user = await sessionUser(pool, token);
+      if (!user) { clearSessionCookie(res); return res.status(401).json({ error: 'Your session is no longer valid. Please log in again.' }); }
+      req.user = user;
+      req.slip = user.id;
       next();
     } catch (error) { next(error); }
   };

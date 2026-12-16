@@ -18,7 +18,7 @@ const settingsFields = {
 
 async function request(accountId, path, { method = 'GET', body, signal } = {}) {
   const response = await fetch('/api/accounting' + path, {
-    method, signal, headers: { 'Content-Type': 'application/json', 'X-Slip-ID': accountId },
+    method, signal, headers: { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await response.json();

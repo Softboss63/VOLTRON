@@ -46,11 +46,11 @@ export function createDailyPredictions({ feed, store, predict = analyze }) {
             if (!eligible(f)) { job.skipped++; continue; }
             await store.save(date, f, prediction);
             job.saved++;
-          } catch (error) { job.failed++; job.errors[f.id] = error.message; }
+          } catch (error) { job.failed++; job.errors[f.id] = 'Analysis unavailable. Retry later.'; }
           finally { job.processed++; await new Promise(resolve => setImmediate(resolve)); }
         }
         job.state = job.failed ? 'partial' : 'complete';
-      } catch (error) { job.state = 'failed'; job.error = `Database or job failure: ${error.code || error.message}`; }
+      } catch { job.state = 'failed'; job.error = 'Daily analysis unavailable. Retry later.'; }
       finally { job.current = null; job.finishedAt = new Date().toISOString(); }
     });
     if (jobs.size > 32) {

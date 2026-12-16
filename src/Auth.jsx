@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-export default function Auth({ onAuthenticated, onClose, legacySlipId, initialMode = 'login' }) {
+export default function Auth({ onAuthenticated, onClose, initialMode = 'login' }) {
   const [mode, setMode] = useState(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -12,7 +12,7 @@ export default function Auth({ onAuthenticated, onClose, legacySlipId, initialMo
     try {
       const response = await fetch(`/api/auth/${mode === 'signup' ? 'signup' : 'login'}`, {
         method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password, legacySlipId }),
+        body: JSON.stringify({ email, password }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Could not authenticate. Try again.');
@@ -43,7 +43,7 @@ export default function Auth({ onAuthenticated, onClose, legacySlipId, initialMo
         {error && <p className="auth-error" role="alert">{error}</p>}
         <button className="auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'signup' ? 'Create account' : 'Log in'}</button>
       </form>
-      <p className="auth-session-note">You’ll stay signed in on this device until you log out.</p>
+      <p className="auth-session-note">Your session lasts up to seven days. Log out on shared devices.</p>
     </section>
     <p className="auth-footnote">Your email and password are used only to secure your Voltron account.</p>
   </div>;

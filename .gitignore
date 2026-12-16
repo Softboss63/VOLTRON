@@ -6,6 +6,10 @@ node-runtime.tar.gz
 .env
 .env.*
 !.env.example
-server/data/football-usage.json*
-server/data/slips.json*
-server/data/picks.json*
+server/data/
+*.pem
+*.key
+*.p12
+*.sql
+*.log
+.npmrc
