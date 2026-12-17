@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import './accounting.css';
 import Automation from './Automation.jsx';
+import PanelBoundary from './PanelBoundary.jsx';
 import { journeyStyles, journeyStages, suggestedUnit } from './stake.js';
 
 const pageSize = 100;
@@ -296,7 +297,7 @@ export default function Accounting({ accountId }) {
     {loading && <p className="accounting-hint" role="status">{data ? 'Refreshing accounting…' : 'Loading accounting…'}</p>}
     {readError && <p className="accounting-warning" role="alert">{readError}</p>}
     {data && <>
-      <Automation key={accountId} accountId={accountId} request={request}/>
+      <PanelBoundary key={accountId}><Automation accountId={accountId} request={request}/></PanelBoundary>
       <GoalJourney data={data} busy={busy} feedback={feedback}
         onBuild={fields => save('journey', '/settings', { method: 'PUT', body: fields }, 'Your goal journey is saved.')}/>
       <details className="accounting-secondary"><summary>Bankroll overview &amp; monthly guardrails</summary><div className="accounting-secondary-content"><Totals data={data}/></div></details>

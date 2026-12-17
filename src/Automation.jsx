@@ -130,8 +130,25 @@ export default function Automation({ accountId, request }) {
       <p className="accounting-hint">The number is stored for future use. Automatic WhatsApp delivery is not yet active — bookings appear here as they are generated.</p>
       {notice && <p role="status">{notice}</p>}
       <h3>Booking history</h3>
-      {!state.bookings.length && <p className="accounting-hint">Verified codes will appear here.</p>}
-      {state.bookings.map(b => {
+      <BookingHistory bookings={state.bookings} openTicket={openTicket} setOpenTicket={setOpenTicket}
+        accountId={accountId} request={request}/>
+    </>}
+  </section>;
+}
+
+export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId, request }) {
+  if (!Array.isArray(bookings)) return <p className="accounting-warning" role="status">History is temporarily unavailable.</p>;
+  if (!bookings.length) return <p className="accounting-hint">Verified codes will appear here.</p>;
+  return <>{bookings.map((record, index) => {
+        // Older API responses use a singular selection; refresh can restore either shape.
+        const selections = Array.isArray(record?.selections) ? record.selections
+          : record?.selection && typeof record.selection === 'object' ? [record.selection] : [];
+        if (!selections.length || !selections.every(s => s && Number.isFinite(s.probability))) {
+          return <article className="auto-booking" key={record?.code || index}>
+            <p className="accounting-hint" role="status">Saved record details are unavailable.</p>
+          </article>;
+        }
+        const b = { ...record, selections };
         const expired = Date.parse(b.expires_at) <= Date.now();
         const isOpen = openTicket === b.code;
         return <article className="auto-booking" key={b.code}>
@@ -167,7 +184,5 @@ export default function Automation({ accountId, request }) {
           </div>
           {isOpen && <TicketPanel code={b.code} request={request} accountId={accountId} />}
         </article>;
-      })}
-    </>}
-  </section>;
+      })}</>;
 }
