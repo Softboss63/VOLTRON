@@ -107,7 +107,7 @@ Proposed starting values — owner to confirm or change:
 | Max stake per ticket | Lower of suggested unit and 1% of bankroll |
 | Max daily exposure | 2% of bankroll |
 | Monthly stake budget / loss limit | Existing accounting settings (required, no default) |
-| Consecutive-loss stop | Pause auto mode after 3 settled losses in a row |
+| Consecutive-loss stop | Kill switch trips automatically after 3 settled losses in a row; Voltron resumes at the next Africa/Lagos midnight with the streak reset |
 | Odds movement tolerance | Abort if combined odds drop more than 3% since booking |
 | Ticket expiry | Abort if the booking code expires within 10 minutes |
 | Balance floor | Abort if SportyBet balance would fall below an owner-set floor |

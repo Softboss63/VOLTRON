@@ -29,6 +29,56 @@ export function autoPlacementEnabled(env = process.env) {
   return env.AUTO_STAKE_ENABLED === 'true';
 }
 
+// Automatic kill switch: 3 settled Voltron losses in a row pause Voltron
+// for the rest of the Africa/Lagos day. It releases by itself at the next
+// Lagos midnight, and the streak counter resets at that boundary, so a
+// fresh run of 3 consecutive losses is needed to trip it again. The manual
+// kill switch is separate and never releases automatically.
+const lagosDay = value => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(new Date(value));
+
+export function nextLagosMidnight(now = Date.now()) {
+  const [y, m, d] = lagosDay(now).split('-').map(Number);
+  // Africa/Lagos is UTC+1 all year (no daylight saving).
+  return Date.UTC(y, m - 1, d + 1, -1, 0, 0, 0);
+}
+
+const timeOf = value => {
+  const time = value instanceof Date ? value.getTime() : typeof value === 'number' ? value : Date.parse(value);
+  return Number.isFinite(time) ? time : null;
+};
+
+// results: settled Voltron bookings ({ result, settled_at|expires_at|created_at })
+// pausedUntil: stored auto_kill_until, kept after expiry as the streak boundary.
+// Returns { active, until, triggered, consecutiveLosses } where until is a
+// timestamp to persist (or null when there is nothing to store).
+export function automaticLossKill({ results = [], now = Date.now(), pausedUntil = null } = {}) {
+  const stored = pausedUntil ? timeOf(pausedUntil) : null;
+  if (stored && stored > now) {
+    return { active: true, until: stored, triggered: false, consecutiveLosses: AUTO_STAKE_LIMITS.consecutiveLossStop };
+  }
+  const boundary = stored || 0;
+  const settled = results
+    .filter(r => ['won', 'lost'].includes(r?.result))
+    .map(r => ({ result: r.result, at: timeOf(r.settled_at || r.settledAt || r.expires_at || r.created_at) }))
+    .filter(r => r.at && r.at > boundary)
+    .sort((a, b) => b.at - a.at);
+  let streak = 0;
+  for (const entry of settled) {
+    if (entry.result !== 'lost') break;
+    streak++;
+  }
+  if (streak < AUTO_STAKE_LIMITS.consecutiveLossStop) {
+    return { active: false, until: stored, triggered: false, consecutiveLosses: streak };
+  }
+  const latest = settled[0].at;
+  if (lagosDay(latest) < lagosDay(now)) {
+    // The 3rd loss landed on an earlier day: that day's pause is already
+    // served, so resume today with the boundary moved past those losses.
+    return { active: false, until: nextLagosMidnight(latest), triggered: false, consecutiveLosses: 0 };
+  }
+  return { active: true, until: nextLagosMidnight(now), triggered: true, consecutiveLosses: streak };
+}
+
 // Evaluate one booked ticket for automated staking for one user.
 // overview: accounting overview (settings, balance, monthly, goal, lifetime)
 // attemptsToday: today's stake attempts for this user (any state that reserved)
@@ -83,7 +133,7 @@ export function evaluateAutoStake({
   check('cooldown', !lastAt || now - lastAt >= AUTO_STAKE_LIMITS.cooldownMs,
     'At least 4 hours between stakes.');
   check('consecutive-losses', consecutiveLosses < AUTO_STAKE_LIMITS.consecutiveLossStop,
-    `Pause after ${AUTO_STAKE_LIMITS.consecutiveLossStop} settled losses in a row.`);
+    `Kill switch trips after ${AUTO_STAKE_LIMITS.consecutiveLossStop} settled losses in a row; Voltron resumes the next day.`);
   check('combined-odds', Number.isFinite(combinedOdds) && combinedOdds >= AUTO_STAKE_LIMITS.minCombinedOdds,
     'Combined odds at least 3.00.');
   check('expiry', expiresAt && Date.parse(expiresAt) - now > AUTO_STAKE_LIMITS.minExpiryMs,
