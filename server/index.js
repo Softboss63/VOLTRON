@@ -74,9 +74,18 @@ async function loadSportyBoard(date) {
   loadingSportyBoards.set(date, work);
   try { return await work; } finally { loadingSportyBoards.delete(date); }
 }
+let liveRetryAt = 0;
 async function loadSportyLive() {
-  if (sportyLiveBoard && Date.now() - Date.parse(sportyLiveBoard.fetchedAt) < 20000) return sportyLiveBoard;
+  // SportyBet rate-limits the live feed (bizCode 19411) when it is polled
+  // hard, and Vercel instances share egress IPs. Cache for a minute, back
+  // off for two after a failure, and serve the last board instead of a 502.
+  if (sportyLiveBoard && Date.now() - Date.parse(sportyLiveBoard.fetchedAt) < 60000) return sportyLiveBoard;
   if (loadingSportyLiveBoard) return loadingSportyLiveBoard;
+  if (Date.now() < liveRetryAt) {
+    if (sportyLiveBoard) return sportyLiveBoard;
+    return { date: today(), fixtures: [], errors: ['Live feed rate-limited by SportyBet; retrying shortly.'],
+      source: 'SportyBet live fixtures', fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
+  }
   const work = sportyBet.live().then(board => {
     for (const f of board.fixtures) {
       f.observedAt = board.fetchedAt;
@@ -84,6 +93,11 @@ async function loadSportyLive() {
     }
     sportyLiveBoard = board;
     return board;
+  }).catch(error => {
+    liveRetryAt = Date.now() + 120000;
+    if (sportyLiveBoard) return { ...sportyLiveBoard, errors: [...(sportyLiveBoard.errors || []), 'Live feed temporarily rate-limited; showing the last update.'] };
+    return { date: today(), fixtures: [], errors: ['Live feed rate-limited by SportyBet; retrying shortly.'],
+      source: 'SportyBet live fixtures', fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
   });
   loadingSportyLiveBoard = work;
   try { return await work; } finally { loadingSportyLiveBoard = null; }

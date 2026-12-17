@@ -188,7 +188,7 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
       }
       return events;
     })();
-    catalogs.set(key, { work, expires: nowMs + 20000 });
+    catalogs.set(key, { work, expires: nowMs + 60000 });
     try { return await work; }
     catch (error) {
       if (catalogs.get(key)?.work === work) catalogs.delete(key);
