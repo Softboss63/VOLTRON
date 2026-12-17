@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import voltronLogo from './assets/logo.svg';
 
 export default function Auth({ onAuthenticated, onClose, initialMode = 'login' }) {
   const [mode, setMode] = useState(initialMode);
@@ -27,7 +28,7 @@ export default function Auth({ onAuthenticated, onClose, initialMode = 'login' }
   return <div className="auth-screen" onMouseDown={event => { if (event.target === event.currentTarget) onClose?.(); }}>
     <section className="auth-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
       <button className="auth-close" type="button" aria-label="Close sign-in" onClick={onClose}>×</button>
-      <div className="auth-brand"><img className="brand-logo" src="/logo.svg" alt="" width="34" height="34"/><span>voltron</span></div>
+      <div className="auth-brand"><img className="brand-logo" src={voltronLogo} alt="" width="34" height="34"/><span>voltron</span></div>
       <div className="auth-copy"><span className="auth-kicker">Match intelligence</span>
         <h1 id="auth-title">{mode === 'signup' ? 'Create your account' : 'Welcome back'}</h1>
         <p>{mode === 'signup' ? 'Save your bankroll journey, ticket history and picks to your account.' : 'Sign in to continue to your saved accounting and picks.'}</p>
