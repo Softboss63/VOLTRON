@@ -22,6 +22,37 @@ async function history(db, account) {
   });
 }
 
+// Tickets settle automatically: pending bookings whose games have started
+// (expires_at is the earliest kickoff / booking deadline) are checked against
+// SportyBet and marked won/lost with no manual action. A ticket stays pending
+// until SportyBet confirms the result; check failures never settle a ticket.
+export async function settlePendingBookings(db, booking, { account = null, limit = 20, skip = null, onCheck = null } = {}) {
+  if (!booking?.check) return 0;
+  const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit) || 20));
+  const [rows] = await db.execute(
+    `SELECT id, account_id, code, stake FROM automation_bookings
+     WHERE result IS NULL AND deleted_at IS NULL AND expires_at <= UTC_TIMESTAMP(3)
+     ${account ? 'AND account_id = ?' : ''}
+     ORDER BY expires_at ASC LIMIT ${safeLimit}`,
+    account ? [account] : []);
+  let settled = 0;
+  for (const row of rows) {
+    if (skip?.has(row.code)) continue;
+    try {
+      onCheck?.(row.code);
+      const details = await booking.check(row.code, Number(row.stake));
+      if (!['won', 'lost'].includes(details?.status)) continue;
+      const [update] = await db.execute(
+        'UPDATE automation_bookings SET result=? WHERE id=? AND result IS NULL AND deleted_at IS NULL',
+        [details.status, row.id]);
+      if (update.affectedRows) settled++;
+    } catch (error) {
+      console.warn('Automatic settlement check failed:', row.code, error.code || error.status || 'internal');
+    }
+  }
+  return settled;
+}
+
 export function nextStake(stats, previous) {
   const recorded = new Set(stats.all.map(ticket => ticket.bookingCode));
   const reserved = previous.filter(b => !recorded.has(b.code)).reduce((sum, b) => sum + Number(b.stake), 0);
@@ -90,6 +121,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
   const router = express.Router();
   const predictions = createPredictionStore(pool);
   let running = false;
+  const settlementCheckedAt = new Map(); // code -> last automatic check (ms)
 
   async function expireOldPending() {
     // Soft-delete pending tickets (no result) older than EXPIRY_HOURS.
@@ -107,6 +139,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       const [[lock]] = await db.query("SELECT GET_LOCK('voltron.booking.scan', 0) AS acquired");
       if (!lock.acquired) return;
       try {
+        await settlePendingBookings(db, booking, { limit: 20 });
         await expireOldPending();
         const [accounts] = await db.execute(`SELECT account_id, revision FROM automation_settings
           WHERE enabled=1 AND (checked_at IS NULL OR checked_at < UTC_TIMESTAMP() - INTERVAL 55 SECOND)
@@ -126,6 +159,15 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
   }
 
   async function read(account) {
+    // No background worker on Vercel, so settle on read too (the bookings
+    // page polls): throttled to one SportyBet check per ticket per minute.
+    const now = Date.now();
+    const skip = new Set([...settlementCheckedAt]
+      .filter(([, at]) => now - at < 60000).map(([code]) => code));
+    await settlePendingBookings(pool, booking, {
+      account, limit: 5, skip,
+      onCheck: code => settlementCheckedAt.set(code, Date.now()),
+    }).catch(error => console.warn('Automatic settlement unavailable:', error.code || 'internal'));
     const [[settings]] = await pool.execute(
       'SELECT phone, telegram_chat_id, enabled, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
     return {
@@ -146,35 +188,12 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
     const code = String(req.params.code || '').trim().toUpperCase();
     if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: 'Invalid booking code.' });
     const [rows] = await pool.execute(
-      'SELECT 1 FROM automation_bookings WHERE account_id=? AND code=? AND deleted_at IS NULL', [req.account, code]);
+      'SELECT stake FROM automation_bookings WHERE account_id=? AND code=? AND deleted_at IS NULL', [req.account, code]);
     if (!rows.length) return res.status(404).json({ error: 'Booking not found.' });
-    const ticket = await booking.inspect(code);
+    const ticket = booking.check
+      ? await booking.check(code, Number(rows[0].stake))
+      : await booking.inspect(code);
     res.json(ticket);
-  }));
-
-  // PATCH /:code — manually settle a ticket (won/lost) or trigger auto-settle.
-  router.patch('/:code', wrap(async (req, res) => {
-    const code = String(req.params.code || '').trim().toUpperCase();
-    if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: 'Invalid booking code.' });
-    const [existing] = await pool.execute(
-      'SELECT id, result FROM automation_bookings WHERE account_id=? AND code=? AND deleted_at IS NULL', [req.account, code]);
-    if (!existing.length) return res.status(404).json({ error: 'Booking not found.' });
-
-    const { result, autoSettle } = req.body || {};
-
-    if (autoSettle) {
-      // Try to settle from SportyBet result feed.
-      let ticket;
-      try { ticket = await booking.inspect(code); } catch { return res.status(502).json({ error: 'Could not fetch ticket from SportyBet.' }); }
-      const allSettled = ticket.legs.every(l => ['won', 'lost'].includes(l.status));
-      const autoResult = allSettled ? (ticket.legs.every(l => l.status === 'won') ? 'won' : 'lost') : null;
-      if (!autoResult) return res.status(409).json({ error: 'Ticket legs are not fully settled yet. Settle manually or try later.' });
-      await pool.execute('UPDATE automation_bookings SET result=? WHERE account_id=? AND code=?', [autoResult, req.account, code]);
-    } else {
-      if (!['won', 'lost'].includes(result)) return res.status(400).json({ error: "result must be 'won' or 'lost'." });
-      await pool.execute('UPDATE automation_bookings SET result=? WHERE account_id=? AND code=?', [result, req.account, code]);
-    }
-    res.json(await read(req.account));
   }));
 
   // DELETE /:code — soft-delete a ticket.

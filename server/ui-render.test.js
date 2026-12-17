@@ -38,4 +38,6 @@ test('history survives refresh with legacy and incomplete saved records', async 
   assert.match(page, /Team 0/);
   assert.doesNotMatch(page, /Team 5/);
   assert.match(page, /aria-label="Booking history pages"/);
+  // No manual settlement controls: tickets settle automatically.
+  assert.doesNotMatch(page, /Auto-settle|settle-btn|>Won<|>Lost</);
 });
