@@ -71,6 +71,37 @@ export async function createBinaryTables(db) {
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
 
+// Performance over the most recent settled trades (newest first input).
+// Units assume a typical 80% binary payout and a flat 1-unit stake, purely
+// to score the signals; actual Pocket Option / Binomo payouts vary.
+export function performance(settled, count = 10) {
+  const last = settled.slice(0, count);
+  const won = last.filter(t => t.result === 'won').length;
+  const lost = last.filter(t => t.result === 'lost').length;
+  const draws = last.filter(t => t.result === 'draw').length;
+  let streak = 0;
+  for (const t of last) {
+    if (!streak) { if (t.result === 'draw') continue; streak = t.result === 'won' ? 1 : -1; }
+    else if ((streak > 0) === (t.result === 'won') && t.result !== 'draw') streak += Math.sign(streak);
+    else break;
+  }
+  const split = key => Object.fromEntries([...new Set(last.map(t => t[key]))].map(value => {
+    const rows = last.filter(t => t[key] === value);
+    return [value, { trades: rows.length, won: rows.filter(t => t.result === 'won').length,
+      lost: rows.filter(t => t.result === 'lost').length }];
+  }));
+  const winRate = won + lost ? Math.round(won / (won + lost) * 100) : null;
+  return {
+    trades: last.length, won, lost, draws, winRate, streak,
+    sequence: last.map(t => t.result === 'won' ? 'W' : t.result === 'lost' ? 'L' : 'D').reverse(),
+    units: Number((won * 0.8 - lost).toFixed(2)),
+    grade: winRate == null ? 'No settled trades yet'
+      : winRate >= 70 ? 'Strong' : winRate >= 56 ? 'Profitable at 80% payout'
+      : winRate >= 45 ? 'Below break-even' : 'Poor — signals need work',
+    byDirection: split('direction'), byAsset: split('asset'),
+  };
+}
+
 export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Date.now }) {
   const router = express.Router();
   const wrap = fn => (req, res, next) => fn(req, res).catch(next);
@@ -81,19 +112,24 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
     schemaReady.then(() => next(), next);
   });
 
-  async function settleExpired(assets) {
+  async function settleExpired(candlesByPair) {
     const [rows] = await pool.execute(
-      `SELECT id, asset, direction, entry_price FROM binary_signals
+      `SELECT id, asset, direction, entry_price, expires_at FROM binary_signals
        WHERE result IS NULL AND expires_at <= UTC_TIMESTAMP(3) ORDER BY expires_at LIMIT 20`);
     for (const row of rows) {
-      const current = assets.find(a => a.pair === row.asset);
-      if (!current?.price) continue;
+      const candles = candlesByPair.get(row.asset) || [];
+      // Exit price = close of the candle covering the expiry minute, so a
+      // late page load cannot rewrite the result with a later price.
+      const expiry = new Date(row.expires_at).getTime();
+      const candle = candles.find(c => c.time * 1000 + 60000 >= expiry) || candles.at(-1);
+      const exit = candle?.close;
+      if (!Number.isFinite(exit)) continue;
       const entry = Number(row.entry_price);
-      const result = current.price === entry ? 'draw'
-        : (row.direction === 'CALL') === (current.price > entry) ? 'won' : 'lost';
+      const result = exit === entry ? 'draw'
+        : (row.direction === 'CALL') === (exit > entry) ? 'won' : 'lost';
       await pool.execute(
         'UPDATE binary_signals SET result=?, exit_price=? WHERE id=? AND result IS NULL',
-        [result, current.price, row.id]);
+        [result, exit, row.id]);
     }
   }
 
@@ -109,16 +145,18 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
   }
 
   router.get('/signals', wrap(async (req, res) => {
-    const evaluated = await Promise.allSettled(BINARY_ASSETS.map(asset =>
-      cached('binary2:' + asset.product, { ttlSeconds: 25, staleSeconds: 300 }, async () => {
-        const candles = asset.kind === 'forex'
-          ? await fetchForexCandles(asset.product, fetcher)
-          : await fetchCandles(asset.product, fetcher);
-        return evaluateAsset(asset.pair, candles, asset.kind);
-      })));
-    const assets = evaluated.map((result, i) => result.status === 'fulfilled' ? result.value
+    const evaluated = await Promise.allSettled(BINARY_ASSETS.map(async asset => {
+      const candles = await cached('binary-candles:' + asset.product,
+        { ttlSeconds: 25, staleSeconds: 300 }, () => asset.kind === 'forex'
+          ? fetchForexCandles(asset.product, fetcher)
+          : fetchCandles(asset.product, fetcher));
+      return { asset, candles, evaluated: evaluateAsset(asset.pair, candles, asset.kind) };
+    }));
+    const assets = evaluated.map((result, i) => result.status === 'fulfilled' ? result.value.evaluated
       : { pair: BINARY_ASSETS[i].pair, kind: BINARY_ASSETS[i].kind, price: null, signal: null, reason: 'Price feed unavailable right now.' });
-    await settleExpired(assets).catch(() => {});
+    const candlesByPair = new Map(evaluated.filter(r => r.status === 'fulfilled')
+      .map(r => [r.value.asset.pair, r.value.candles]));
+    await settleExpired(candlesByPair).catch(() => {});
 
     // One signal per asset per 5-minute window; new ones drop in Telegram.
     const windowStart = new Date(Math.floor(now() / (EXPIRY_MINUTES * 60000)) * EXPIRY_MINUTES * 60000);
@@ -142,7 +180,10 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
       `SELECT asset, direction, entry_price, exit_price, confidence, reasons,
               created_at, expires_at, result FROM binary_signals
        ORDER BY created_at DESC LIMIT 20`);
-    const settled = history.filter(h => h.result);
+    const [settledRows] = await pool.execute(
+      `SELECT asset, direction, result, confidence, created_at FROM binary_signals
+       WHERE result IS NOT NULL ORDER BY expires_at DESC LIMIT 50`);
+    const settled = settledRows;
     res.json({
       generatedAt: new Date(now()).toISOString(), expiryMinutes: EXPIRY_MINUTES,
       platforms: ['Pocket Option', 'Binomo'], assets,
@@ -152,6 +193,8 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
         won: settled.filter(h => h.result === 'won').length,
         lost: settled.filter(h => h.result === 'lost').length,
       },
+      last10: performance(settled, 10),
+      last50: performance(settled, 50),
       disclaimer: 'Educational signals from spot prices, not financial advice. Pocket Option and Binomo OTC prices can differ, binary trades can lose the full stake, and no trade is placed for you.',
     });
   }));

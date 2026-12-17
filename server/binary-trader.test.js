@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import request from 'supertest';
-import { evaluateAsset, rsi, binaryRouter } from './binary-trader.js';
+import { evaluateAsset, rsi, binaryRouter, performance } from './binary-trader.js';
 import { formatBinarySignalMessage } from './telegram.js';
 
 const candles = closes => closes.map((close, i) => {
@@ -53,6 +53,10 @@ test('new signal is stored once per window and dropped in Telegram', async () =>
   const pool = {
     async query() { return [[]]; },
     async execute(sql, args) {
+      if (sql.includes('result IS NOT NULL')) return [[
+        { asset: 'BTC/USD', direction: 'CALL', result: 'won' },
+        { asset: 'ETH/USD', direction: 'PUT', result: 'lost' },
+      ]];
       if (sql.includes('FROM binary_signals') && sql.includes('result IS NULL')) return [[]];
       if (sql.startsWith('INSERT IGNORE INTO binary_signals')) {
         if (rows.some(r => r[0] === args[0])) return [{ affectedRows: 0, insertId: 0 }];
@@ -104,4 +108,30 @@ test('telegram binary message carries direction, expiry and risk note', () => {
   assert.match(text, /BTC\/USD.*PUT/);
   assert.match(text, /5 minutes/);
   assert.match(text, /lose the full stake/);
+});
+
+test('last-10 performance scores wins, losses, streak and splits', () => {
+  const settled = [
+    { asset: 'BTC/USD', direction: 'CALL', result: 'won' },
+    { asset: 'BTC/USD', direction: 'CALL', result: 'won' },
+    { asset: 'EUR/USD', direction: 'PUT', result: 'lost' },
+    { asset: 'ETH/USD', direction: 'CALL', result: 'won' },
+    { asset: 'EUR/USD', direction: 'PUT', result: 'lost' },
+    { asset: 'XAU/USD', direction: 'PUT', result: 'won' },
+    { asset: 'BTC/USD', direction: 'PUT', result: 'lost' },
+    { asset: 'ETH/USD', direction: 'CALL', result: 'won' },
+    { asset: 'SOL/USD', direction: 'CALL', result: 'won' },
+    { asset: 'XRP/USD', direction: 'PUT', result: 'lost' },
+    { asset: 'BTC/USD', direction: 'CALL', result: 'lost' }, // 11th, excluded
+  ];
+  const perf = performance(settled, 10);
+  assert.equal(perf.trades, 10);
+  assert.equal(perf.won, 6); assert.equal(perf.lost, 4);
+  assert.equal(perf.winRate, 60);
+  assert.equal(perf.streak, 2);
+  assert.equal(perf.units, 0.8);
+  assert.deepEqual(perf.sequence, ['L','W','W','L','W','L','W','L','W','W']);
+  assert.equal(perf.byDirection.CALL.won, 5);
+  assert.equal(perf.byAsset['EUR/USD'].lost, 2);
+  assert.equal(performance([], 10).winRate, null);
 });

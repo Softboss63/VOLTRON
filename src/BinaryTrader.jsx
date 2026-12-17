@@ -63,6 +63,28 @@ export default function BinaryTrader() {
         </article>)}
       </div>
 
+      <h2>Last 10 trades</h2>
+      {data.last10?.trades ? <>
+        <p className="binary-sequence" aria-label={`Last ${data.last10.trades} results, oldest first`}>
+          {data.last10.sequence.map((r, i) =>
+            <span key={i} className={`binary-chip ${r === 'W' ? 'won' : r === 'L' ? 'lost' : 'draw'}`}>{r}</span>)}
+        </p>
+        <p className="accounting-hint">
+          {data.last10.won} won · {data.last10.lost} lost{data.last10.draws ? ` · ${data.last10.draws} draw` : ''}
+          {' '}· <strong>{data.last10.winRate}% win rate</strong> · {data.last10.grade}
+          {' '}· {data.last10.units > 0 ? '+' : ''}{data.last10.units} units at an 80% payout, flat stake
+          {data.last10.streak ? ` · current streak ${data.last10.streak > 0 ? `${data.last10.streak} wins` : `${-data.last10.streak} losses`}` : ''}
+        </p>
+        <p className="accounting-hint">
+          {Object.entries(data.last10.byDirection).map(([d, v]) => `${d}: ${v.won}W-${v.lost}L`).join(' · ')}
+          {' — '}
+          {Object.entries(data.last10.byAsset).map(([a, v]) => `${a}: ${v.won}W-${v.lost}L`).join(' · ')}
+        </p>
+        {data.last50?.trades > 10 && <p className="accounting-hint">
+          Last {data.last50.trades}: {data.last50.winRate}% win rate, {data.last50.units > 0 ? '+' : ''}{data.last50.units} units.
+        </p>}
+      </> : <p className="accounting-hint">No settled trades yet. Every signal is tracked to expiry and scored here — win rate, streak, CALL vs PUT, and per-pair record over the last 10.</p>}
+
       <h2>Signal history</h2>
       <p className="accounting-hint">
         Settled record: {data.record.won} won · {data.record.lost} lost
@@ -76,7 +98,7 @@ export default function BinaryTrader() {
             {h.result || `expires ${wat(h.expires_at)}`}
           </span>
         </li>)}
-      </ul> : <p className="accounting-hint">No signals yet. One fires only when trend, momentum and RSI all agree — then it lands here and in Telegram.</p>}
+      </ul> : <p className="accounting-hint">No signals yet. One fires only when the analysis score is clear — then it lands here and in Telegram.</p>}
       <p className="accounting-warning">{data.disclaimer}</p>
     </>}
   </section>;

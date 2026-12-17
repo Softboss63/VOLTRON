@@ -14,3 +14,9 @@
 .binary-result.won { color: #2ecc71; font-weight: 700; text-transform: capitalize; }
 .binary-result.lost { color: #e74c3c; font-weight: 700; text-transform: capitalize; }
 .binary-result.draw { opacity: .7; text-transform: capitalize; }
+
+.binary-sequence { display: flex; gap: 6px; flex-wrap: wrap; }
+.binary-chip { width: 30px; height: 30px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-weight: 700; border: 1px solid var(--line, #22364a); }
+.binary-chip.won { background: rgba(46, 204, 113, .18); color: #2ecc71; border-color: rgba(46, 204, 113, .55); }
+.binary-chip.lost { background: rgba(231, 76, 60, .16); color: #e74c3c; border-color: rgba(231, 76, 60, .55); }
+.binary-chip.draw { opacity: .65; }
