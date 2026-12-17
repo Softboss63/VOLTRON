@@ -94,3 +94,14 @@ The Binary Expert Trader page (sidebar) shows crypto (BTC, ETH, SOL, XRP) and fo
 Performance: boards, the live feed and binary prices go through a shared cache (`server/cache.js`) — Redis via Upstash REST when `UPSTASH_REDIS_REST_URL`/`UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_*`) are set, in-memory otherwise — with TTLs, stale-if-error and in-flight dedupe. Public board responses carry CDN cache headers, hashed assets are immutable-cached, heavy pages are code-split, and the DB pool uses keep-alive.
 
 Binary analysis (`server/binary-analysis.js`) scores bullish and bearish evidence separately on 1-minute OHLCV: EMA stack, market structure and breaks, swing support/resistance with touches and room to move, candlestick patterns, rejection wicks, MACD, RSI/stochastic/Bollinger reversal weight, ATR-normalised momentum, VWAP, and a low-volatility filter. Overbought price at resistance can therefore signal PUT inside an uptrend, and split evidence means no signal.
+
+## Feed worker (permanent rate-limit fix)
+
+SportyBet rate-limits Vercel's shared egress IPs. `server/worker.js` is a
+small always-on process with its own IP that polls the public SportyBet feed
+(live every 4 minutes, pre-match every 5, backoff on failure) and writes
+boards to TiDB `board_snapshots` and Redis. The Vercel app serves fresh
+snapshots without calling SportyBet. Deploy it on Railway (`railway.json`),
+Render (`render.yaml`) or any Docker host (`Dockerfile.worker`) with the same
+`TIDB_*` env vars as Vercel (plus `KV_REST_API_*` if available). Local check:
+`WORKER_DRY_RUN=1 npm run worker`.

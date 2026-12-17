@@ -11,7 +11,8 @@
     "test": "node --test server/*.test.js",
     "backtest": "node server/backtest.js",
     "start": "node server/index.js",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "worker": "node server/worker.js"
   },
   "dependencies": {
     "@vercel/functions": "^4.0.1",
