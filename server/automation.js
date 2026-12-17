@@ -3,17 +3,19 @@ import { today } from './live-feed.js';
 import { createPredictionStore } from './prediction-store.js';
 import { rankLegs, selectLegs, marketOption, verifyAcca, messageFor } from './auto-picks.js';
 import { suggestedUnit } from '../src/stake.js';
+import { createTelegramBot, formatBookingMessage } from './telegram.js';
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
 const wrap = fn => (req, res, next) => fn(req, res).catch(next);
 const kinds = ['prematch', 'live'];
+const EXPIRY_HOURS = 12;
 
 async function history(db, account) {
   const [rows] = await db.execute(`SELECT DATE_FORMAT(day, '%Y-%m-%d') AS day, kind, code, stake, selection,
-    created_at, expires_at FROM automation_bookings WHERE account_id = ? ORDER BY created_at DESC LIMIT 100`, [account]);
+    result, created_at, expires_at FROM automation_bookings
+    WHERE account_id = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 100`, [account]);
   return rows.map(row => {
     const raw = decode(row.selection);
-    // Normalise: old rows stored a single object, new rows store an array.
     const selections = Array.isArray(raw) ? raw : [raw];
     const item = { ...row, selections };
     return { ...item, message: messageFor(item) };
@@ -21,14 +23,13 @@ async function history(db, account) {
 }
 
 export function nextStake(stats, previous) {
-  // Suggestions are not tickets. Count today's unrecorded amounts conservatively without debiting the ledger.
   const recorded = new Set(stats.all.map(ticket => ticket.bookingCode));
   const reserved = previous.filter(b => !recorded.has(b.code)).reduce((sum, b) => sum + Number(b.stake), 0);
   const cents = suggestedUnit(stats, reserved);
   return cents >= 1000 ? cents : 0;
 }
 
-export async function runAccount({ db, booking, overview, predictions }, { account_id: account, revision }) {
+export async function runAccount({ db, booking, overview, predictions, telegram }, { account_id: account, revision }) {
   const day = today();
   const previous = (await history(db, account)).filter(item => item.day === day);
   const active = async () => {
@@ -44,7 +45,6 @@ export async function runAccount({ db, booking, overview, predictions }, { accou
     }
     try {
       const board = kind === 'live' ? await booking.live() : await booking.daily(day);
-      // Collect all fixtures and options already used in today's tickets.
       const bookedFixtures = new Set(previous.flatMap(b => {
         const legs = Array.isArray(b.selections) ? b.selections : [b.selection].filter(Boolean);
         return legs.map(s => s.fixtureId);
@@ -54,7 +54,6 @@ export async function runAccount({ db, booking, overview, predictions }, { accou
         return legs.map(s => marketOption(s.id));
       }));
       const ranked = rankLegs(board, await predictions.list(day), kind);
-      // Quick check: enough unique fixtures available before hitting SportyBet.
       const candidates = selectLegs(ranked, bookedFixtures, bookedOptions);
       if (!candidates.length) { notes.push(kind + ': fewer than 5 qualifying fixtures available.'); continue; }
       const result = await verifyAcca(ranked, booking, active, bookedFixtures, bookedOptions);
@@ -67,7 +66,16 @@ export async function runAccount({ db, booking, overview, predictions }, { accou
         WHERE account_id=? AND revision=? AND enabled=1`,
         [day, kind, result.code, stake, JSON.stringify(result.selections), new Date(result.expires), account, revision]);
       if (!insert.affectedRows) return;
-      previous.push({ ...result, stake, kind });
+      const booked = { ...result, stake, kind, expires_at: new Date(result.expires).toISOString() };
+      previous.push(booked);
+      // Telegram notification — fire and forget.
+      if (telegram) {
+        const [[settings]] = await db.execute('SELECT telegram_chat_id FROM automation_settings WHERE account_id=?', [account]);
+        if (settings?.telegram_chat_id) {
+          telegram.send(settings.telegram_chat_id, formatBookingMessage(booked)).catch(e =>
+            console.warn('Telegram send failed:', e.message));
+        }
+      }
     } catch (error) {
       console.warn('Booking scan failed:', kind, error.code || error.status || 'internal');
       notes.push(kind + ': scan unavailable. Retrying.');
@@ -78,10 +86,18 @@ export async function runAccount({ db, booking, overview, predictions }, { accou
     [notes.join(' ') || (booked ? `${booked} acca${booked > 1 ? 's' : ''} today. Scanning for more.` : 'Scanning for 5-leg qualifying picks.'), account, revision]);
 }
 
-export function automationRouter({ pool, booking, overview, scheduled = process.env.VERCEL !== '1' }) {
+export function automationRouter({ pool, booking, overview, telegram = null, scheduled = process.env.VERCEL !== '1' }) {
   const router = express.Router();
   const predictions = createPredictionStore(pool);
   let running = false;
+
+  async function expireOldPending() {
+    // Soft-delete pending tickets (no result) older than EXPIRY_HOURS.
+    await pool.execute(`UPDATE automation_bookings SET deleted_at = UTC_TIMESTAMP(3)
+      WHERE result IS NULL AND deleted_at IS NULL
+        AND created_at < UTC_TIMESTAMP() - INTERVAL ? HOUR`, [EXPIRY_HOURS]);
+  }
+
   async function tick() {
     if (running) return;
     running = true;
@@ -91,39 +107,101 @@ export function automationRouter({ pool, booking, overview, scheduled = process.
       const [[lock]] = await db.query("SELECT GET_LOCK('voltron.booking.scan', 0) AS acquired");
       if (!lock.acquired) return;
       try {
+        await expireOldPending();
         const [accounts] = await db.execute(`SELECT account_id, revision FROM automation_settings
           WHERE enabled=1 AND (checked_at IS NULL OR checked_at < UTC_TIMESTAMP() - INTERVAL 55 SECOND)
           ORDER BY checked_at LIMIT 25`);
         for (const item of accounts) {
-          try { await runAccount({ db, booking, predictions, overview }, item); }
+          try { await runAccount({ db, booking, predictions, overview, telegram }, item); }
           catch (error) { console.warn('Automation unavailable:', error.code || 'internal'); }
         }
       } finally { await db.query("SELECT RELEASE_LOCK('voltron.booking.scan')"); }
     } catch (error) { console.warn('Booking worker unavailable:', error.code || 'internal'); }
     finally { db?.release(); running = false; }
   }
+
   if (scheduled) {
     setInterval(tick, 60000).unref();
     void tick();
   }
 
   async function read(account) {
-    const [[settings]] = await pool.execute('SELECT phone, enabled, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
-    return { phone: settings?.phone || '', enabled: Boolean(settings?.enabled), scheduled,
-      status: settings?.status, checkedAt: settings?.checked_at, bookings: await history(pool, account) };
+    const [[settings]] = await pool.execute(
+      'SELECT phone, telegram_chat_id, enabled, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
+    return {
+      phone: settings?.phone || '',
+      telegramLinked: Boolean(settings?.telegram_chat_id),
+      enabled: Boolean(settings?.enabled),
+      scheduled,
+      status: settings?.status,
+      checkedAt: settings?.checked_at,
+      bookings: await history(pool, account),
+    };
   }
 
   router.get('/', wrap(async (req, res) => res.json(await read(req.account))));
+
+  // GET /ticket/:code — load live legs from SportyBet.
   router.get('/ticket/:code', wrap(async (req, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
     if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: 'Invalid booking code.' });
-    // Verify the code belongs to this account before fetching from SportyBet.
     const [rows] = await pool.execute(
-      'SELECT 1 FROM automation_bookings WHERE account_id=? AND code=?', [req.account, code]);
+      'SELECT 1 FROM automation_bookings WHERE account_id=? AND code=? AND deleted_at IS NULL', [req.account, code]);
     if (!rows.length) return res.status(404).json({ error: 'Booking not found.' });
     const ticket = await booking.inspect(code);
     res.json(ticket);
   }));
+
+  // PATCH /:code — manually settle a ticket (won/lost) or trigger auto-settle.
+  router.patch('/:code', wrap(async (req, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: 'Invalid booking code.' });
+    const [existing] = await pool.execute(
+      'SELECT id, result FROM automation_bookings WHERE account_id=? AND code=? AND deleted_at IS NULL', [req.account, code]);
+    if (!existing.length) return res.status(404).json({ error: 'Booking not found.' });
+
+    const { result, autoSettle } = req.body || {};
+
+    if (autoSettle) {
+      // Try to settle from SportyBet result feed.
+      let ticket;
+      try { ticket = await booking.inspect(code); } catch { return res.status(502).json({ error: 'Could not fetch ticket from SportyBet.' }); }
+      const allSettled = ticket.legs.every(l => ['won', 'lost'].includes(l.status));
+      const autoResult = allSettled ? (ticket.legs.every(l => l.status === 'won') ? 'won' : 'lost') : null;
+      if (!autoResult) return res.status(409).json({ error: 'Ticket legs are not fully settled yet. Settle manually or try later.' });
+      await pool.execute('UPDATE automation_bookings SET result=? WHERE account_id=? AND code=?', [autoResult, req.account, code]);
+    } else {
+      if (!['won', 'lost'].includes(result)) return res.status(400).json({ error: "result must be 'won' or 'lost'." });
+      await pool.execute('UPDATE automation_bookings SET result=? WHERE account_id=? AND code=?', [result, req.account, code]);
+    }
+    res.json(await read(req.account));
+  }));
+
+  // DELETE /:code — soft-delete a ticket.
+  router.delete('/:code', wrap(async (req, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: 'Invalid booking code.' });
+    const [r] = await pool.execute(
+      'UPDATE automation_bookings SET deleted_at=UTC_TIMESTAMP(3) WHERE account_id=? AND code=? AND deleted_at IS NULL',
+      [req.account, code]);
+    if (!r.affectedRows) return res.status(404).json({ error: 'Booking not found.' });
+    res.json(await read(req.account));
+  }));
+
+  // PUT /telegram — link or unlink Telegram chat.
+  router.put('/telegram', wrap(async (req, res) => {
+    const { chatId } = req.body || {};
+    if (chatId === null) {
+      await pool.execute('UPDATE automation_settings SET telegram_chat_id=NULL WHERE account_id=?', [req.account]);
+    } else {
+      if (!Number.isInteger(Number(chatId)) || Number(chatId) <= 0)
+        return res.status(400).json({ error: 'Invalid Telegram chat ID.' });
+      await pool.execute(`INSERT INTO automation_settings (account_id, telegram_chat_id) VALUES (?, ?)
+        ON DUPLICATE KEY UPDATE telegram_chat_id=VALUES(telegram_chat_id)`, [req.account, Number(chatId)]);
+    }
+    res.json(await read(req.account));
+  }));
+
   router.put('/', wrap(async (req, res) => {
     const { phone, enabled } = req.body || {};
     if (typeof enabled === 'boolean' && phone === undefined) {
@@ -134,11 +212,32 @@ export function automationRouter({ pool, booking, overview, scheduled = process.
       if (enabled) void tick();
     } else if (typeof phone === 'string' && enabled === undefined) {
       const number = phone.replace(/[ ()-]/g, '');
-      if (number && !/^\+[1-9]\d{7,14}$/.test(number)) return res.status(400).json({ error: 'Enter the country code and number, starting with +.' });
+      if (number && !/^\+[1-9]\d{7,14}$/.test(number))
+        return res.status(400).json({ error: 'Enter the country code and number, starting with +.' });
       await pool.execute(`INSERT INTO automation_settings (account_id, phone) VALUES (?, ?)
         ON DUPLICATE KEY UPDATE phone=VALUES(phone)`, [req.account, number]);
     } else return res.status(400).json({ error: 'Change either the number or the automation switch.' });
     res.json(await read(req.account));
   }));
+
   return router;
+}
+
+// Called from server/index.js or accounting.js to wire in the bot.
+export function createBot(pool) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return null;
+  const bot = createTelegramBot(token, {
+    async onChatId(chatId, payload) {
+      // payload is the text after /start — Voltron encodes the account_id as a deep link.
+      if (!payload) return;
+      const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+      if (!uuid.test(payload)) return;
+      await pool.execute(`INSERT INTO automation_settings (account_id, telegram_chat_id) VALUES (?, ?)
+        ON DUPLICATE KEY UPDATE telegram_chat_id=VALUES(telegram_chat_id)`, [payload, chatId]);
+      console.log('Telegram linked for account', payload, '→ chat', chatId);
+    },
+  });
+  bot.startPolling();
+  return bot;
 }

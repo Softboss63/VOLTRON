@@ -1,5 +1,5 @@
 import express from 'express';
-import { automationRouter } from './automation.js';
+import { automationRouter, createBot } from './automation.js';
 import { today, validDate } from './live-feed.js';
 
 const decode = p => typeof p === 'string' ? JSON.parse(p) : p;
@@ -92,7 +92,7 @@ export function accountingRouter(pool, { booking } = {}) {
       limits: { stakeBudgetReached: config.monthlyStakeBudget > 0 && monthlyStakeUsed >= config.monthlyStakeBudget,
         lossLimitReached: config.monthlyLossLimit > 0 && -monthly.net >= config.monthlyLossLimit } };
   }
-  if (booking) router.use('/automation', automationRouter({ pool, booking, overview }));
+  if (booking) router.use('/automation', automationRouter({ pool, booking, overview, telegram: createBot(pool) }));
   router.get('/', wrap(async (req, res) => {
     const from = req.query.from || '', to = req.query.to || '';
     if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) bad('Invalid date range.');

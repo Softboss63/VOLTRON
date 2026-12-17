@@ -63,6 +63,25 @@
 .ticket-leg-summary-row { display: flex; gap: 8px; justify-content: space-between; font-size: 13px; flex-wrap: wrap; }
 .ticket-leg-pick-label { font-weight: 600; }
 .ticket-leg-prob { opacity: .7; white-space: nowrap; }
+/* Result badges */
+.result-badge { font-size: 12px; font-weight: 700; padding: 2px 7px; border-radius: 10px; white-space: nowrap; }
+.result-won { background: #d4f5e2; color: #0a5c30; }
+.result-lost { background: #fde8e8; color: #7a1e1e; }
+.result-pending { background: var(--surface2, #f4f4f4); color: var(--fg, #333); }
+.row-settled td { opacity: .75; }
+.auto-expired { opacity: .6; }
+/* Settle / remove buttons */
+.settle-btn, .remove-btn { font-size: 12px; padding: 4px 8px; }
+.settle-won { color: #0a5c30 !important; border-color: #0a5c30 !important; }
+.settle-lost { color: #7a1e1e !important; border-color: #7a1e1e !important; }
+.settle-auto { color: #555 !important; }
+.remove-btn { color: #7a1e1e !important; }
+/* Telegram connect */
+.telegram-connect { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); }
+.telegram-connect strong { flex: 0 0 100%; }
+.tg-linked { color: #0a5c30; font-weight: 600; font-size: 14px; }
+.tg-unlinked { font-size: 14px; opacity: .7; }
+.telegram-connect .accounting-hint { flex: 0 0 100%; margin: 0; }
 
 .accounting-panel,
 .accounting-totals > div {

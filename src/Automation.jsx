@@ -9,6 +9,8 @@ const kickoffTime = value => new Date(value).toLocaleString('en-GB', {
   hour: '2-digit', minute: '2-digit',
 }) + ' WAT';
 
+const resultBadge = r => ({ won: '✅ Won', lost: '❌ Lost' }[r] || null);
+
 function TicketPanel({ code, request, accountId }) {
   const [ticket, setTicket] = useState(null);
   const [err, setErr] = useState('');
@@ -34,9 +36,7 @@ function TicketPanel({ code, request, accountId }) {
   if (err) return <p className="accounting-warning">{err}</p>;
   if (!ticket) return null;
 
-  const statusLabel = s => ({
-    won: '✅ Won', lost: '❌ Lost', void: '↩ Void', pending: '⏳ Pending',
-  }[s] || s);
+  const statusLabel = s => ({ won: '✅ Won', lost: '❌ Lost', void: '↩ Void', pending: '⏳ Pending' }[s] || s);
 
   return (
     <div className="ticket-panel">
@@ -70,8 +70,8 @@ function TicketPanel({ code, request, accountId }) {
 
 export default function Automation({ accountId, request }) {
   const [state, setState] = useState(null);
-  const [phone, setPhone] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [actionBusy, setActionBusy] = useState(null); // code being actioned
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [openTicket, setOpenTicket] = useState(null);
@@ -86,10 +86,10 @@ export default function Automation({ accountId, request }) {
       try {
         const data = await request(accountId, path, { signal: controller.signal });
         if (controller.signal.aborted || id !== sequence.current) return;
-        setState(data);
-        setError('');
+        setState(data); setError('');
       } catch (e) {
-        if (!controller.signal.aborted && id === sequence.current) setError('Could not refresh automation. ' + e.message);
+        if (!controller.signal.aborted && id === sequence.current)
+          setError('Could not refresh automation. ' + e.message);
       }
     }
     poll();
@@ -103,9 +103,30 @@ export default function Automation({ accountId, request }) {
     try {
       const data = await request(accountId, path, { method: 'PUT', body });
       setState(data);
-      if ('phone' in body) { setPhone(null); setNotice('WhatsApp number saved.'); }
     } catch (e) { setNotice('Change not confirmed. ' + e.message); }
     finally { setBusy(false); }
+  }
+
+  async function settle(code, result) {
+    setActionBusy(code); setNotice(''); setError('');
+    try {
+      const body = result === 'auto' ? { autoSettle: true } : { result };
+      const data = await request(accountId, `/automation/${encodeURIComponent(code)}`, { method: 'PATCH', body });
+      setState(data);
+      setNotice(result === 'auto' ? 'Ticket settled from SportyBet.' : `Marked as ${result}.`);
+    } catch (e) { setNotice(e.message); }
+    finally { setActionBusy(null); }
+  }
+
+  async function remove(code) {
+    if (!confirm('Remove this booking? This cannot be undone.')) return;
+    setActionBusy(code); setNotice(''); setError('');
+    try {
+      const data = await request(accountId, `/automation/${encodeURIComponent(code)}`, { method: 'DELETE' });
+      setState(data); setNotice('Booking removed.');
+      if (openTicket === code) setOpenTicket(null);
+    } catch (e) { setNotice(e.message); }
+    finally { setActionBusy(null); }
   }
 
   return <section className="accounting-panel auto-mode" aria-labelledby="auto-mode-title">
@@ -115,80 +136,134 @@ export default function Automation({ accountId, request }) {
         aria-checked={state.enabled} disabled={busy || (!state.scheduled && !state.enabled)}
         onClick={() => update({ enabled: !state.enabled })}>{state.enabled ? 'On' : 'Off'}</button>}
     </div>
-    <p className="accounting-hint">Scans every minute. Generates a pre-match booking for each qualifying daily fixture and a live booking for each qualifying in-play match throughout the day. Ranks model estimates of 70% or more, verifies each code with SportyBet, and skips any fixture already booked. Load a code into SportyBet to place the bet — no wager is placed automatically.</p>
+    <p className="accounting-hint">Scans every minute. Generates a 5-leg pre-match and live acca for qualifying fixtures. No fixture or option repeats across tickets. Load the code into SportyBet to place the bet.</p>
     {error && <p className="accounting-warning" role="alert">{error}</p>}
+
     {state && <>
       <p role="status">{!state.scheduled ? 'No background worker on this server.' : !state.enabled ? 'Automatic scans off.' :
         state.checkedAt ? dateTime(state.checkedAt) + ' · ' + state.status : 'Waiting for the first scan…'}</p>
-      <form onSubmit={event => { event.preventDefault(); update({ phone: phone ?? state.phone }); }}>
-        <div className="auto-line">
-          <label>WhatsApp number<input type="tel" autoComplete="tel" placeholder="+234…" maxLength={24}
-            value={phone ?? state.phone} onChange={e => setPhone(e.target.value)}/></label>
-          <button className="outline-button" disabled={busy || phone === null}>Save number</button>
-        </div>
-      </form>
-      <p className="accounting-hint">The number is stored for future use. Automatic WhatsApp delivery is not yet active — bookings appear here as they are generated.</p>
+
+      <TelegramConnect accountId={accountId} linked={state.telegramLinked} request={request} onUpdate={setState}/>
+
       {notice && <p role="status">{notice}</p>}
-      <h3>Booking history</h3>
+
       <BookingHistory bookings={state.bookings} openTicket={openTicket} setOpenTicket={setOpenTicket}
-        accountId={accountId} request={request}/>
+        accountId={accountId} request={request} actionBusy={actionBusy} onSettle={settle} onRemove={remove}/>
     </>}
   </section>;
 }
 
-export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId, request }) {
-  if (!Array.isArray(bookings)) return <p className="accounting-warning" role="status">History is temporarily unavailable.</p>;
-  if (!bookings.length) return <p className="accounting-hint">Verified codes will appear here.</p>;
-  const recent = [...bookings].sort((a, b) =>
-    (Date.parse(b?.created_at) || 0) - (Date.parse(a?.created_at) || 0)).slice(0, 10);
-  return <div className="accounting-table-scroll auto-history-scroll" role="region" aria-label="Recent booking history" tabIndex={0}>
-    <table className="accounting-table auto-history-table">
-      <caption>Showing {recent.length} most recent {recent.length === 1 ? 'booking' : 'bookings'} · newest first</caption>
-      <thead><tr>
-        <th scope="col">Booked (WAT)</th><th scope="col">Games</th><th scope="col">Type</th>
-        <th scope="col">Suggested stake</th><th scope="col">Booking code</th><th scope="col">Details</th>
-      </tr></thead>
-      <tbody>{recent.map((record, index) => {
-        // Older API responses use a singular selection; refresh can restore either shape.
-        const selections = Array.isArray(record?.selections) ? record.selections
-          : record?.selection && typeof record.selection === 'object' ? [record.selection] : [];
-        if (!selections.length || !selections.every(s => s && Number.isFinite(s.probability))) {
-          return <tr key={record?.code || index}><td colSpan={6}>
-            <p className="accounting-hint" role="status">Saved record details are unavailable.</p>
-          </td></tr>;
-        }
-        const b = { ...record, selections };
-        const expired = Date.parse(b.expires_at) <= Date.now();
-        const isOpen = openTicket === b.code;
-        return <Fragment key={b.code}>
-          <tr>
-            <td>{dateTime(b.created_at)}</td>
-            <td className="auto-history-games">
-              <ul>
-            {b.selections.map((s, i) => (
-              <li key={i}>
-                <strong>{s.home} vs {s.away}</strong>
-                <small>{s.label} · {s.probability.toFixed(1)}% estimate</small>
-              </li>
-            ))}
-              </ul>
-              {b.selections[0]?.odds && <small className="auto-history-odds">Combined odds at booking: {b.selections.reduce((acc, s) => acc * (s.odds ?? 1), 1).toFixed(2)}</small>}
-            </td>
-            <td>{b.kind === 'live' ? 'Live' : 'Pre-match'}{expired && <small>Expired</small>}</td>
-            <td>₦{(b.stake / 100).toFixed(2)}</td>
-            <td><code className="code-chip">{b.code}</code></td>
-            <td><div className="auto-history-actions">
-              <button className="outline-button" aria-expanded={isOpen}
-                onClick={() => setOpenTicket(isOpen ? null : b.code)}>
-                {isOpen ? 'Hide ticket' : 'View ticket'}
-              </button>
-              <a href={'https://www.sportybet.com/ng/?shareCode=' + b.code}
-                target="_blank" rel="noreferrer">Open on SportyBet ↗</a>
-            </div></td>
-          </tr>
-          {isOpen && <tr><td colSpan={6}><TicketPanel code={b.code} request={request} accountId={accountId} /></td></tr>}
-        </Fragment>;
-      })}</tbody>
-    </table>
+function TelegramConnect({ accountId, linked, request, onUpdate }) {
+  const token = process.env?.TELEGRAM_BOT_USERNAME; // injected via vite define if set
+  const botName = typeof window !== 'undefined' && window.__VOLTRON_BOT__ ? window.__VOLTRON_BOT__ : null;
+  const deepLink = `https://t.me/${botName || 'your_bot'}?start=${accountId}`;
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  async function disconnect() {
+    setBusy(true); setNotice('');
+    try {
+      const data = await request(accountId, '/automation/telegram', { method: 'PUT', body: { chatId: null } });
+      onUpdate(data); setNotice('Telegram disconnected.');
+    } catch (e) { setNotice(e.message); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="telegram-connect">
+    <strong>Telegram notifications</strong>
+    {linked
+      ? <><span className="tg-linked">✅ Connected</span>
+          <button className="outline-button" disabled={busy} onClick={disconnect}>Disconnect</button></>
+      : <><span className="tg-unlinked">Not connected</span>
+          <a className="outline-button" href={deepLink} target="_blank" rel="noreferrer">
+            Connect Telegram ↗
+          </a></>}
+    <p className="accounting-hint">
+      {linked
+        ? 'New booking codes are sent to your Telegram chat automatically.'
+        : <>Open the bot and send <code>/start</code> — it links this account automatically via the deep link above.</>}
+    </p>
+    {notice && <p role="status">{notice}</p>}
   </div>;
+}
+
+export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId, request, actionBusy, onSettle, onRemove }) {
+  if (!Array.isArray(bookings)) return <p className="accounting-warning" role="status">History is temporarily unavailable.</p>;
+  if (!bookings.length) return <p className="accounting-hint">Verified codes will appear here. Unsettled tickets are removed after 12 hours.</p>;
+  const recent = [...bookings].sort((a, b) =>
+    (Date.parse(b?.created_at) || 0) - (Date.parse(a?.created_at) || 0)).slice(0, 20);
+  return <>
+    <h3>Booking history</h3>
+    <div className="accounting-table-scroll auto-history-scroll" role="region" aria-label="Recent booking history" tabIndex={0}>
+      <table className="accounting-table auto-history-table">
+        <caption>Showing {recent.length} most recent {recent.length === 1 ? 'booking' : 'bookings'} · newest first</caption>
+        <thead><tr>
+          <th scope="col">Booked (WAT)</th><th scope="col">Games</th><th scope="col">Type</th>
+          <th scope="col">Suggested stake</th><th scope="col">Code</th><th scope="col">Result</th><th scope="col">Actions</th>
+        </tr></thead>
+        <tbody>{recent.map((record, index) => {
+          const selections = Array.isArray(record?.selections) ? record.selections
+            : record?.selection && typeof record.selection === 'object' ? [record.selection] : [];
+          if (!selections.length || !selections.every(s => s && Number.isFinite(s.probability))) {
+            return <tr key={record?.code || index}><td colSpan={7}>
+              <p className="accounting-hint" role="status">Saved record details are unavailable.</p>
+            </td></tr>;
+          }
+          const b = { ...record, selections };
+          const isBusy = actionBusy === b.code;
+          const isOpen = openTicket === b.code;
+          const badge = resultBadge(b.result);
+          const expired = Date.parse(b.expires_at) <= Date.now();
+          return <Fragment key={b.code}>
+            <tr className={b.result ? 'row-settled' : ''}>
+              <td>{dateTime(b.created_at)}</td>
+              <td className="auto-history-games">
+                <ul>
+                  {b.selections.map((s, i) => (
+                    <li key={i}>
+                      <strong>{s.home} vs {s.away}</strong>
+                      <small>{s.label} · {s.probability.toFixed(1)}%</small>
+                    </li>
+                  ))}
+                </ul>
+                {b.selections[0]?.odds && <small className="auto-history-odds">
+                  Combined odds: {b.selections.reduce((acc, s) => acc * (s.odds ?? 1), 1).toFixed(2)}
+                </small>}
+              </td>
+              <td>{b.kind === 'live' ? 'Live' : 'Pre-match'}{expired && !b.result && <small className="auto-expired"> · Expired</small>}</td>
+              <td>₦{(b.stake / 100).toFixed(2)}</td>
+              <td><code className="code-chip">{b.code}</code></td>
+              <td>
+                {badge
+                  ? <span className={`result-badge result-${b.result}`}>{badge}</span>
+                  : <span className="result-badge result-pending">⏳ Pending</span>}
+              </td>
+              <td>
+                <div className="auto-history-actions">
+                  <button className="outline-button" aria-expanded={isOpen}
+                    onClick={() => setOpenTicket(isOpen ? null : b.code)}>
+                    {isOpen ? 'Hide' : 'View ticket'}
+                  </button>
+                  <a href={'https://www.sportybet.com/ng/?shareCode=' + b.code}
+                    target="_blank" rel="noreferrer" className="outline-button">SportyBet ↗</a>
+                  {!b.result && <>
+                    <button className="outline-button settle-btn settle-won" disabled={isBusy}
+                      onClick={() => onSettle(b.code, 'won')}>Won</button>
+                    <button className="outline-button settle-btn settle-lost" disabled={isBusy}
+                      onClick={() => onSettle(b.code, 'lost')}>Lost</button>
+                    <button className="outline-button settle-btn settle-auto" disabled={isBusy}
+                      title="Check result from SportyBet"
+                      onClick={() => onSettle(b.code, 'auto')}>Auto-settle</button>
+                  </>}
+                  <button className="outline-button remove-btn" disabled={isBusy}
+                    onClick={() => onRemove(b.code)}>Remove</button>
+                </div>
+              </td>
+            </tr>
+            {isOpen && <tr><td colSpan={7}><TicketPanel code={b.code} request={request} accountId={accountId} /></td></tr>}
+          </Fragment>;
+        })}</tbody>
+      </table>
+    </div>
+  </>;
 }
