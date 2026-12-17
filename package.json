@@ -12,7 +12,8 @@
     "backtest": "node server/backtest.js",
     "start": "node server/index.js",
     "preview": "vite preview",
-    "worker": "node server/worker.js"
+    "worker": "node server/worker.js",
+    "sync:once": "node server/sync-once.js"
   },
   "dependencies": {
     "@vercel/functions": "^4.0.1",
