@@ -5,6 +5,10 @@
 // Env: TIDB_* (or DB_*) required; KV_REST_API_* / UPSTASH_* for Redis;
 // TELEGRAM_BOT_TOKEN optional for settlement notifications.
 import 'dotenv/config';
+// Without APP_URL the Telegram bot treats this as local dev and starts
+// long-polling, fighting the production webhook. Default it here so the
+// workflow file doesn't need to carry it.
+process.env.APP_URL ||= 'https://voltron-seven.vercel.app';
 import { createDatabasePool } from './database.js';
 import { createSportyBetBooking } from './sportybet.js';
 import { createBoardSnapshots } from './board-snapshots.js';
