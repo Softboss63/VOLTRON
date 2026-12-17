@@ -186,6 +186,59 @@ account + booking code) and `stake_audit_log` (append-only decision log).
 4. **Auto mode with tiny caps** — smallest meaningful stake cap, reviewed
    after the first settled tickets before any limit is raised.
 
+## Design best practices applied
+
+This design follows established money-movement and interface-design
+practice, cross-checked against open-source design/engineering skill
+collections (for example the design-engineering skill in
+`emilkowalski/skills`, surfaced via skills.sh-style registries) and
+payment-system design references. Adoption signals such as stars or
+installs were treated as pointers, not proof; the rules below are the ones
+that survive on their merits.
+
+Money movement:
+
+- **Exactly-once does not exist across a network boundary.** The design is
+  therefore at-least-once execution + idempotent operations + an explicit
+  `unknown` state + reconciliation, rather than a promise that a placement
+  call happens once.
+- **Idempotency records carry a request fingerprint.** Reusing a key with
+  different stake/selections is a conflict to surface, not a silent replay.
+  Claiming an operation is a database uniqueness constraint inside one
+  transaction, never a read-then-insert check.
+- **Forward-only state transitions**, enforced with conditional updates
+  (`UPDATE ... WHERE state IN (...)`) so late or duplicate responses cannot
+  move a placed stake backwards.
+- **Append-only audit ledger.** Balances and exposure are derived from
+  immutable entries; corrections are new entries, never edits. A daily
+  reconciliation job compares Voltron's records with SportyBet's ticket
+  history and reports breaks instead of hiding them.
+- **Transactional outbox for notifications**, so a Telegram alert is neither
+  lost when the worker crashes after staking nor sent for a stake that was
+  rolled back.
+- **Invariants before components:** one logical stake per ticket, no silent
+  mutation of limits, durable acceptance before any network call, explicit
+  uncertainty, and every stake traceable end to end.
+
+Interface (automation panel and any Voltron dashboard):
+
+- Commit to one explicit visual direction — typography, colour system, and
+  a single signature element — before building components.
+- State must be legible at a glance: current mode, kill-switch state, limits
+  remaining, and last placement outcome, without opening a detail view.
+- Pressable elements give immediate feedback (`transform: scale(0.97)` on
+  `:active`, 100–160 ms, strong ease-out curve); UI animation stays under
+  300 ms, animates only `transform`/`opacity`, and honours
+  `prefers-reduced-motion`.
+- Nothing animates from `scale(0)`; entrances start near full size with
+  opacity, and popovers scale from their trigger.
+- Destructive or money-moving actions (enabling auto mode, raising limits)
+  require explicit confirmation and explain the consequence in plain
+  language; stopping is always one tap and never confirmed.
+- Accessible by default: visible focus states, sufficient contrast in light
+  and dark themes, status never conveyed by colour alone, and full keyboard
+  operation of the kill switch.
+
 ## Open decisions for the owner
 
 1. Scan interval and max tickets per day.
