@@ -195,7 +195,7 @@ function TelegramConnect({ accountId, linked, request, onUpdate }) {
 
 function AutoStakingPanel({ autoStaking, busy, onMode, onKillSwitch, onConfirm }) {
   if (!autoStaking) return null;
-  const { mode, killSwitch, placementEnabled, attempts = [], accounting } = autoStaking;
+  const { mode, killSwitch, autoKillSwitch, autoKillUntil, consecutiveLosses = 0, placementEnabled, attempts = [], accounting } = autoStaking;
   const modes = [
     ['off', 'Off'], ['booking', 'Booking only'], ['dry-run', 'Dry-run'], ['confirm', 'Confirm each stake'],
   ];
@@ -207,6 +207,14 @@ function AutoStakingPanel({ autoStaking, busy, onMode, onKillSwitch, onConfirm }
         {killSwitch ? 'Kill switch ON — tap to release' : 'Kill switch'}
       </button>
     </div>
+    {autoKillSwitch && <p className="accounting-warning" role="status">
+      Kill switch is on automatically after 3 losses in a row. Voltron is paused and resumes
+      by itself {autoKillUntil ? 'at ' + new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' }).format(new Date(autoKillUntil)) + ' WAT' : 'tomorrow'}.
+    </p>}
+    {!autoKillSwitch && consecutiveLosses > 0 && <p className="accounting-hint">
+      {consecutiveLosses} settled loss{consecutiveLosses === 1 ? '' : 'es'} in a row — the kill switch
+      trips automatically at 3 and Voltron resumes the next day.
+    </p>}
     <div className="auto-staking-modes" role="group" aria-label="Staking mode">
       {modes.map(([value, label]) => (
         <button key={value} type="button" className="outline-button" disabled={busy || killSwitch}
@@ -219,7 +227,7 @@ function AutoStakingPanel({ autoStaking, busy, onMode, onKillSwitch, onConfirm }
       monthly budget {accounting.monthlyStakeBudget ? naira(accounting.monthlyStakeUsed) + ' of ' + naira(accounting.monthlyStakeBudget) + ' used' : 'not set'} ·
       monthly loss limit {accounting.monthlyLossLimit ? naira(accounting.monthlyLossLimit) : 'not set'}.
       Limits: max 2 tickets/day, 4-hour cooldown, stake capped at 1% of balance, daily exposure 2% of opening balance,
-      pause after 3 losses in a row, combined odds at least 3.00.
+      kill switch trips automatically after 3 losses in a row and Voltron resumes the next day, combined odds at least 3.00.
     </p> : <p className="accounting-hint">Set your opening balance, target, monthly budget and loss limit on the Accounting page to enable automated staking.</p>}
     {!placementEnabled && <p className="accounting-hint">
       SportyBet's terms prohibit automated betting, so Voltron sizes and checks every stake automatically
@@ -232,7 +240,7 @@ function AutoStakingPanel({ autoStaking, busy, onMode, onKillSwitch, onConfirm }
           <span>{attempt.mode} · {attempt.state.replaceAll('_', ' ')} · {naira(attempt.stake)}
             {attempt.combined_odds ? ' @ ' + Number(attempt.combined_odds).toFixed(2) : ''}</span>
           {attempt.state === 'awaiting_confirmation' && <>
-            <button type="button" className="outline-button" disabled={busy}
+            <button type="button" className="outline-button" disabled={busy || autoKillSwitch || killSwitch}
               onClick={() => onConfirm(attempt.code)}>Approve stake</button>
             <a className="outline-button" target="_blank" rel="noreferrer"
               href={'https://www.sportybet.com/ng/?shareCode=' + attempt.code}>Open in SportyBet ↗</a>

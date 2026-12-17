@@ -5,6 +5,7 @@ export async function createAutomationTables(db) {
     enabled BOOLEAN NOT NULL DEFAULT FALSE, revision INT NOT NULL DEFAULT 1,
     stake_mode ENUM('off','booking','dry-run','confirm','auto') NOT NULL DEFAULT 'booking',
     kill_switch BOOLEAN NOT NULL DEFAULT FALSE,
+    auto_kill_until DATETIME(3) DEFAULT NULL,
     checked_at DATETIME(3), status VARCHAR(255),
     FOREIGN KEY (account_id) REFERENCES auth_users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB`);
@@ -12,7 +13,7 @@ export async function createAutomationTables(db) {
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     account_id CHAR(36) NOT NULL, day DATE NOT NULL, kind VARCHAR(10) NOT NULL,
     code VARCHAR(16) NOT NULL, stake BIGINT UNSIGNED NOT NULL, selection JSON NOT NULL,
-    result ENUM('won','lost') DEFAULT NULL,
+    result ENUM('won','lost') DEFAULT NULL, settled_at DATETIME(3) DEFAULT NULL,
     deleted_at DATETIME(3) DEFAULT NULL,
     created_at DATETIME(3) NOT NULL, expires_at DATETIME(3) NOT NULL,
     UNIQUE (account_id, code), INDEX account_day (account_id, day),
@@ -34,6 +35,7 @@ export async function createAutomationTables(db) {
   for (const [col, def] of [
     ['result',          "ENUM('won','lost') DEFAULT NULL"],
     ['deleted_at',      'DATETIME(3) DEFAULT NULL'],
+    ['settled_at',      'DATETIME(3) DEFAULT NULL'],
   ]) {
     const [cols] = await db.query(
       `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
@@ -44,6 +46,7 @@ export async function createAutomationTables(db) {
     ['telegram_chat_id', 'BIGINT DEFAULT NULL'],
     ['stake_mode', "ENUM('off','booking','dry-run','confirm','auto') NOT NULL DEFAULT 'booking'"],
     ['kill_switch', 'BOOLEAN NOT NULL DEFAULT FALSE'],
+    ['auto_kill_until', 'DATETIME(3) DEFAULT NULL'],
   ]) {
     const [cols] = await db.query(
       `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS

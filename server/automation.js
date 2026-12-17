@@ -4,7 +4,7 @@ import { createPredictionStore } from './prediction-store.js';
 import { rankLegs, selectLegs, marketOption, verifyAcca, messageFor } from './auto-picks.js';
 import { suggestedUnit } from '../src/stake.js';
 import { createTelegramBot, formatBookingMessage } from './telegram.js';
-import { STAKE_MODES, evaluateAutoStake, attemptStateFor, autoPlacementEnabled } from './auto-staking.js';
+import { STAKE_MODES, evaluateAutoStake, attemptStateFor, autoPlacementEnabled, automaticLossKill } from './auto-staking.js';
 import { createAutomationTables } from './automation-schema.js';
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
@@ -14,7 +14,7 @@ const EXPIRY_HOURS = 12;
 
 async function history(db, account) {
   const [rows] = await db.execute(`SELECT DATE_FORMAT(day, '%Y-%m-%d') AS day, kind, code, stake, selection,
-    result, created_at, expires_at FROM automation_bookings
+    result, settled_at, created_at, expires_at FROM automation_bookings
     WHERE account_id = ? AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 100`, [account]);
   return rows.map(row => {
     const raw = decode(row.selection);
@@ -45,7 +45,7 @@ export async function settlePendingBookings(db, booking, { account = null, limit
       const details = await booking.check(row.code, Number(row.stake));
       if (!['won', 'lost'].includes(details?.status)) continue;
       const [update] = await db.execute(
-        'UPDATE automation_bookings SET result=? WHERE id=? AND result IS NULL AND deleted_at IS NULL',
+        'UPDATE automation_bookings SET result=?, settled_at=UTC_TIMESTAMP(3) WHERE id=? AND result IS NULL AND deleted_at IS NULL',
         [details.status, row.id]);
       if (update.affectedRows) settled++;
     } catch (error) {
@@ -55,6 +55,35 @@ export async function settlePendingBookings(db, booking, { account = null, limit
   return settled;
 }
 
+// Reconcile the automatic kill switch for one user: trip it when the 3rd
+// consecutive Voltron loss settles today, keep the stored boundary after it
+// expires so the streak resets, and audit each trip once.
+export async function refreshAutomaticKillSwitch(db, account, { settings = undefined, bookings = null, now = Date.now() } = {}) {
+  if (settings === undefined) {
+    const [[row]] = await db.execute(
+      'SELECT kill_switch, auto_kill_until FROM automation_settings WHERE account_id=?', [account]);
+    settings = row || null;
+  }
+  if (!settings) return { active: false, until: null, triggered: false, consecutiveLosses: 0 };
+  bookings ??= await history(db, account);
+  const state = automaticLossKill({ results: bookings, now, pausedUntil: settings.auto_kill_until });
+  const stored = settings.auto_kill_until ? new Date(settings.auto_kill_until).getTime() : null;
+  if (state.until && state.until !== stored) {
+    await db.execute('UPDATE automation_settings SET auto_kill_until=? WHERE account_id=?',
+      [new Date(state.until), account]);
+    settings.auto_kill_until = new Date(state.until);
+    if (state.triggered) {
+      await db.execute(
+        'INSERT INTO stake_audit_log (account_id, code, event, detail, created_at) VALUES (?, NULL, ?, ?, UTC_TIMESTAMP(3))',
+        [account, 'auto_kill_switch_on', JSON.stringify({
+          consecutiveLosses: state.consecutiveLosses,
+          resumesAt: new Date(state.until).toISOString(),
+        })]).catch(() => {});
+    }
+  }
+  return state;
+}
+
 export function nextStake(stats, previous) {
   const recorded = new Set(stats.all.map(ticket => ticket.bookingCode));
   const reserved = previous.filter(b => !recorded.has(b.code)).reduce((sum, b) => sum + Number(b.stake), 0);
@@ -62,18 +91,15 @@ export function nextStake(stats, previous) {
   return cents >= 1000 ? cents : 0;
 }
 
-export async function recordStakeAttempt(db, account, booked, stats, { mode, killSwitch }) {
+export async function recordStakeAttempt(db, account, booked, stats, { mode, killSwitch, autoKill = null }) {
   const [attemptsToday] = await db.execute(
     `SELECT code, state, stake, created_at FROM stake_attempts
      WHERE account_id=? AND created_at >= UTC_TIMESTAMP(3) - INTERVAL 24 HOUR
      ORDER BY created_at ASC`, [account]);
-  let consecutiveLosses = 0;
-  for (const entry of [...(stats.all || [])].reverse()) {
-    if (entry.status === 'lost') consecutiveLosses++;
-    else if (entry.status === 'won') break;
-  }
+  autoKill ??= await refreshAutomaticKillSwitch(db, account);
   const evaluation = evaluateAutoStake({
-    mode, killSwitch, overview: stats, attemptsToday, consecutiveLosses,
+    mode, killSwitch: Boolean(killSwitch) || autoKill.active, overview: stats, attemptsToday,
+    consecutiveLosses: autoKill.consecutiveLosses,
     combinedOdds: booked.combinedOdds ?? null, expiresAt: booked.expires_at,
     placementEnabled: autoPlacementEnabled(),
   });
@@ -98,9 +124,17 @@ export async function recordStakeAttempt(db, account, booked, stats, { mode, kil
   return { state, ...evaluation };
 }
 
-export async function runAccount({ db, booking, overview, predictions, telegram }, { account_id: account, revision, stake_mode: stakeMode = 'booking', kill_switch: killSwitch = false }) {
+export async function runAccount({ db, booking, overview, predictions, telegram }, { account_id: account, revision, stake_mode: stakeMode = 'booking', kill_switch: killSwitch = false, auto_kill_until = null }) {
   const day = today();
-  const previous = (await history(db, account)).filter(item => item.day === day);
+  const bookings = await history(db, account);
+  const autoKill = await refreshAutomaticKillSwitch(db, account, {
+    settings: { kill_switch: killSwitch, auto_kill_until }, bookings });
+  if (autoKill.active) {
+    await db.execute('UPDATE automation_settings SET checked_at=UTC_TIMESTAMP(3), status=? WHERE account_id=? AND revision=?',
+      ['Kill switch on after 3 losses in a row. Voltron resumes automatically tomorrow.', account, revision]);
+    return;
+  }
+  const previous = bookings.filter(item => item.day === day);
   const active = async () => {
     const [rows] = await db.execute('SELECT 1 FROM automation_settings WHERE account_id=? AND revision=? AND enabled=1', [account, revision]);
     return rows.length > 0 && today() === day;
@@ -140,7 +174,7 @@ export async function runAccount({ db, booking, overview, predictions, telegram 
       if (['dry-run', 'confirm', 'auto'].includes(stakeMode)) {
         try {
           booked.stakeAttempt = await recordStakeAttempt(db, account, booked,
-            await overview(account), { mode: stakeMode, killSwitch: Boolean(killSwitch) });
+            await overview(account), { mode: stakeMode, killSwitch: Boolean(killSwitch), autoKill });
         } catch (error) {
           console.warn('Auto-staking evaluation failed:', error.code || 'internal');
         }
@@ -197,7 +231,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       try {
         await settlePendingBookings(db, booking, { limit: 20 });
         await expireOldPending();
-        const [accounts] = await db.execute(`SELECT account_id, revision, stake_mode, kill_switch FROM automation_settings
+        const [accounts] = await db.execute(`SELECT account_id, revision, stake_mode, kill_switch, auto_kill_until FROM automation_settings
           WHERE enabled=1 AND (checked_at IS NULL OR checked_at < UTC_TIMESTAMP() - INTERVAL 55 SECOND)
           ORDER BY checked_at LIMIT 25`);
         for (const item of accounts) {
@@ -229,8 +263,10 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       void tick(); // booking + auto-staking scan; DB lock prevents overlaps
     }
     const [[settings]] = await pool.execute(
-      'SELECT phone, telegram_chat_id, enabled, stake_mode, kill_switch, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
+      'SELECT phone, telegram_chat_id, enabled, stake_mode, kill_switch, auto_kill_until, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
     const bookings = await history(pool, account);
+    const autoKill = await refreshAutomaticKillSwitch(pool, account, { settings: settings || null, bookings })
+      .catch(() => ({ active: false, until: null, consecutiveLosses: 0 }));
     let attempts = [], accounting = null;
     try {
       const [rows] = await pool.execute(
@@ -265,6 +301,9 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       autoStaking: {
         mode: settings?.stake_mode || 'booking',
         killSwitch: Boolean(settings?.kill_switch),
+        autoKillSwitch: autoKill.active,
+        autoKillUntil: autoKill.active ? new Date(autoKill.until).toISOString() : null,
+        consecutiveLosses: autoKill.consecutiveLosses,
         placementEnabled: autoPlacementEnabled(),
         attempts,
         accounting,
@@ -318,6 +357,9 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
   router.post('/stake-attempts/:code/confirm', wrap(async (req, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
     if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: 'Invalid booking code.' });
+    const autoKill = await refreshAutomaticKillSwitch(pool, req.account);
+    if (autoKill.active)
+      return res.status(409).json({ error: 'Kill switch is on after 3 losses in a row. Voltron resumes automatically tomorrow.' });
     const [update] = await pool.execute(
       `UPDATE stake_attempts SET state='confirmed', updated_at=UTC_TIMESTAMP(3)
        WHERE account_id=? AND code=? AND state='awaiting_confirmation'`, [req.account, code]);

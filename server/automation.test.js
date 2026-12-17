@@ -329,3 +329,29 @@ test('pre-match and live games are never mixed on the same ticket', async () => 
   assert.ok(result);
   assert.ok(bookedKinds.every(kind => kind === 'prematch'));
 });
+
+test('3 settled losses trip the kill switch: no scans today, status says Voltron resumes tomorrow', async () => {
+  const writes = [];
+  const rows = [1, 2, 3].map(i => ({
+    day: today(), kind: 'prematch', code: 'LOSS' + i, stake: 5000, selection: '[]',
+    result: 'lost', settled_at: new Date(Date.now() - i * 60000).toISOString(),
+    created_at: new Date(Date.now() - i * 3600000).toISOString(),
+    expires_at: new Date(Date.now() - i * 1800000).toISOString(),
+  }));
+  const db = { async execute(sql, args) {
+    if (sql.startsWith('SELECT DATE')) return [rows];
+    writes.push({ sql, args });
+    return [{ affectedRows: 1 }];
+  } };
+  const booking = {
+    daily: async () => { throw assert.fail('scan must not run while the kill switch is on'); },
+    live: async () => { throw assert.fail('scan must not run while the kill switch is on'); },
+    book: async () => { throw assert.fail('nothing may book while the kill switch is on'); },
+  };
+  await runAccount({ db, booking, overview: async () => stats, predictions: { list: async () => accaList } },
+    { account_id: 'owner', revision: 1, stake_mode: 'confirm', kill_switch: false, auto_kill_until: null });
+  assert.ok(writes.some(w => w.sql.includes('auto_kill_until=?')), 'resume time stored');
+  assert.ok(writes.some(w => w.sql.includes('auto_kill_switch_on') || w.args?.includes('auto_kill_switch_on')), 'trip audited');
+  assert.ok(writes.some(w => String(w.args?.[0]).includes('resumes automatically tomorrow')), 'status explains resume');
+  assert.ok(!writes.some(w => w.sql.startsWith('INSERT INTO automation_bookings')));
+});
