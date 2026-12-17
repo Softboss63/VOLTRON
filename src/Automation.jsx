@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
+import RefreshCountdown from './RefreshCountdown.jsx';
 
 const dateTime = value => new Date(value).toLocaleString('en-GB', {
   timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'medium'
@@ -142,7 +143,8 @@ export default function Automation({ accountId, request }) {
 
     {state && <>
       <p role="status">{!state.enabled ? 'Automatic scans off.' :
-        state.checkedAt ? dateTime(state.checkedAt) + ' · ' + state.status : 'Waiting for the first scan…'}</p>
+        state.checkedAt ? dateTime(state.checkedAt) + ' · ' + state.status : 'Waiting for the first scan…'}
+        {' '}<RefreshCountdown nextRefreshAt={state.nextRefreshAt}/></p>
 
       <AutoStakingPanel autoStaking={state.autoStaking} busy={busy}
         onMode={stakeMode => update({ stakeMode })}

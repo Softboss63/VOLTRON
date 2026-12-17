@@ -105,3 +105,5 @@ snapshots without calling SportyBet. Deploy it on Railway (`railway.json`),
 Render (`render.yaml`) or any Docker host (`Dockerfile.worker`) with the same
 `TIDB_*` env vars as Vercel (plus `KV_REST_API_*` if available). Local check:
 `WORKER_DRY_RUN=1 npm run worker`.
+
+SportyBet sync cadence: every upstream call (boards, booking codes, ticket status, live odds) goes through the 10-minute gate in `server/sportybet-sync.js`; boards persist in TiDB snapshots and duplicate to Redis, ticket results write to the database, and the UI shows a next-refresh countdown. The worker polls live, pre-match and ticket status every 10 minutes.

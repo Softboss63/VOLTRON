@@ -24,6 +24,7 @@ import { widgetRouter } from './widgets.js';
 import { isMixedTicket, pickKind } from './auto-picks.js';
 import { cached, redisConfigured } from './cache.js';
 import { createBoardSnapshots } from './board-snapshots.js';
+import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS } from './sportybet-sync.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -35,14 +36,15 @@ app.use(express.json({ limit: '32kb' }));
 const fixtures = new Map(), selections = new Map();
 const feed = createLiveFeed();
 const pool = createDatabasePool();
-const sportyBet = createSportyBetBooking();
+const snapshots = createBoardSnapshots(pool);
+// Every SportyBet call in the app goes through the 10-minute gate.
+const sportyBet = gatedSportyBet(createSportyBetBooking(), { snapshots });
 app.use('/api/auth', authRouter(pool));
 app.use('/api/telegram', telegramWebhookRouter(pool));
 app.use('/api/widgets', widgetRouter(fixtures));
 app.use('/api/accounting', requireUser(pool), accountingRouter(pool, { booking: sportyBet }));
 app.use('/api/binary', requireUser(pool), binaryRouter({ pool, telegram: createBot(pool) }));
 const predictionStore = createPredictionStore(pool);
-const snapshots = createBoardSnapshots(pool);
 const daily = createDailyPredictions({ feed, store: predictionStore });
 const inplay = createInPlayService({ store: predictionStore });
 const wrap = handler => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
@@ -66,7 +68,7 @@ function startDaily(date, rows) {
 // rate limit.
 async function loadSportyBoard(date) {
   const savedFresh = await snapshots.load('board:' + date).catch(() => null);
-  if (savedFresh && savedFresh.snapshotAgeMinutes < 6) {
+  if (savedFresh && savedFresh.snapshotAgeMinutes < 10) {
     const { snapshotAgeMinutes, ...board } = savedFresh;
     board.errors = (board.errors || []).filter(e => !/rate-limiting us/.test(e));
     for (const f of board.fixtures) if (fixtures.get(f.id)?.state !== 'in') fixtures.set(f.id, f);
@@ -77,12 +79,7 @@ async function loadSportyBoard(date) {
   }
   let board;
   try {
-    board = await cached('board:' + date, { ttlSeconds: 300, staleSeconds: 3600, failureSeconds: 120 },
-      async () => {
-        const fresh = await sportyBet.daily(date);
-        await snapshots.save('board:' + date, fresh).catch(() => {});
-        return fresh;
-      });
+    board = await sportyBet.daily(date);
   } catch (error) {
     board = await snapshots.load('board:' + date).catch(() => null);
     if (!board) {
@@ -106,19 +103,14 @@ async function loadSportyLive() {
   // means Vercel never calls SportyBet while the worker is healthy, which
   // is the permanent fix for the shared-IP rate limit.
   const savedFresh = await snapshots.load('board:live').catch(() => null);
-  if (savedFresh && savedFresh.snapshotAgeMinutes < 5) {
+  if (savedFresh && savedFresh.snapshotAgeMinutes < 10) {
     const { snapshotAgeMinutes, ...board } = savedFresh;
     board.errors = (board.errors || []).filter(e => !/rate-limiting us/.test(e));
     for (const f of board.fixtures) { f.observedAt = board.fetchedAt; fixtures.set(f.id, f); }
     return board;
   }
   try {
-    const board = await cached('board:live', { ttlSeconds: 180, staleSeconds: 3600, failureSeconds: 120 },
-      async () => {
-        const fresh = await sportyBet.live();
-        await snapshots.save('board:live', fresh).catch(() => {});
-        return fresh;
-      });
+    const board = await sportyBet.live();
     for (const f of board.fixtures) {
       f.observedAt = board.fetchedAt;
       fixtures.set(f.id, f);
@@ -171,13 +163,15 @@ app.get('/api/health', wrap(async (_req, res) => {
   res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory' });
 }));
 app.get('/api/providers', (_req, res) => res.json({ football: { name: 'API-Football', configured: footballConfigured() }, upcoming: 'SportyBet available fixtures', live: 'SportyBet in-play fixtures' }));
+const withSync = board => ({ ...board, syncIntervalSeconds: SYNC_SECONDS,
+  nextRefreshAt: nextRefreshAt(Date.parse(board.fetchedAt) || Date.now()) });
 app.get('/api/fixtures', wrap(async (req, res) => {
-  res.set('Cache-Control', 'public, max-age=15, s-maxage=45, stale-while-revalidate=180');
-  res.json(await loadSportyBoard(requestDate(req)));
+  res.set('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=600');
+  res.json(withSync(await loadSportyBoard(requestDate(req))));
 }));
 app.get('/api/fixtures/live', wrap(async (_req, res) => {
-  res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
-  res.json(await loadSportyLive());
+  res.set('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=600');
+  res.json(withSync(await loadSportyLive()));
 }));
 async function liveFixture(id) {
   const current = fixtures.get(id);

@@ -6,6 +6,7 @@ import { suggestedUnit } from '../src/stake.js';
 import { createTelegramBot, formatBookingMessage, formatSettlementMessage, formatKillSwitchMessage, webhookSecretFor } from './telegram.js';
 import { STAKE_MODES, evaluateAutoStake, attemptStateFor, autoPlacementEnabled, automaticLossKill } from './auto-staking.js';
 import { createAutomationTables } from './automation-schema.js';
+import { nextRefreshAt, SYNC_SECONDS } from './sportybet-sync.js';
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
 const wrap = fn => (req, res, next) => fn(req, res).catch(next);
@@ -240,7 +241,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
         await settlePendingBookings(db, booking, { limit: 20, telegram });
         await expireOldPending();
         const [accounts] = await db.execute(`SELECT account_id, revision, stake_mode, kill_switch, auto_kill_until FROM automation_settings
-          WHERE enabled=1 AND (checked_at IS NULL OR checked_at < UTC_TIMESTAMP() - INTERVAL 55 SECOND)
+          WHERE enabled=1 AND (checked_at IS NULL OR checked_at < UTC_TIMESTAMP() - INTERVAL 9 MINUTE)
           ORDER BY checked_at LIMIT 25`);
         for (const item of accounts) {
           try { await runAccount({ db, booking, predictions, overview, telegram }, item); }
@@ -252,21 +253,21 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
   }
 
   if (scheduled) {
-    setInterval(tick, 60000).unref();
+    setInterval(tick, 600000).unref();
     void tick();
   }
 
   async function read(account) {
     // No background worker on Vercel, so settle on read too (the bookings
-    // page polls): throttled to one SportyBet check per ticket per minute.
+    // page polls): throttled to one SportyBet check per ticket per 10 minutes.
     const now = Date.now();
     const skip = new Set([...settlementCheckedAt]
-      .filter(([, at]) => now - at < 60000).map(([code]) => code));
+      .filter(([, at]) => now - at < 600000).map(([code]) => code));
     await settlePendingBookings(pool, booking, {
       account, limit: 5, skip, telegram,
       onCheck: code => settlementCheckedAt.set(code, Date.now()),
     }).catch(error => console.warn('Automatic settlement unavailable:', error.code || 'internal'));
-    if (!scheduled && now - lastScanAt > 5 * 60 * 1000) {
+    if (!scheduled && now - lastScanAt > 10 * 60 * 1000) {
       lastScanAt = now;
       void tick(); // booking + auto-staking scan; DB lock prevents overlaps
     }
@@ -306,6 +307,9 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       scheduled,
       status: settings?.status,
       checkedAt: settings?.checked_at,
+      syncIntervalSeconds: SYNC_SECONDS,
+      nextRefreshAt: nextRefreshAt(settings?.checked_at
+        ? new Date(settings.checked_at).getTime() : Date.now()),
       bookings,
       autoStaking: {
         mode: settings?.stake_mode || 'booking',

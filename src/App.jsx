@@ -11,6 +11,7 @@ const Automation = lazy(() => import('./Automation.jsx'));
 const BinaryTrader = lazy(() => import('./BinaryTrader.jsx'));
 import { matchStage } from './match-stage.js';
 import Auth from './Auth.jsx';
+import RefreshCountdown from './RefreshCountdown.jsx';
 import './auth.css';
 
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(new Date());
@@ -187,6 +188,7 @@ export default function App() {
         </div>
         <div className="match-header-status">
           <span role="status">{loading ? 'Updating…' : board.fetchedAt ? `Updated ${matchTime.format(new Date(board.fetchedAt))} WAT` : 'Awaiting scores'}</span>
+          <RefreshCountdown nextRefreshAt={board.nextRefreshAt}/>
           <button className="outline-button" onClick={() => refresh()}>Refresh</button>
         </div>
       </header>
