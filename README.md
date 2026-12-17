@@ -1,6 +1,6 @@
 # Voltron
 
-React + Vite frontend and Node + Express API. Soccer and Basketball tabs show ESPN public scoreboard fixtures and live scores. MySQL/MariaDB locally, or TiDB Cloud in production, stores fixtures, historical results, pre-match analyses, the latest in-play snapshots and the Accounting ledger. Browser-specific picks persist in `server/data/slips.json`. See [docs/tidb-migration.md](docs/tidb-migration.md) for the TiDB setup and migration steps.
+React + Vite frontend and Node + Express API. Soccer and Basketball tabs show ESPN public scoreboard fixtures and live scores. MySQL/MariaDB locally, or TiDB Cloud in production, stores fixtures, historical results, pre-match analyses, the latest in-play snapshots and the Accounting ledger. Browser-specific picks persist in `server/data/slips.json`. See [docs/tidb-migration.md](docs/tidb-migration.md) for the TiDB setup and migration steps, and [docs/auto-staking-design.md](docs/auto-staking-design.md) for the proposed auto-staking design (design only; no bet placement is implemented).
 
 ## Run locally
 
