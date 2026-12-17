@@ -60,7 +60,7 @@ test('settings use the authenticated account and phone edits do not enable scans
   assert.deepEqual(writes[1], ['owner', false]);
 });
 
-test('one verified code per account and day, disabled accounts never book', async () => {
+test('disabled accounts never book; fixture dedup prevents double-booking the same fixture', async () => {
   let enabled = false, calls = 0;
   const rows = [];
   const db = { async execute(sql, args) {
@@ -70,7 +70,7 @@ test('one verified code per account and day, disabled accounts never book', asyn
       assert.deepEqual(args.slice(-2), ['owner', 1]);
       assert.match(sql, /revision=\? AND enabled=1/);
       const [day, kind, code, stake, selection, expires_at] = args;
-      rows.push({ day, kind, code, stake, selection, expires_at });
+      rows.push({ day, kind, code, stake, selection: JSON.parse(selection), expires_at });
       return [{ affectedRows: 1 }];
     }
     assert.ok(sql.startsWith('UPDATE'));
@@ -79,13 +79,63 @@ test('one verified code per account and day, disabled accounts never book', asyn
     book: async ([pick]) => { calls++; return slip(pick); } };
   const scan = () => runAccount({ db, booking, overview: async () => stats, predictions: { list: async () => list } },
     { account_id: 'owner', revision: 1 });
+
+  // disabled: no bookings
   await scan();
   assert.equal(calls, 0);
+
+  // enabled first scan: fixture 'a' booked as prematch
   enabled = true;
-  await scan();
   await scan();
   assert.equal(calls, 1);
   assert.equal(rows[0].day, today());
   assert.equal(rows[0].code, 'VERIFIED');
   assert.equal(rows[0].stake, 5000);
+  assert.equal(rows[0].kind, 'prematch');
+
+  // second scan: fixture 'a' already in rows — dedup blocks re-booking, calls stays at 1
+  await scan();
+  assert.equal(calls, 1);
+});
+
+test('multiple fixtures can each receive a booking across scans', async () => {
+  let enabled = true, calls = 0;
+  const rows = [];
+  const twoFixtures = { fetchedAt: new Date(Date.now()).toISOString(), fixtures: [
+    { id: 'x', home: 'X', away: 'Y', state: 'pre', kickoff: new Date(Date.now() + 300000).toISOString() },
+    { id: 'z', home: 'Z', away: 'W', state: 'pre', kickoff: new Date(Date.now() + 600000).toISOString() },
+  ]};
+  const twoList = {
+    x: { state: 'ready', markets: [{ id: 'x:win', probability: 85, label: 'X win' }] },
+    z: { state: 'ready', markets: [{ id: 'z:win', probability: 80, label: 'Z win' }] },
+  };
+  const slipFor = pick => ({ code: 'CODE' + pick.fixtureId.toUpperCase(), expiresAt: Date.now() + 600000, selections: [{ id: pick.id, odds: 1.5 }] });
+  const db = { async execute(sql, args) {
+    if (sql.startsWith('SELECT DATE')) return [rows];
+    if (sql.startsWith('SELECT 1')) return [enabled ? [{}] : []];
+    if (sql.startsWith('INSERT')) {
+      const [day, kind, code, stake, selection, expires_at] = args;
+      rows.push({ day, kind, code, stake, selection: JSON.parse(selection), expires_at });
+      return [{ affectedRows: 1 }];
+    }
+    assert.ok(sql.startsWith('UPDATE'));
+  }};
+  const booking = { daily: async () => twoFixtures, live: async () => ({ ...twoFixtures, fixtures: [] }),
+    book: async ([pick]) => { calls++; return slipFor(pick); } };
+  const scan = () => runAccount({ db, booking, overview: async () => stats, predictions: { list: async () => twoList } },
+    { account_id: 'owner2', revision: 1 });
+
+  // First scan: books fixture x (highest probability 85%)
+  await scan();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].selection.fixtureId, 'x');
+
+  // Second scan: fixture x already booked, books fixture z
+  await scan();
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].selection.fixtureId, 'z');
+
+  // Third scan: both fixtures booked, no new bookings
+  await scan();
+  assert.equal(rows.length, 2);
 });

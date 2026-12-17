@@ -68,7 +68,7 @@ export default function Automation({ accountId, request }) {
         aria-checked={state.enabled} disabled={busy || (!state.scheduled && !state.enabled)}
         onClick={() => update({ enabled: !state.enabled })}>{state.enabled ? 'On' : 'Off'}</button>}
     </div>
-    <p className="accounting-hint">Up to one pre-match and one live single per Lagos day. Scans every minute while the server runs. Ranks model estimates of 70% or more and verifies availability. No guaranteed wins, wagers or debits.</p>
+    <p className="accounting-hint">Scans every minute. Generates a pre-match booking for each qualifying daily fixture and a live booking for each qualifying in-play match throughout the day. Ranks model estimates of 70% or more, verifies each code with SportyBet, and skips any fixture already booked. No wagers are placed automatically — load the code into SportyBet to place the bet.</p>
     {error && <p className="accounting-warning" role="alert">{error}</p>}
     {state && <>
       <p role="status">{!state.scheduled ? 'No background worker on this server.' : !state.enabled ? 'Automatic scans off.' :

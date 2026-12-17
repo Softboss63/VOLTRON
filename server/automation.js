@@ -10,7 +10,7 @@ const kinds = ['prematch', 'live'];
 
 async function history(db, account) {
   const [rows] = await db.execute(`SELECT DATE_FORMAT(day, '%Y-%m-%d') AS day, kind, code, stake, selection,
-    created_at, expires_at FROM automation_bookings WHERE account_id = ? ORDER BY created_at DESC LIMIT 30`, [account]);
+    created_at, expires_at FROM automation_bookings WHERE account_id = ? ORDER BY created_at DESC LIMIT 100`, [account]);
   return rows.map(row => {
     const item = { ...row, selection: decode(row.selection) };
     return { ...item, message: messageFor(item) };
@@ -34,7 +34,6 @@ export async function runAccount({ db, booking, overview, predictions }, { accou
   };
   const notes = [];
   for (const kind of kinds) {
-    if (previous.some(item => item.kind === kind)) continue;
     if (!await active()) return;
     if (!nextStake(await overview(account), previous)) {
       notes.push('Check the active goal, available funds and limits. No eligible stake.');
@@ -42,10 +41,12 @@ export async function runAccount({ db, booking, overview, predictions }, { accou
     }
     try {
       const board = kind === 'live' ? await booking.live() : await booking.daily(day);
+      // Dedup by fixture: skip any fixture already booked today (pre-match or live).
+      const bookedFixtures = new Set(previous.map(b => b.selection.fixtureId));
       const candidates = rankSingles(board, await predictions.list(day), kind)
-        .filter(p => !previous.some(b => b.selection.fixtureId === p.fixtureId));
+        .filter(p => !bookedFixtures.has(p.fixtureId));
       const result = await verifyBest(candidates, booking, active);
-      if (!result) { notes.push(kind + ': no verified pick yet.'); continue; }
+      if (!result) { notes.push(kind + ': no new verified pick this scan.'); continue; }
       const stake = nextStake(await overview(account), previous);
       if (!stake || result.expires <= Date.now() || today() !== day) continue;
       // Recheck the switch in the write itself, including off-on changes during a network call.
@@ -61,8 +62,9 @@ export async function runAccount({ db, booking, overview, predictions }, { accou
       notes.push(kind + ': scan unavailable. Retrying.');
     }
   }
+  const booked = previous.length;
   await db.execute('UPDATE automation_settings SET checked_at=UTC_TIMESTAMP(3), status=? WHERE account_id=? AND revision=?',
-    [notes.join(' ') || 'Daily limit reached. Next scan tomorrow.', account, revision]);
+    [notes.join(' ') || (booked ? `${booked} booking${booked > 1 ? 's' : ''} today. Scanning for more.` : 'Scanning for qualifying picks.'), account, revision]);
 }
 
 export function automationRouter({ pool, booking, overview, scheduled = process.env.VERCEL !== '1' }) {
@@ -98,8 +100,7 @@ export function automationRouter({ pool, booking, overview, scheduled = process.
     const [[settings]] = await pool.execute('SELECT phone, enabled, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
     return { phone: settings?.phone || '', enabled: Boolean(settings?.enabled), scheduled,
       status: settings?.status, checkedAt: settings?.checked_at, bookings: await history(pool, account) };
-  }
-  router.get('/', wrap(async (req, res) => res.json(await read(req.account))));
+  }  router.get('/', wrap(async (req, res) => res.json(await read(req.account))));
   router.put('/', wrap(async (req, res) => {
     const { phone, enabled } = req.body || {};
     if (typeof enabled === 'boolean' && phone === undefined) {
