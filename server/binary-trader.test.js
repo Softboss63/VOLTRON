@@ -5,26 +5,47 @@ import request from 'supertest';
 import { evaluateAsset, rsi, binaryRouter } from './binary-trader.js';
 import { formatBinarySignalMessage } from './telegram.js';
 
-const candles = closes => closes.map((close, i) => ({ time: i * 60, close }));
+const candles = closes => closes.map((close, i) => {
+  const open = i ? closes[i - 1] : close;
+  return { time: i * 60, open, close, volume: 10,
+    high: Math.max(open, close) + 0.02, low: Math.min(open, close) - 0.02 };
+});
 // Gentle, steady climb: trend up, positive momentum, RSI strong but not extreme.
-const steps = [0.08, -0.05, 0.07, 0.02, -0.04, 0.09, -0.03, 0.06];
-const walk = direction => { let p = 100; return Array.from({ length: 80 }, (_, i) => p += direction * steps[i % steps.length]); };
+const walk = direction => {
+  let p = 100; const out = [];
+  const base = [0.05, -0.06, 0.04, -0.03, 0.06, -0.05, 0.02, -0.03];
+  for (let i = 0; i < 80; i++) out.push(p += base[i % 8]);
+  const steps = [0.09, -0.04, 0.08, 0.03, -0.03, 0.10, -0.02, 0.07];
+  for (let i = 0; i < 40; i++) out.push(p += direction * steps[i % 8]);
+  return out;
+};
 const climb = walk(1);
 const fall = walk(-1);
-const flat = Array.from({ length: 80 }, () => 100);
+const flat = Array.from({ length: 120 }, () => 100);
 
-test('binary engine only signals when trend, momentum and RSI agree', () => {
+test('analysis scores both sides: trend, structure, candles, levels', () => {
   const up = evaluateAsset('BTC/USD', candles(climb));
   assert.equal(up.signal?.direction, 'CALL');
-  assert.ok(up.signal.confidence >= 65);
-  assert.equal(up.signal.reasons.length, 3);
+  assert.ok(up.signal.reasons.length >= 3);
+  assert.ok(up.score.bullish > up.score.bearish);
   const down = evaluateAsset('ETH/USD', candles(fall));
   assert.equal(down.signal?.direction, 'PUT');
-  const sideways = evaluateAsset('SOL/USD', candles(flat));
-  assert.equal(sideways.signal, null);
-  assert.match(sideways.reason, /no signal/i);
+  assert.ok(down.score.bearish > down.score.bullish);
+  assert.equal(evaluateAsset('SOL/USD', candles(flat)).signal, null);
   assert.equal(evaluateAsset('XRP/USD', candles([1, 2, 3])).signal, null);
   assert.ok(rsi(climb) > 50);
+  assert.ok('support' in up && 'resistance' in up && 'pattern' in up);
+});
+
+test('overbought rejection scores bearish even inside an uptrend', () => {
+  // Strong climb, then a sharp rejection candle at the top.
+  const closes = [...walk(1)];
+  const series = candles(closes);
+  const top = closes.at(-1);
+  series.push({ time: 9999, open: top, close: top - 0.25, high: top + 0.3, low: top - 0.27, volume: 20 });
+  const result = evaluateAsset('BTC/USD', series);
+  assert.ok(result.score.bearish > 0, JSON.stringify(result.score));
+  assert.ok(!result.signal || result.signal.against.length > 0);
 });
 
 test('new signal is stored once per window and dropped in Telegram', async () => {
@@ -49,10 +70,10 @@ test('new signal is stored once per window and dropped in Telegram', async () =>
       const closes = flat;
       return { ok: true, json: async () => ({ chart: { result: [{
         timestamp: closes.map((_, i) => i * 60),
-        indicators: { quote: [{ close: closes }] } }] } }) };
+        indicators: { quote: [{ close: closes, open: closes, high: closes, low: closes, volume: closes.map(() => 1) }] } }] } }) };
     }
     const closes = url.includes('BTC') ? climb : flat;
-    const body = closes.map((close, i) => [i * 60, close, close, close, close, 1]).reverse();
+    const body = candles(closes).map(c => [c.time, c.low, c.high, c.open, c.close, 10]).reverse();
     return { ok: true, json: async () => body };
   };
   const app = express();

@@ -47,10 +47,17 @@ export default function BinaryTrader() {
           </div>
           <p className="binary-price">{asset.price == null ? '—' : asset.price.toLocaleString('en-US', { maximumFractionDigits: 6 })}</p>
           <p className="accounting-hint">
-            Trend {asset.trend || '—'} · RSI {asset.rsi ?? '—'} · 5-min momentum {asset.momentum == null ? '—' : `${asset.momentum > 0 ? '+' : ''}${asset.momentum}%`}
+            Trend {asset.trend || '—'} · RSI {asset.rsi ?? '—'} · Stochastic {asset.stochastic ?? '—'} · 5-min momentum {asset.momentum == null ? '—' : `${asset.momentum > 0 ? '+' : ''}${asset.momentum}%`}
           </p>
+          {asset.score && <p className="accounting-hint">
+            Bullish {asset.score.bullish} vs bearish {asset.score.bearish}
+            {asset.pattern ? ` · ${asset.pattern}` : ''}
+            {asset.support ? ` · support ${asset.support.toLocaleString('en-US', { maximumFractionDigits: 6 })}` : ''}
+            {asset.resistance ? ` · resistance ${asset.resistance.toLocaleString('en-US', { maximumFractionDigits: 6 })}` : ''}
+          </p>}
           {asset.signal ? <>
             <ul className="binary-reasons">{asset.signal.reasons.map(r => <li key={r}>{r}</li>)}</ul>
+            {asset.signal.against?.length > 0 && <p className="accounting-hint">Against it: {asset.signal.against.join('; ')}.</p>}
             <p className="accounting-hint">Expiry {data.expiryMinutes} minutes{asset.signal.expiresAt ? ` · until ${wat(asset.signal.expiresAt)} WAT` : ''}. Open the pair on Pocket Option or Binomo and decide for yourself.</p>
           </> : <p className="accounting-hint">{asset.reason}</p>}
         </article>)}
