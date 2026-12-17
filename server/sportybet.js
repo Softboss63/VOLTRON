@@ -162,7 +162,7 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
       fail(502, 'SportyBet is unavailable. Try generating the code again.');
     }
     if (!response.ok || body?.bizCode !== 10000 || !body.data) {
-      console.warn('SportyBet upstream response', route, response.status, body?.bizCode);
+      console.warn('SportyBet upstream response', route, response.status, body?.bizCode, body?.message || '');
       if (route === 'orders/share' && response.status < 500) fail(422, 'SportyBet could not reserve this slip. One or more selections may have closed.');
       fail(502, 'SportyBet could not verify availability for this slip.');
     }
@@ -366,12 +366,20 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
         : 'Waiting for final event results or bookmaker settlement details for unsupported markets.' : null };
   }
 
+  // One sport failing upstream must not take the whole board down.
+  async function sportCatalogs(sportNames, live, hours) {
+    const settled = await Promise.allSettled(sportNames.map(sport => catalog(sport, live, hours)));
+    const errors = settled.flatMap((result, i) => result.status === 'rejected'
+      ? [`${sportNames[i]} unavailable`] : []);
+    if (errors.length === settled.length) throw settled[0].reason;
+    return { events: settled.flatMap(r => r.status === 'fulfilled' ? r.value : []), errors };
+  }
+
   async function daily(date) {
     const until = Date.parse(`${date}T23:00:00.000Z`);
     const hours = Math.max(48, Math.min(720, Math.ceil((until - now()) / hour)));
-    const sportsToLoad = ['soccer', 'basketball'];
-    const catalogsForDay = await Promise.all(sportsToLoad.map(sport => catalog(sport, false, hours)));
-    const fixtures = catalogsForDay.flat().filter(event => !event.banned && Number(event.status) === 0
+    const { events: catalogsForDay, errors } = await sportCatalogs(['soccer', 'basketball'], false, hours);
+    const fixtures = catalogsForDay.filter(event => !event.banned && Number(event.status) === 0
       && Number(event.estimateStartTime) > now()
       && new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(new Date(Number(event.estimateStartTime))) === date
       && (event.markets || []).some(market => !market.banned && Number(market.status) === 0
@@ -394,12 +402,12 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
           sourceUrl: `https://www.sportybet.com/ng/`,
         };
       });
-    return { date, fixtures, errors: [], source: 'SportyBet available fixtures', fetchedAt: new Date(now()).toISOString(), timezone: 'Africa/Lagos' };
+    return { date, fixtures, errors, source: 'SportyBet available fixtures', fetchedAt: new Date(now()).toISOString(), timezone: 'Africa/Lagos' };
   }
 
   async function live() {
-    const catalogsForSport = await Promise.all(Object.keys(sports).map(sport => catalog(sport, true)));
-    const fixtures = catalogsForSport.flat().filter(event => event?.eventId && !event.banned
+    const { events: catalogsForSport, errors } = await sportCatalogs(Object.keys(sports), true);
+    const fixtures = catalogsForSport.filter(event => event?.eventId && !event.banned
       && Number(event.status) === 1 && !/^(?:not start|scheduled|finished|ft|ended)$/i.test(String(event.matchStatus || '').trim())
       && Number.isFinite(Number(event.estimateStartTime)) && event.homeTeamName && event.awayTeamName)
       .map(event => {
@@ -435,7 +443,7 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
         };
       });
     return { date: new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(new Date(now())),
-      fixtures, errors: [], source: 'SportyBet live fixtures', fetchedAt: new Date(now()).toISOString(), timezone: 'Africa/Lagos' };
+      fixtures, errors, source: 'SportyBet live fixtures', fetchedAt: new Date(now()).toISOString(), timezone: 'Africa/Lagos' };
   }
 
   return { book, daily, live, liveOdds, inspect, check };

@@ -72,3 +72,20 @@ test('live prices ignore suspended, duplicate, overtime and wrong-fixture offers
   time += 16000;
   assert.deepEqual(await provider.liveOdds(fixture), {});
 });
+
+test('live board survives one sport failing upstream', async () => {
+  const now = Date.now();
+  const event = { eventId: 'sr:match:9', sport: { id: 'sr:sport:1' },
+    homeTeamName: 'Alpha', awayTeamName: 'Beta', estimateStartTime: now - 3600000,
+    status: 1, matchStatus: 'H2', setScore: '1:0', markets: [] };
+  const booking = createSportyBetBooking({ now: () => now, fetcher: async url => {
+    const basketball = url.searchParams.get('sportId') === 'sr:sport:2';
+    return { ok: true, status: 200, json: async () => basketball
+      ? { bizCode: 19411, message: 'no live basketball', data: null }
+      : { bizCode: 10000, data: [{ events: [event] }] } };
+  } });
+  const board = await booking.live();
+  assert.equal(board.fixtures.length, 1);
+  assert.equal(board.fixtures[0].home, 'Alpha');
+  assert.deepEqual(board.errors, ['basketball unavailable']);
+});
