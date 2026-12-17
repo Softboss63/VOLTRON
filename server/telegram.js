@@ -168,3 +168,18 @@ export function formatKillSwitchMessage(until) {
     `▶️ It resumes by itself at <b>${wat(until)} WAT</b>, with the loss streak reset.`,
   ].join('\n');
 }
+
+export function formatBinarySignalMessage({ pair, price, signal, expiresAt }) {
+  const call = signal.direction === 'CALL';
+  return [
+    `${call ? '🟢' : '🔴'} <b>Voltron Binary Expert Trader</b>`,
+    '',
+    `<b>${pair}</b> · <b>${signal.direction}</b> ${call ? '⬆️' : '⬇️'} · ${signal.confidence}% confidence`,
+    `Entry reference: <b>${price}</b> (spot)`,
+    `Expiry: <b>5 minutes</b> (${wat(expiresAt)} WAT)`,
+    '',
+    ...signal.reasons.map(r => `• ${r}`),
+    '',
+    'Pocket Option / Binomo: open the pair, set 5-minute expiry, and decide for yourself. OTC prices can differ from spot, binary trades can lose the full stake, and no trade is placed for you.',
+  ].join('\n');
+}

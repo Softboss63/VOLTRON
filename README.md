@@ -88,3 +88,5 @@ A project-local Node runtime is available if Node is not globally installed:
 PATH="$PWD/node-v22.16.0-darwin-x64/bin:$PATH" npm run dev
 ```
 # VOLTRON
+
+The Binary Expert Trader page (sidebar) shows crypto (BTC, ETH, SOL, XRP) and forex (EUR/USD, GBP/USD, USD/JPY, AUD/USD, XAU/USD) 5-minute CALL/PUT signals for Pocket Option and Binomo, computed from Coinbase/Yahoo spot candles with EMA trend, momentum and RSI confluence; a signal only fires when all three agree. New signals are stored once per 5-minute window, settled against the spot price at expiry, and dropped into linked Telegram chats. Educational only, not financial advice; OTC prices can differ and no trade is placed automatically.
