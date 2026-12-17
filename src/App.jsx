@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { featured, featuredCompetition } from './competitions.js';
 import './competitions.css';
 import './match-workspace.css';
-import Accounting from './Accounting.jsx';
+import Accounting, { request as accountingRequest } from './Accounting.jsx';
 import BetSlip from './BetSlip.jsx';
 import InPlay from './InPlay.jsx';
+import Automation from './Automation.jsx';
 import { matchStage } from './match-stage.js';
 import Auth from './Auth.jsx';
 import './auth.css';
@@ -13,7 +14,7 @@ const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' 
 const emptyBoard = { fixtures: [], errors: [] };
 const emptyDaily = { predictions: {}, job: { state: 'idle' } };
 const workspace = {
-  live: 'Live games', upcoming: 'Upcoming fixtures', results: 'Results', accounting: 'Accounting',
+  live: 'Live games', upcoming: 'Upcoming fixtures', results: 'Results', accounting: 'Accounting', bookings: 'Bookings',
 };
 const matchTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' });
 
@@ -142,7 +143,7 @@ export default function App() {
     setDrawer(false);
   }
   function selectSport(next) {
-    if (page === 'accounting') selectPage('live');
+    if (page === 'accounting' || page === 'bookings') selectPage('live');
     setSport(next); setDraws(false); setDrawer(false); setCompetition('all');
   }
   async function logout() {
@@ -175,7 +176,7 @@ export default function App() {
           <button key={key} aria-current={page === key ? 'page' : undefined} onClick={() => selectPage(key)}>{label}</button>)}
       <div className="dashboard-auth-actions">{!authReady ? <span className="dashboard-user-email">Checking account…</span> : user ? <><span className="dashboard-user-email">{user.email}</span><button onClick={logout}>Log out</button></> : <><button onClick={() => { setAuthMode('login'); setAuthOpen(true); }}>Log in</button><button className="dashboard-signup" onClick={() => { setAuthMode('signup'); setAuthOpen(true); }}>Sign up</button></>}</div>
       </nav>
-      {page === 'accounting' ? user ? <Accounting accountId={user.id}/> : <section className="auth-required"><h1>Your accounting, saved to your account</h1><p>Log in or sign up to set a bankroll goal, record tickets, and keep your history private across devices.</p><button className="primary-button" onClick={() => setAuthOpen(true)}>Log in or sign up</button></section> : <>
+      {page === 'accounting' ? user ? <Accounting accountId={user.id}/> : <section className="auth-required"><h1>Your accounting, saved to your account</h1><p>Log in or sign up to set a bankroll goal, record tickets, and keep your history private across devices.</p><button className="primary-button" onClick={() => setAuthOpen(true)}>Log in or sign up</button></section> : page === 'bookings' ? user ? <Automation accountId={user.id} request={accountingRequest}/> : <section className="auth-required"><h1>Automated bookings</h1><p>Log in or sign up to use automated booking generation.</p><button className="primary-button" onClick={() => setAuthOpen(true)}>Log in or sign up</button></section> : <>
       <header className={`match-header ${live ? 'match-header-live' : ''}`}>
         <div>
           <h1>{workspace[page]}</h1>

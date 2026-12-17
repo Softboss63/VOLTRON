@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import './accounting.css';
-import Automation from './Automation.jsx';
 import PanelBoundary from './PanelBoundary.jsx';
 import { journeyStyles, journeyStages, suggestedUnit } from './stake.js';
 
@@ -19,7 +18,7 @@ const settingsFields = {
   monthlyLossLimit: 'Monthly net loss limit',
 };
 
-async function request(accountId, path, { method = 'GET', body, signal } = {}) {
+export async function request(accountId, path, { method = 'GET', body, signal } = {}) {
   const response = await fetch('/api/accounting' + path, {
     method, signal, headers: { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -297,7 +296,7 @@ export default function Accounting({ accountId }) {
     {loading && <p className="accounting-hint" role="status">{data ? 'Refreshing accounting…' : 'Loading accounting…'}</p>}
     {readError && <p className="accounting-warning" role="alert">{readError}</p>}
     {data && <>
-      <PanelBoundary key={accountId}><Automation accountId={accountId} request={request}/></PanelBoundary>
+      <PanelBoundary key={accountId}></PanelBoundary>
       <GoalJourney data={data} busy={busy} feedback={feedback}
         onBuild={fields => save('journey', '/settings', { method: 'PUT', body: fields }, 'Your goal journey is saved.')}/>
       <details className="accounting-secondary"><summary>Bankroll overview &amp; monthly guardrails</summary><div className="accounting-secondary-content"><Totals data={data}/></div></details>
