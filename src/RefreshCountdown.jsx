@@ -7,8 +7,12 @@ export default function RefreshCountdown({ nextRefreshAt }) {
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  if (!nextRefreshAt) return null;
-  const remaining = Math.max(0, Date.parse(nextRefreshAt) - now);
+  // Pages without a board payload still show the sync countdown: the
+  // next 10-minute boundary is when the sync runs.
+  const target = nextRefreshAt && Date.parse(nextRefreshAt) > now
+    ? Date.parse(nextRefreshAt)
+    : Math.ceil((now + 1) / 600000) * 600000;
+  const remaining = Math.max(0, target - now);
   const minutes = Math.floor(remaining / 60000);
   const seconds = Math.floor(remaining % 60000 / 1000);
   return <span role="timer" aria-label={`Next SportyBet refresh in ${minutes} minutes ${seconds} seconds`}>
