@@ -140,10 +140,21 @@ export default function Automation({ accountId, request }) {
             <span>{b.kind === 'live' ? 'Live' : 'Pre-match'}{expired ? ' · Expired' : ''}</span>
           </div>
           <div className="auto-line" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span><strong>{b.selection.home} vs {b.selection.away}</strong> · {b.selection.label}</span>
+            <span><strong>{b.selections.length} legs</strong> · {b.kind === 'live' ? 'Live' : 'Pre-match'} acca</span>
+          </div>
+          <div className="ticket-legs-summary">
+            {b.selections.map((s, i) => (
+              <div key={i} className="ticket-leg-summary-row">
+                <span>{s.home} vs {s.away}</span>
+                <span className="ticket-leg-pick-label">{s.label}</span>
+                <span className="ticket-leg-prob">{s.probability.toFixed(1)}%</span>
+              </div>
+            ))}
           </div>
           <small>
-            {b.selection.probability.toFixed(1)}% model estimate · Odds at booking: {b.selection.odds.toFixed(2)} · Suggested stake: ₦{(b.stake / 100).toFixed(2)}
+            Avg estimate: {(b.selections.reduce((s, l) => s + l.probability, 0) / b.selections.length).toFixed(1)}%
+            {b.selections[0]?.odds ? ` · Combined odds at booking: ${b.selections.reduce((acc, s) => acc * (s.odds ?? 1), 1).toFixed(2)}` : ''}
+            {` · Suggested stake: ₦${(b.stake / 100).toFixed(2)}`}
           </small>
           <div className="auto-line" style={{ marginTop: '0.5rem' }}>
             <code className="code-chip">{b.code}</code>

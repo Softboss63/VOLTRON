@@ -52,6 +52,10 @@
 .ticket-leg-pick { display: flex; gap: 10px; justify-content: space-between; font-size: 14px; }
 .ticket-leg-score { font-size: 13px; font-weight: 600; }
 .ticket-combined { font-size: 14px; margin: 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.ticket-legs-summary { display: grid; gap: 4px; margin: 4px 0; }
+.ticket-leg-summary-row { display: flex; gap: 8px; justify-content: space-between; font-size: 13px; flex-wrap: wrap; }
+.ticket-leg-pick-label { font-weight: 600; }
+.ticket-leg-prob { opacity: .7; white-space: nowrap; }
 
 .accounting-panel,
 .accounting-totals > div {

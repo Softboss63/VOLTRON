@@ -1,7 +1,7 @@
 import express from 'express';
 import { today } from './live-feed.js';
 import { createPredictionStore } from './prediction-store.js';
-import { rankSingles, verifyBest, messageFor } from './auto-picks.js';
+import { rankLegs, selectLegs, marketOption, verifyAcca, messageFor } from './auto-picks.js';
 import { suggestedUnit } from '../src/stake.js';
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
@@ -12,7 +12,10 @@ async function history(db, account) {
   const [rows] = await db.execute(`SELECT DATE_FORMAT(day, '%Y-%m-%d') AS day, kind, code, stake, selection,
     created_at, expires_at FROM automation_bookings WHERE account_id = ? ORDER BY created_at DESC LIMIT 100`, [account]);
   return rows.map(row => {
-    const item = { ...row, selection: decode(row.selection) };
+    const raw = decode(row.selection);
+    // Normalise: old rows stored a single object, new rows store an array.
+    const selections = Array.isArray(raw) ? raw : [raw];
+    const item = { ...row, selections };
     return { ...item, message: messageFor(item) };
   });
 }
@@ -41,20 +44,28 @@ export async function runAccount({ db, booking, overview, predictions }, { accou
     }
     try {
       const board = kind === 'live' ? await booking.live() : await booking.daily(day);
-      // Dedup by fixture: skip any fixture already booked today (pre-match or live).
-      const bookedFixtures = new Set(previous.map(b => b.selection.fixtureId));
-      const candidates = rankSingles(board, await predictions.list(day), kind)
-        .filter(p => !bookedFixtures.has(p.fixtureId));
-      const result = await verifyBest(candidates, booking, active);
-      if (!result) { notes.push(kind + ': no new verified pick this scan.'); continue; }
+      // Collect all fixtures and options already used in today's tickets.
+      const bookedFixtures = new Set(previous.flatMap(b => {
+        const legs = Array.isArray(b.selections) ? b.selections : [b.selection].filter(Boolean);
+        return legs.map(s => s.fixtureId);
+      }));
+      const bookedOptions = new Set(previous.flatMap(b => {
+        const legs = Array.isArray(b.selections) ? b.selections : [b.selection].filter(Boolean);
+        return legs.map(s => marketOption(s.id));
+      }));
+      const ranked = rankLegs(board, await predictions.list(day), kind);
+      // Quick check: enough unique fixtures available before hitting SportyBet.
+      const candidates = selectLegs(ranked, bookedFixtures, bookedOptions);
+      if (!candidates.length) { notes.push(kind + ': fewer than 5 qualifying fixtures available.'); continue; }
+      const result = await verifyAcca(ranked, booking, active, bookedFixtures, bookedOptions);
+      if (!result) { notes.push(kind + ': could not verify a 5-leg acca this scan.'); continue; }
       const stake = nextStake(await overview(account), previous);
       if (!stake || result.expires <= Date.now() || today() !== day) continue;
-      // Recheck the switch in the write itself, including off-on changes during a network call.
       const [insert] = await db.execute(`INSERT INTO automation_bookings
         (account_id, day, kind, code, stake, selection, created_at, expires_at)
         SELECT account_id, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ? FROM automation_settings
         WHERE account_id=? AND revision=? AND enabled=1`,
-        [day, kind, result.code, stake, JSON.stringify(result.selection), new Date(result.expires), account, revision]);
+        [day, kind, result.code, stake, JSON.stringify(result.selections), new Date(result.expires), account, revision]);
       if (!insert.affectedRows) return;
       previous.push({ ...result, stake, kind });
     } catch (error) {
@@ -64,7 +75,7 @@ export async function runAccount({ db, booking, overview, predictions }, { accou
   }
   const booked = previous.length;
   await db.execute('UPDATE automation_settings SET checked_at=UTC_TIMESTAMP(3), status=? WHERE account_id=? AND revision=?',
-    [notes.join(' ') || (booked ? `${booked} booking${booked > 1 ? 's' : ''} today. Scanning for more.` : 'Scanning for qualifying picks.'), account, revision]);
+    [notes.join(' ') || (booked ? `${booked} acca${booked > 1 ? 's' : ''} today. Scanning for more.` : 'Scanning for 5-leg qualifying picks.'), account, revision]);
 }
 
 export function automationRouter({ pool, booking, overview, scheduled = process.env.VERCEL !== '1' }) {
