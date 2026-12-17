@@ -8,6 +8,7 @@ import { bookableLiveMarkets } from './sportybet.js';
 //    correct score, handicaps/spreads, and similar).
 // 3. Multiple games can be on one ticket (multi-leg acca, one leg per game).
 // 4. Minimum combined odds for the ticket is 3.00.
+// 5. Never mix pre-match games with live games on the same ticket.
 export const BOOKING_RULES = Object.freeze({
   minLegs: 5,
   maxLegs: 8,
@@ -23,6 +24,9 @@ export function marketKey(id) {
 export function isStraightWinMarket(id) {
   return STRAIGHT_WIN_KEYS.has(marketKey(id));
 }
+
+export const pickKind = pick => pick?.kind === 'live' ? 'live' : 'prematch';
+export const isMixedTicket = picks => new Set((picks || []).map(pickKind)).size > 1;
 
 export function combinedOdds(selections) {
   if (!Array.isArray(selections) || !selections.length) return null;
@@ -68,6 +72,9 @@ export function selectLegs(rankedLegs, bookedFixtures, bookedOptions, minLegs = 
   const chosen = [];
   for (const pick of rankedLegs) {
     if (chosen.length >= maxLegs) break;
+    // Rule 5: a ticket is pre-match only or live only, never mixed. The
+    // first chosen leg locks the kind for the whole ticket.
+    if (chosen.length && pickKind(pick) !== pickKind(chosen[0])) continue;
     // Rule 1: never suggest a straight home/away win.
     if (isStraightWinMarket(pick.id)) continue;
     // One leg per fixture per ticket (multiple games per ticket is allowed).
@@ -119,7 +126,7 @@ export async function verifyAcca(rankedLegs, booking, active, bookedFixtures, bo
       const deadline = p.kind === 'live' ? Date.parse(p.observedAt) + 90000 : Date.parse(p.kickoff);
       return deadline > now_;
     });
-    if (valid.length < targetLegs) return null;
+    if (valid.length < targetLegs || isMixedTicket(valid)) return null;
 
     try {
       const slip = await booking.book(valid);

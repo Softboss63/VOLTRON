@@ -137,7 +137,7 @@ export default function Automation({ accountId, request }) {
         aria-checked={state.enabled} disabled={busy}
         onClick={() => update({ enabled: !state.enabled })}>{state.enabled ? 'On' : 'Off'}</button>}
     </div>
-    <p className="accounting-hint">Scans every minute. Builds multi-game pre-match and live tickets at minimum 3.00 combined odds. No straight home/away win selections; other markets are allowed. No fixture or option repeats across tickets. Load the code into SportyBet to place the bet. Tickets settle automatically from SportyBet results.</p>
+    <p className="accounting-hint">Scans every minute. Builds multi-game tickets at minimum 3.00 combined odds — pre-match and live games always on separate tickets, never mixed. No straight home/away win selections; other markets are allowed. No fixture or option repeats across tickets. Load the code into SportyBet to place the bet. Tickets settle automatically from SportyBet results.</p>
     {error && <p className="accounting-warning" role="alert">{error}</p>}
 
     {state && <>
