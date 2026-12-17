@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import request from 'supertest';
 import { rankSingles, rankLegs, selectLegs, marketOption, verifyBest, verifyAcca, messageFor } from './auto-picks.js';
-import { automationRouter, nextStake, runAccount } from './automation.js';
+import { automationRouter, nextStake, runAccount, settlePendingBookings } from './automation.js';
 import { today } from './live-feed.js';
 
 const stats = { settings: { openingBalance: 1000000, targetProfit: 50000, goalStyle: 'steady' },
@@ -266,4 +266,33 @@ test('booking rules: ticket adds games until combined odds reach 3.00', async ()
   assert.ok(expanded);
   assert.equal(expanded.selections.length, 6);
   assert.ok(expanded.combinedOdds >= 3);
+});
+
+
+test('pending tickets settle automatically from SportyBet, failures stay pending', async () => {
+  const updates = [];
+  const db = { async execute(sql, args) {
+    if (sql.startsWith('SELECT id')) {
+      assert.match(sql, /result IS NULL/);
+      assert.match(sql, /expires_at <= UTC_TIMESTAMP/);
+      return [[
+        { id: 1, account_id: 'owner', code: 'WONCODE', stake: 5000 },
+        { id: 2, account_id: 'owner', code: 'LOSTCODE', stake: 5000 },
+        { id: 3, account_id: 'owner', code: 'PENDCODE', stake: 5000 },
+        { id: 4, account_id: 'owner', code: 'ERRCODE', stake: 5000 },
+      ]];
+    }
+    updates.push(args);
+    return [{ affectedRows: 1 }];
+  } };
+  const booking = { async check(code) {
+    if (code === 'WONCODE') return { status: 'won' };
+    if (code === 'LOSTCODE') return { status: 'lost' };
+    if (code === 'ERRCODE') throw Object.assign(new Error('down'), { status: 502 });
+    return { status: 'pending' };
+  } };
+  assert.equal(await settlePendingBookings(db, booking, { account: 'owner' }), 2);
+  assert.deepEqual(updates, [['won', 1], ['lost', 2]]);
+  // No check function configured: nothing settles, nothing throws.
+  assert.equal(await settlePendingBookings(db, {}, {}), 0);
 });

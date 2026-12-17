@@ -108,17 +108,6 @@ export default function Automation({ accountId, request }) {
     finally { setBusy(false); }
   }
 
-  async function settle(code, result) {
-    setActionBusy(code); setNotice(''); setError('');
-    try {
-      const body = result === 'auto' ? { autoSettle: true } : { result };
-      const data = await request(accountId, `/automation/${encodeURIComponent(code)}`, { method: 'PATCH', body });
-      setState(data);
-      setNotice(result === 'auto' ? 'Ticket settled from SportyBet.' : `Marked as ${result}.`);
-    } catch (e) { setNotice(e.message); }
-    finally { setActionBusy(null); }
-  }
-
   async function remove(code) {
     if (!confirm('Remove this booking? This cannot be undone.')) return;
     setActionBusy(code); setNotice(''); setError('');
@@ -137,7 +126,7 @@ export default function Automation({ accountId, request }) {
         aria-checked={state.enabled} disabled={busy || (!state.scheduled && !state.enabled)}
         onClick={() => update({ enabled: !state.enabled })}>{state.enabled ? 'On' : 'Off'}</button>}
     </div>
-    <p className="accounting-hint">Scans every minute. Builds multi-game pre-match and live tickets at minimum 3.00 combined odds. No straight home/away win selections; other markets are allowed. No fixture or option repeats across tickets. Load the code into SportyBet to place the bet.</p>
+    <p className="accounting-hint">Scans every minute. Builds multi-game pre-match and live tickets at minimum 3.00 combined odds. No straight home/away win selections; other markets are allowed. No fixture or option repeats across tickets. Load the code into SportyBet to place the bet. Tickets settle automatically from SportyBet results.</p>
     {error && <p className="accounting-warning" role="alert">{error}</p>}
 
     {state && <>
@@ -149,7 +138,7 @@ export default function Automation({ accountId, request }) {
       {notice && <p role="status">{notice}</p>}
 
       <BookingHistory bookings={state.bookings} openTicket={openTicket} setOpenTicket={setOpenTicket}
-        accountId={accountId} request={request} actionBusy={actionBusy} onSettle={settle} onRemove={remove}/>
+        accountId={accountId} request={request} actionBusy={actionBusy} onRemove={remove}/>
     </>}
   </section>;
 }
@@ -188,10 +177,10 @@ function TelegramConnect({ accountId, linked, request, onUpdate }) {
   </div>;
 }
 
-export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId, request, actionBusy, onSettle, onRemove }) {
+export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId, request, actionBusy, onRemove }) {
   const [page, setPage] = useState(0);
   if (!Array.isArray(bookings)) return <p className="accounting-warning" role="status">History is temporarily unavailable.</p>;
-  if (!bookings.length) return <p className="accounting-hint">Verified codes will appear here. Unsettled tickets are removed after 12 hours.</p>;
+  if (!bookings.length) return <p className="accounting-hint">Verified codes will appear here. Tickets settle automatically from SportyBet results.</p>;
   const sorted = [...bookings].sort((a, b) =>
     (Date.parse(b?.created_at) || 0) - (Date.parse(a?.created_at) || 0));
   const totalPages = Math.max(1, Math.ceil(sorted.length / BOOKINGS_PAGE_SIZE));
@@ -237,13 +226,14 @@ export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId,
                     Combined odds: <strong>{b.selections.reduce((acc, s) => acc * s.odds, 1).toFixed(2)}</strong>
                   </small>}
               </td>
-              <td><span className="ticket-status status-void">{b.kind === 'live' ? 'Live' : 'Pre-match'}</span>{expired && !b.result && <small className="auto-expired">Expired</small>}</td>
+              <td><span className="ticket-status status-void">{b.kind === 'live' ? 'Live' : 'Pre-match'}</span></td>
               <td className="auto-history-stake">₦{(b.stake / 100).toFixed(2)}</td>
               <td><code className="code-chip">{b.code}</code></td>
               <td>
                 {badge
                   ? <span className={`ticket-status status-${b.result}`}>{badge}</span>
-                  : <span className="ticket-status status-pending">Pending</span>}
+                  : <><span className="ticket-status status-pending">Pending</span>
+                      {expired && <small className="auto-expired">Settles automatically</small>}</>}
               </td>
               <td>
                 <div className="auto-history-actions">
@@ -253,15 +243,6 @@ export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId,
                   </button>
                   <a href={'https://www.sportybet.com/ng/?shareCode=' + b.code}
                     target="_blank" rel="noreferrer" className="outline-button">SportyBet ↗</a>
-                  {!b.result && <>
-                    <button className="outline-button settle-btn settle-won" disabled={isBusy}
-                      onClick={() => onSettle(b.code, 'won')}>Won</button>
-                    <button className="outline-button settle-btn settle-lost" disabled={isBusy}
-                      onClick={() => onSettle(b.code, 'lost')}>Lost</button>
-                    <button className="outline-button settle-btn settle-auto" disabled={isBusy}
-                      title="Check result from SportyBet"
-                      onClick={() => onSettle(b.code, 'auto')}>Auto-settle</button>
-                  </>}
                   <button className="outline-button remove-btn" disabled={isBusy}
                     onClick={() => onRemove(b.code)}>Remove</button>
                 </div>
