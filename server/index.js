@@ -23,6 +23,7 @@ import { footballConfigured } from './football-provider.js';
 import { widgetRouter } from './widgets.js';
 import { isMixedTicket, pickKind } from './auto-picks.js';
 import { cached, redisConfigured } from './cache.js';
+import { createBoardSnapshots } from './board-snapshots.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -41,6 +42,7 @@ app.use('/api/widgets', widgetRouter(fixtures));
 app.use('/api/accounting', requireUser(pool), accountingRouter(pool, { booking: sportyBet }));
 app.use('/api/binary', requireUser(pool), binaryRouter({ pool, telegram: createBot(pool) }));
 const predictionStore = createPredictionStore(pool);
+const snapshots = createBoardSnapshots(pool);
 const daily = createDailyPredictions({ feed, store: predictionStore });
 const inplay = createInPlayService({ store: predictionStore });
 const wrap = handler => (req, res, next) => Promise.resolve(handler(req, res)).catch(next);
@@ -63,8 +65,24 @@ function startDaily(date, rows) {
 // failure instead of a 502. This is also what keeps us under SportyBet's
 // rate limit.
 async function loadSportyBoard(date) {
-  const board = await cached('board:' + date, { ttlSeconds: 60, staleSeconds: 1800, failureSeconds: 120 },
-    () => sportyBet.daily(date));
+  let board;
+  try {
+    board = await cached('board:' + date, { ttlSeconds: 300, staleSeconds: 3600, failureSeconds: 120 },
+      async () => {
+        const fresh = await sportyBet.daily(date);
+        await snapshots.save('board:' + date, fresh).catch(() => {});
+        return fresh;
+      });
+  } catch (error) {
+    board = await snapshots.load('board:' + date).catch(() => null);
+    if (!board) {
+      const stored = await snapshots.storedFixtures(date);
+      if (!stored.length) throw error;
+      board = { date, fixtures: stored, snapshot: true,
+        errors: ['SportyBet is rate-limiting us right now — showing matches saved in the database.'],
+        source: 'Saved SportyBet fixtures', fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
+    }
+  }
   for (const f of board.fixtures) {
     if (fixtures.get(f.id)?.state !== 'in') fixtures.set(f.id, f);
   }
@@ -75,16 +93,34 @@ async function loadSportyBoard(date) {
 }
 async function loadSportyLive() {
   try {
-    const board = await cached('board:live', { ttlSeconds: 30, staleSeconds: 900, failureSeconds: 120 },
-      () => sportyBet.live());
+    const board = await cached('board:live', { ttlSeconds: 180, staleSeconds: 3600, failureSeconds: 120 },
+      async () => {
+        const fresh = await sportyBet.live();
+        await snapshots.save('board:live', fresh).catch(() => {});
+        return fresh;
+      });
     for (const f of board.fixtures) {
       f.observedAt = board.fetchedAt;
       fixtures.set(f.id, f);
     }
     return board;
   } catch {
-    return { date: today(), fixtures: [], errors: ['Live feed rate-limited by SportyBet; retrying shortly.'],
-      source: 'SportyBet live fixtures', fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
+    // Never empty: last saved live board, else today's stored fixtures.
+    const saved = await snapshots.load('board:live').catch(() => null);
+    if (saved) {
+      for (const f of saved.fixtures) { f.observedAt = saved.fetchedAt; fixtures.set(f.id, f); }
+      return saved;
+    }
+    const stored = (await snapshots.storedFixtures(today()))
+      // Matches that have kicked off are the live section's content even
+      // when the feed is down; scores may lag until SportyBet lets us back in.
+      .filter(f => Date.parse(f.kickoff) <= Date.now() + 3600000)
+      .map(f => Date.parse(f.kickoff) <= Date.now() ? { ...f, state: 'in' } : f);
+    return { date: today(), fixtures: stored, snapshot: true,
+      errors: [stored.length
+        ? 'SportyBet is rate-limiting the live feed — showing today\'s saved matches until it clears. It refreshes every few minutes.'
+        : 'Live feed rate-limited by SportyBet; retrying shortly.'],
+      source: 'Saved SportyBet fixtures', fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
   }
 }
 async function prematchForLive(date) {
@@ -120,7 +156,7 @@ app.get('/api/fixtures', wrap(async (req, res) => {
   res.json(await loadSportyBoard(requestDate(req)));
 }));
 app.get('/api/fixtures/live', wrap(async (_req, res) => {
-  res.set('Cache-Control', 'public, max-age=10, s-maxage=25, stale-while-revalidate=120');
+  res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
   res.json(await loadSportyLive());
 }));
 async function liveFixture(id) {
