@@ -13,10 +13,17 @@ export async function createAutomationTables(db) {
     UNIQUE (account_id, code), INDEX account_day (account_id, day),
     FOREIGN KEY (account_id) REFERENCES auth_users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB`);
-  // Migrate an existing table that used (account_id, day, kind) as the primary key.
-  await db.query(`
-    ALTER TABLE automation_bookings
+  // Migrate an existing table that still has the old (account_id, day, kind) composite PK.
+  // Only needed on installs created before this change; safe to skip on fresh tables.
+  const [pkCols] = await db.query(`
+    SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'automation_bookings'
+      AND CONSTRAINT_NAME = 'PRIMARY' AND COLUMN_NAME = 'account_id'`);
+  if (pkCols.length) {
+    await db.query(`ALTER TABLE automation_bookings
       DROP PRIMARY KEY,
-      ADD COLUMN id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY FIRST
-  `).catch(() => {/* already migrated or column already exists – ignore */});
+      ADD COLUMN id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY FIRST`);
+    await db.query(`ALTER TABLE automation_bookings ADD INDEX account_day (account_id, day)`)
+      .catch(() => {});
+  }
 }
