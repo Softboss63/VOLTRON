@@ -35,6 +35,7 @@ export function createBoardSnapshots(pool) {
       return {
         ...board,
         snapshot: true,
+        snapshotAgeMinutes: ageMinutes,
         errors: [...(board.errors || []),
           `SportyBet is rate-limiting us right now — showing the last saved board from ${ageMinutes} minute${ageMinutes === 1 ? '' : 's'} ago. It refreshes automatically.`],
       };

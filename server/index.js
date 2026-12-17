@@ -65,6 +65,16 @@ function startDaily(date, rows) {
 // failure instead of a 502. This is also what keeps us under SportyBet's
 // rate limit.
 async function loadSportyBoard(date) {
+  const savedFresh = await snapshots.load('board:' + date).catch(() => null);
+  if (savedFresh && savedFresh.snapshotAgeMinutes < 6) {
+    const { snapshotAgeMinutes, ...board } = savedFresh;
+    board.errors = (board.errors || []).filter(e => !/rate-limiting us/.test(e));
+    for (const f of board.fixtures) if (fixtures.get(f.id)?.state !== 'in') fixtures.set(f.id, f);
+    const job = daily.status(date);
+    if (job.state === 'idle' || job.total !== board.fixtures.length
+        || (job.finishedAt && Date.now() - Date.parse(job.finishedAt) > 300000)) startDaily(date, board.fixtures);
+    return board;
+  }
   let board;
   try {
     board = await cached('board:' + date, { ttlSeconds: 300, staleSeconds: 3600, failureSeconds: 120 },
@@ -92,6 +102,16 @@ async function loadSportyBoard(date) {
   return board;
 }
 async function loadSportyLive() {
+  // The feed worker (outside Vercel) keeps this snapshot fresh; serving it
+  // means Vercel never calls SportyBet while the worker is healthy, which
+  // is the permanent fix for the shared-IP rate limit.
+  const savedFresh = await snapshots.load('board:live').catch(() => null);
+  if (savedFresh && savedFresh.snapshotAgeMinutes < 5) {
+    const { snapshotAgeMinutes, ...board } = savedFresh;
+    board.errors = (board.errors || []).filter(e => !/rate-limiting us/.test(e));
+    for (const f of board.fixtures) { f.observedAt = board.fetchedAt; fixtures.set(f.id, f); }
+    return board;
+  }
   try {
     const board = await cached('board:live', { ttlSeconds: 180, staleSeconds: 3600, failureSeconds: 120 },
       async () => {
