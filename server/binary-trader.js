@@ -6,6 +6,7 @@
 // Option / Binomo can differ from the spot reference price used here, and no
 // trade is placed automatically on either platform.
 import express from 'express';
+import { cached } from './cache.js';
 
 export const BINARY_ASSETS = Object.freeze([
   { pair: 'BTC/USD', product: 'BTC-USD', kind: 'crypto' },
@@ -156,12 +157,13 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
   }
 
   router.get('/signals', wrap(async (req, res) => {
-    const evaluated = await Promise.allSettled(BINARY_ASSETS.map(async asset => {
-      const candles = asset.kind === 'forex'
-        ? await fetchForexCandles(asset.product, fetcher)
-        : await fetchCandles(asset.product, fetcher);
-      return evaluateAsset(asset.pair, candles, asset.kind);
-    }));
+    const evaluated = await Promise.allSettled(BINARY_ASSETS.map(asset =>
+      cached('binary:' + asset.product, { ttlSeconds: 25, staleSeconds: 300 }, async () => {
+        const candles = asset.kind === 'forex'
+          ? await fetchForexCandles(asset.product, fetcher)
+          : await fetchCandles(asset.product, fetcher);
+        return evaluateAsset(asset.pair, candles, asset.kind);
+      })));
     const assets = evaluated.map((result, i) => result.status === 'fulfilled' ? result.value
       : { pair: BINARY_ASSETS[i].pair, kind: BINARY_ASSETS[i].kind, price: null, signal: null, reason: 'Price feed unavailable right now.' });
     await settleExpired(assets).catch(() => {});

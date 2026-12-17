@@ -63,6 +63,7 @@ export function databaseConfig(env = process.env) {
     timezone: 'Z',
     connectTimeout: 5000,
     connectionLimit: 5,
+    maxIdle: 5, idleTimeout: 60000, enableKeepAlive: true, keepAliveInitialDelay: 10000,
     multipleStatements: false,
     // mysql2 uses the system CA bundle when ssl is an object without a CA.
     // minVersion avoids negotiating obsolete TLS versions with TiDB Cloud.
