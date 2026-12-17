@@ -8,8 +8,12 @@ import { cached } from './cache.js';
 
 export const SYNC_SECONDS = 600;
 export const SYNC_MS = SYNC_SECONDS * 1000;
-export const nextRefreshAt = (from = Date.now()) =>
-  new Date(Math.ceil((from + 1) / SYNC_MS) * SYNC_MS).toISOString();
+export const nextRefreshAt = (from = Date.now()) => {
+  // A stale snapshot's window already passed; the next sync is the next
+  // 10-minute boundary from now, never in the past.
+  const base = Math.max(from, Date.now());
+  return new Date(Math.ceil((base + 1) / SYNC_MS) * SYNC_MS).toISOString();
+};
 
 const keyFor = (method, args) =>
   'sportybet:' + method + ':' + createHash('sha256')
