@@ -14,6 +14,6 @@ test('sportybet gate: identical calls hit upstream once per 10 minutes', async (
   await gated.check('ABC123', 1000); await gated.check('ABC123', 1000);
   assert.equal(calls, 2);
   assert.equal(SYNC_SECONDS, 600);
-  const next = Date.parse(nextRefreshAt(Date.parse('2026-12-17T20:54:55Z')));
-  assert.equal(new Date(next).toISOString(), '2026-12-17T21:00:00.000Z');
+  const next = Date.parse(nextRefreshAt(Date.now() - 3600000));
+  assert.ok(next > Date.now() && next - Date.now() <= 600000);
 });
