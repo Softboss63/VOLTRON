@@ -1,7 +1,7 @@
 // Voltron feed worker: the permanent fix for SportyBet rate-limiting
 // Vercel's shared egress IPs. Run this one small process anywhere with its
 // own IP (Railway, Render, Fly.io, a VPS). It polls SportyBet politely —
-// live board every 4 minutes, pre-match every 5, exponential backoff on
+// live and pre-match boards every 10 minutes, ticket status every 10, backoff on
 // failure — and writes each board to TiDB board_snapshots and the Redis
 // cache. The Vercel app then serves fresh snapshots without calling
 // SportyBet at all. No SportyBet login is used or needed; this is the same
@@ -17,8 +17,8 @@ import { cacheSet } from './cache.js';
 import { today } from './live-feed.js';
 
 const dryRun = process.env.WORKER_DRY_RUN === '1';
-const liveMs = Number(process.env.WORKER_LIVE_MS || 4 * 60000);
-const dailyMs = Number(process.env.WORKER_DAILY_MS || 5 * 60000);
+const liveMs = Number(process.env.WORKER_LIVE_MS || 10 * 60000);
+const dailyMs = Number(process.env.WORKER_DAILY_MS || 10 * 60000);
 
 export function backoffMs(failures) {
   return Math.min(30 * 60000, 2 * 60000 * 2 ** Math.max(0, failures - 1));
@@ -29,7 +29,7 @@ export async function runCycle({ sportyBet, snapshots, kind, date = today(), dry
   const key = kind === 'live' ? 'board:live' : 'board:' + date;
   if (!dry) {
     await snapshots.save(key, board);
-    await cacheSet('fresh:' + key, board, kind === 'live' ? 240 : 300).catch(() => {});
+    await cacheSet('fresh:' + key, board, 600).catch(() => {});
     await cacheSet('stale:' + key, board, 3600).catch(() => {});
   }
   return { key, fixtures: board.fixtures.length, errors: board.errors || [] };
@@ -70,5 +70,22 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(0);
   }
   process.on('SIGTERM', () => process.exit(0));
-  await Promise.all([loop('live', liveMs, deps), loop('daily', dailyMs, deps)]);
+  // Ticket status syncs on the same 10-minute cadence: settle pending
+  // bookings from SportyBet and write results to the database.
+  const { settlePendingBookings, createBot } = await import('./automation.js');
+  const { gatedSportyBet } = await import('./sportybet-sync.js');
+  const gated = gatedSportyBet(deps.sportyBet, { snapshots: deps.snapshots });
+  const settleLoop = async () => {
+    for (;;) {
+      try {
+        const settled = await settlePendingBookings(pool, gated,
+          { limit: 50, telegram: createBot(pool) });
+        console.log(new Date().toISOString(), 'ticket status sync ok', settled ?? '');
+      } catch (error) {
+        console.warn(new Date().toISOString(), 'ticket status sync failed:', error.message);
+      }
+      await new Promise(r => setTimeout(r, 10 * 60000));
+    }
+  };
+  await Promise.all([loop('live', liveMs, deps), loop('daily', dailyMs, deps), settleLoop()]);
 }
