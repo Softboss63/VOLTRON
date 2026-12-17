@@ -1,0 +1,42 @@
+name: SportyBet sync
+
+# Every 10 minutes on GitHub's machines: fetch fixtures + ticket status
+# from SportyBet (GitHub IP, not Vercel's shared rate-limited ones) and
+# write to TiDB + Redis. The site serves the saved data between syncs.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sportybet-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --omit=dev
+      - name: Sync SportyBet to database and Redis
+        env:
+          TIDB_HOST: ${{ secrets.TIDB_HOST }}
+          TIDB_PORT: '4000'
+          TIDB_DATABASE: voltron
+          TIDB_USER: ${{ secrets.TIDB_USER }}
+          TIDB_PASSWORD: ${{ secrets.TIDB_PASSWORD }}
+          KV_REST_API_URL: ${{ secrets.KV_REST_API_URL }}
+          KV_REST_API_TOKEN: ${{ secrets.KV_REST_API_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          # Without APP_URL the bot code thinks it is in local dev and starts
+          # long-polling Telegram, which conflicts with the production webhook.
+          APP_URL: https://voltron-seven.vercel.app
+        run: node server/sync-once.js
