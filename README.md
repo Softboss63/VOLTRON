@@ -2,6 +2,8 @@
 
 React + Vite frontend and Node + Express API. Soccer and Basketball tabs show ESPN public scoreboard fixtures and live scores. MySQL/MariaDB locally, or TiDB Cloud in production, stores fixtures, historical results, pre-match analyses, the latest in-play snapshots and the Accounting ledger. Browser-specific picks persist in `server/data/slips.json`. See [docs/tidb-migration.md](docs/tidb-migration.md) for the TiDB setup and migration steps, and [docs/auto-staking-design.md](docs/auto-staking-design.md) for the proposed auto-staking design (design only; no bet placement is implemented).
 
+Automated booking suggestions follow these rules: no straight home/away win selections; other markets (draw, double chance, totals, BTTS, correct score, handicaps) are allowed; multiple games can be on one ticket (5–8 legs, one per game); and the verified combined odds must be at least 3.00, adding games until the minimum is reached or discarding the ticket. The Bookings page paginates history five tickets at a time.
+
 ## Run locally
 
 Install Node.js 22+ and run:

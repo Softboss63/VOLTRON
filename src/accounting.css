@@ -419,3 +419,28 @@
   .journey-math { grid-template-columns: 1fr; }
   .setup-preview { grid-template-columns: 1fr 1fr; }
 }
+
+/* Bookings page: one consistent button/badge scale, pagination, press feedback */
+.auto-mode .outline-button {
+  transition: transform 160ms cubic-bezier(.23,1,.32,1), background .15s ease, border-color .15s ease;
+}
+.auto-mode .outline-button:active:not(:disabled) { transform: scale(.97); }
+.auto-mode .outline-button:focus-visible {
+  outline: 3px solid rgba(8,118,75,.25); outline-offset: 2px;
+}
+.auto-history-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.auto-history-actions .outline-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 31px; padding: 5px 8px; font-size: 11px; font-weight: 600;
+  line-height: 1.2; text-decoration: none; white-space: nowrap;
+}
+.auto-history-table td.auto-history-stake { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.auto-history-table .code-chip { display: inline-block; font-size: 13px; white-space: nowrap; }
+.auto-history-table .ticket-status { white-space: nowrap; }
+.auto-history-odds strong { color: #075b3e; font-variant-numeric: tabular-nums; }
+.auto-expired { margin-top: 4px; }
+.auto-mode .accounting-pagination { margin-top: 12px; }
+@media (prefers-reduced-motion: reduce) {
+  .auto-mode .outline-button { transition: none; }
+  .auto-mode .outline-button:active:not(:disabled) { transform: none; }
+}

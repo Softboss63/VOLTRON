@@ -55,9 +55,9 @@ export async function runAccount({ db, booking, overview, predictions, telegram 
       }));
       const ranked = rankLegs(board, await predictions.list(day), kind);
       const candidates = selectLegs(ranked, bookedFixtures, bookedOptions);
-      if (!candidates.length) { notes.push(kind + ': fewer than 5 qualifying fixtures available.'); continue; }
+      if (!candidates.length) { notes.push(kind + ': fewer than 5 qualifying fixtures available (no straight home/away win).'); continue; }
       const result = await verifyAcca(ranked, booking, active, bookedFixtures, bookedOptions);
-      if (!result) { notes.push(kind + ': could not verify a 5-leg acca this scan.'); continue; }
+      if (!result) { notes.push(kind + ': could not verify a multi-game acca at minimum 3.00 combined odds this scan.'); continue; }
       const stake = nextStake(await overview(account), previous);
       if (!stake || result.expires <= Date.now() || today() !== day) continue;
       const [insert] = await db.execute(`INSERT INTO automation_bookings
@@ -83,7 +83,7 @@ export async function runAccount({ db, booking, overview, predictions, telegram 
   }
   const booked = previous.length;
   await db.execute('UPDATE automation_settings SET checked_at=UTC_TIMESTAMP(3), status=? WHERE account_id=? AND revision=?',
-    [notes.join(' ') || (booked ? `${booked} acca${booked > 1 ? 's' : ''} today. Scanning for more.` : 'Scanning for 5-leg qualifying picks.'), account, revision]);
+    [notes.join(' ') || (booked ? `${booked} acca${booked > 1 ? 's' : ''} today. Scanning for more.` : 'Scanning for multi-game picks at minimum 3.00 combined odds, no straight home/away win.'), account, revision]);
 }
 
 export function automationRouter({ pool, booking, overview, telegram = null, scheduled = process.env.VERCEL !== '1' }) {

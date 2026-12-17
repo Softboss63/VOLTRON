@@ -9,7 +9,8 @@ const kickoffTime = value => new Date(value).toLocaleString('en-GB', {
   hour: '2-digit', minute: '2-digit',
 }) + ' WAT';
 
-const resultBadge = r => ({ won: '✅ Won', lost: '❌ Lost' }[r] || null);
+const resultBadge = r => ({ won: 'Won', lost: 'Lost' }[r] || null);
+const BOOKINGS_PAGE_SIZE = 5;
 
 function TicketPanel({ code, request, accountId }) {
   const [ticket, setTicket] = useState(null);
@@ -36,7 +37,7 @@ function TicketPanel({ code, request, accountId }) {
   if (err) return <p className="accounting-warning">{err}</p>;
   if (!ticket) return null;
 
-  const statusLabel = s => ({ won: '✅ Won', lost: '❌ Lost', void: '↩ Void', pending: '⏳ Pending' }[s] || s);
+  const statusLabel = s => ({ won: 'Won', lost: 'Lost', void: 'Void', pending: 'Pending' }[s] || s);
 
   return (
     <div className="ticket-panel">
@@ -136,7 +137,7 @@ export default function Automation({ accountId, request }) {
         aria-checked={state.enabled} disabled={busy || (!state.scheduled && !state.enabled)}
         onClick={() => update({ enabled: !state.enabled })}>{state.enabled ? 'On' : 'Off'}</button>}
     </div>
-    <p className="accounting-hint">Scans every minute. Generates a 5-leg pre-match and live acca for qualifying fixtures. No fixture or option repeats across tickets. Load the code into SportyBet to place the bet.</p>
+    <p className="accounting-hint">Scans every minute. Builds multi-game pre-match and live tickets at minimum 3.00 combined odds. No straight home/away win selections; other markets are allowed. No fixture or option repeats across tickets. Load the code into SportyBet to place the bet.</p>
     {error && <p className="accounting-warning" role="alert">{error}</p>}
 
     {state && <>
@@ -172,7 +173,7 @@ function TelegramConnect({ accountId, linked, request, onUpdate }) {
   return <div className="telegram-connect">
     <strong>Telegram notifications</strong>
     {linked
-      ? <><span className="tg-linked">✅ Connected</span>
+      ? <><span className="tg-linked">Connected</span>
           <button className="outline-button" disabled={busy} onClick={disconnect}>Disconnect</button></>
       : <><span className="tg-unlinked">Not connected</span>
           <a className="outline-button" href={deepLink} target="_blank" rel="noreferrer">
@@ -188,15 +189,20 @@ function TelegramConnect({ accountId, linked, request, onUpdate }) {
 }
 
 export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId, request, actionBusy, onSettle, onRemove }) {
+  const [page, setPage] = useState(0);
   if (!Array.isArray(bookings)) return <p className="accounting-warning" role="status">History is temporarily unavailable.</p>;
   if (!bookings.length) return <p className="accounting-hint">Verified codes will appear here. Unsettled tickets are removed after 12 hours.</p>;
-  const recent = [...bookings].sort((a, b) =>
-    (Date.parse(b?.created_at) || 0) - (Date.parse(a?.created_at) || 0)).slice(0, 20);
+  const sorted = [...bookings].sort((a, b) =>
+    (Date.parse(b?.created_at) || 0) - (Date.parse(a?.created_at) || 0));
+  const totalPages = Math.max(1, Math.ceil(sorted.length / BOOKINGS_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages - 1);
+  const start = safePage * BOOKINGS_PAGE_SIZE;
+  const recent = sorted.slice(start, start + BOOKINGS_PAGE_SIZE);
   return <>
     <h3>Booking history</h3>
-    <div className="accounting-table-scroll auto-history-scroll" role="region" aria-label="Recent booking history" tabIndex={0}>
+    <div className="accounting-table-scroll auto-history-scroll" role="region" aria-label="Booking history" tabIndex={0}>
       <table className="accounting-table auto-history-table">
-        <caption>Showing {recent.length} most recent {recent.length === 1 ? 'booking' : 'bookings'} · newest first</caption>
+        <caption>Showing {start + 1}–{start + recent.length} of {sorted.length} {sorted.length === 1 ? 'booking' : 'bookings'} · newest first</caption>
         <thead><tr>
           <th scope="col">Booked (WAT)</th><th scope="col">Games</th><th scope="col">Type</th>
           <th scope="col">Suggested stake</th><th scope="col">Code</th><th scope="col">Result</th><th scope="col">Actions</th>
@@ -226,17 +232,18 @@ export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId,
                     </li>
                   ))}
                 </ul>
-                {b.selections[0]?.odds && <small className="auto-history-odds">
-                  Combined odds: {b.selections.reduce((acc, s) => acc * (s.odds ?? 1), 1).toFixed(2)}
-                </small>}
+                {b.selections.every(s => Number.isFinite(s.odds) && s.odds > 1) &&
+                  <small className="auto-history-odds">
+                    Combined odds: <strong>{b.selections.reduce((acc, s) => acc * s.odds, 1).toFixed(2)}</strong>
+                  </small>}
               </td>
-              <td>{b.kind === 'live' ? 'Live' : 'Pre-match'}{expired && !b.result && <small className="auto-expired"> · Expired</small>}</td>
-              <td>₦{(b.stake / 100).toFixed(2)}</td>
+              <td><span className="ticket-status status-void">{b.kind === 'live' ? 'Live' : 'Pre-match'}</span>{expired && !b.result && <small className="auto-expired">Expired</small>}</td>
+              <td className="auto-history-stake">₦{(b.stake / 100).toFixed(2)}</td>
               <td><code className="code-chip">{b.code}</code></td>
               <td>
                 {badge
-                  ? <span className={`result-badge result-${b.result}`}>{badge}</span>
-                  : <span className="result-badge result-pending">⏳ Pending</span>}
+                  ? <span className={`ticket-status status-${b.result}`}>{badge}</span>
+                  : <span className="ticket-status status-pending">Pending</span>}
               </td>
               <td>
                 <div className="auto-history-actions">
@@ -265,5 +272,12 @@ export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId,
         })}</tbody>
       </table>
     </div>
+    {totalPages > 1 && <nav className="accounting-actions accounting-pagination" aria-label="Booking history pages">
+      <button type="button" className="outline-button" disabled={safePage === 0}
+        onClick={() => setPage(safePage - 1)}>Previous</button>
+      <span role="status">Page {safePage + 1} of {totalPages} · {start + 1}–{start + recent.length} of {sorted.length}</span>
+      <button type="button" className="outline-button" disabled={safePage >= totalPages - 1}
+        onClick={() => setPage(safePage + 1)}>Next</button>
+    </nav>}
   </>;
 }

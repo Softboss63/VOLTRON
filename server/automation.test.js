@@ -29,7 +29,7 @@ const accaBoard = {
 };
 const accaList = Object.fromEntries(fixtureIds.map(id => [id, {
   state: 'ready',
-  markets: [{ id: id + ':home_win', probability: 80, label: id + ' home win' }],
+  markets: [{ id: id + ':double_chance_1x', probability: 80, label: id + ' home or draw' }],
 }]));
 const accaSlip = picks => ({
   code: 'ACCA01', expiresAt: now + 600000,
@@ -82,7 +82,7 @@ test('settings use the authenticated account and phone edits do not enable scans
 
 test('selectLegs picks best leg per fixture, respects minLegs, deduplicates booked fixtures and options', () => {
   const legs = fixtureIds.map(id => ({
-    id: id + ':home_win', fixtureId: id, probability: 80, label: id + ' home', kind: 'prematch',
+    id: id + ':double_chance_1x', fixtureId: id, probability: 80, label: id + ' home or draw', kind: 'prematch',
     home: id + 'h', away: id + 'a', kickoff: new Date(now + 300000).toISOString(),
   }));
   // No prior bookings: returns 5 legs (capped at maxLegs=5), satisfies minLegs=5
@@ -94,10 +94,10 @@ test('selectLegs picks best leg per fixture, respects minLegs, deduplicates book
   assert.ok(!noF1.some(l => l.fixtureId === 'f1'));
 
   // Booking the exact id of f1's pick blocks it too
-  const noF1byId = selectLegs(legs, new Set(), new Set(['f1:home_win']));
-  assert.ok(!noF1byId.some(l => l.id === 'f1:home_win'));
-  // Other fixtures with home_win are NOT blocked (different fixture)
-  assert.ok(noF1byId.some(l => l.id === 'f2:home_win'));
+  const noF1byId = selectLegs(legs, new Set(), new Set(['f1:double_chance_1x']));
+  assert.ok(!noF1byId.some(l => l.id === 'f1:double_chance_1x'));
+  // Other fixtures with the same market are NOT blocked (different fixture)
+  assert.ok(noF1byId.some(l => l.id === 'f2:double_chance_1x'));
 
   // With only 4 available fixtures, returns [] because minLegs=5 not met
   const tooFew = selectLegs(legs.slice(0, 4), new Set(), new Set());
@@ -133,7 +133,7 @@ test('verifyAcca returns null when fewer than 5 legs available after rejections'
     })),
   };
   const smallList = Object.fromEntries(['p','q','r'].map(id => [id, {
-    state: 'ready', markets: [{ id: id + ':home_win', probability: 80, label: id + ' win' }],
+    state: 'ready', markets: [{ id: id + ':double_chance_1x', probability: 80, label: id + ' home or draw' }],
   }]));
   const legs = rankLegs(smallBoard, smallList, 'prematch', now);
   const result = await verifyAcca(legs, { book: async () => { throw assert.fail('should not reach book'); } },
@@ -195,7 +195,7 @@ test('multiple distinct accas can be booked when new fixtures become available',
     })),
   };
   const tenList = Object.fromEntries(tenIds.map(id => [id, {
-    state: 'ready', markets: [{ id: id + ':home_win', probability: 80, label: id + ' win' }],
+    state: 'ready', markets: [{ id: id + ':double_chance_1x', probability: 80, label: id + ' home or draw' }],
   }]));
   let codeIdx = 0;
   const db = { async execute(sql, args) {
@@ -226,4 +226,44 @@ test('multiple distinct accas can be booked when new fixtures become available',
   const first = new Set(firstLegs.map(s => s.fixtureId));
   const secondLegs = JSON.parse(rows[1].selection);
   for (const s of secondLegs) assert.ok(!first.has(s.fixtureId), 'fixture ' + s.fixtureId + ' appears in both accas');
+});
+
+test('booking rules: no straight home/away win, other markets allowed', () => {
+  const rulesBoard = { fetchedAt: new Date(now).toISOString(), fixtures: [
+    { id: 'r1', home: 'R1H', away: 'R1A', state: 'pre', kickoff: new Date(now + 300000).toISOString(), sport: 'soccer' }] };
+  const rulesList = { r1: { state: 'ready', markets: [
+    { id: 'r1:home_win', probability: 90, label: 'Home win' },
+    { id: 'r1:away_win', probability: 88, label: 'Away win' },
+    { id: 'r1:draw', probability: 72, label: 'Full-time draw' },
+    { id: 'r1:double_chance_1x', probability: 85, label: 'Home or draw' },
+    { id: 'r1:over25', probability: 80, label: 'Over 2.5 goals' },
+    { id: 'r1:btts_yes', probability: 78, label: 'Both teams to score — Yes' },
+  ] } };
+  const picks = rankLegs(rulesBoard, rulesList, 'prematch', now);
+  assert.ok(!picks.some(p => /home_win|away_win/.test(p.id)), 'straight win markets excluded');
+  assert.deepEqual(picks.map(p => p.id.split(':').at(-1)).sort(),
+    ['btts_yes', 'double_chance_1x', 'draw', 'over25']);
+});
+
+test('booking rules: ticket adds games until combined odds reach 3.00', async () => {
+  const legs = rankLegs(accaBoard, accaList, 'prematch', now);
+  // Each leg at 1.20: 5 legs = 2.49 (< 3), 6 legs = 2.99 (< 3) — only 6 fixtures
+  // exist, so this must fail closed rather than suggest a sub-3.00 ticket.
+  const lowOdds = { book: async picks => ({ code: 'LOW', expiresAt: now + 600000,
+    selections: picks.map(p => ({ id: p.id, odds: 1.2 })) }) };
+  assert.equal(await verifyAcca(legs, lowOdds, () => true, new Set(), new Set(), { now: () => now }), null);
+  // Each leg at 1.25: 5 legs = 3.05 (>= 3) — accepted as a multi-game ticket.
+  const okOdds = { book: async picks => ({ code: 'OK3', expiresAt: now + 600000,
+    selections: picks.map(p => ({ id: p.id, odds: 1.25 })) }) };
+  const result = await verifyAcca(legs, okOdds, () => true, new Set(), new Set(), { now: () => now });
+  assert.ok(result);
+  assert.ok(result.selections.length >= 5, 'multiple games on one ticket');
+  assert.ok(result.combinedOdds >= 3, 'combined odds at least 3.00');
+  // Each leg at 1.22: 5 legs = 2.70, 6 legs = 3.30 — expands to 6 games.
+  const expandOdds = { book: async picks => ({ code: 'EXP', expiresAt: now + 600000,
+    selections: picks.map(p => ({ id: p.id, odds: 1.22 })) }) };
+  const expanded = await verifyAcca(legs, expandOdds, () => true, new Set(), new Set(), { now: () => now });
+  assert.ok(expanded);
+  assert.equal(expanded.selections.length, 6);
+  assert.ok(expanded.combinedOdds >= 3);
 });
