@@ -2,6 +2,39 @@ import { predictInPlay } from './inplay-model.js';
 import { liveSnapshot } from './sporty-live.js';
 import { bookableLiveMarkets } from './sportybet.js';
 
+// Booking suggestion rules (owner-defined):
+// 1. No straight home/away win selections.
+// 2. Other markets are allowed (draw, double chance, totals, BTTS,
+//    correct score, handicaps/spreads, and similar).
+// 3. Multiple games can be on one ticket (multi-leg acca, one leg per game).
+// 4. Minimum combined odds for the ticket is 3.00.
+export const BOOKING_RULES = Object.freeze({
+  minLegs: 5,
+  maxLegs: 8,
+  minCombinedOdds: 3,
+});
+
+const STRAIGHT_WIN_KEYS = new Set(['home_win', 'away_win', 'home', 'away']);
+
+export function marketKey(id) {
+  return String(id || '').split(':').at(-1).toLowerCase();
+}
+
+export function isStraightWinMarket(id) {
+  return STRAIGHT_WIN_KEYS.has(marketKey(id));
+}
+
+export function combinedOdds(selections) {
+  if (!Array.isArray(selections) || !selections.length) return null;
+  let product = 1;
+  for (const selection of selections) {
+    const odds = Number(selection?.odds);
+    if (!Number.isFinite(odds) || odds <= 1) return null;
+    product *= odds;
+  }
+  return product;
+}
+
 export function rankLegs(board, predictions, kind, now = Date.now()) {
   const picks = [];
   const live = kind === 'live';
@@ -14,6 +47,7 @@ export function rankLegs(board, predictions, kind, now = Date.now()) {
     if (prediction?.state !== 'ready') continue;
     const markets = live ? bookableLiveMarkets(f, prediction) : prediction.markets;
     for (const m of markets) {
+      if (isStraightWinMarket(m.id)) continue;
       if (!Number.isFinite(m.probability) || m.probability < 70 || m.probability >= 100 || m.settled) continue;
       picks.push({ id: m.id, label: m.label, probability: m.probability, line: m.line, kind,
         fixtureId: f.id, sport: f.sport, home: f.home, away: f.away, kickoff: f.kickoff,
@@ -34,7 +68,9 @@ export function selectLegs(rankedLegs, bookedFixtures, bookedOptions, minLegs = 
   const chosen = [];
   for (const pick of rankedLegs) {
     if (chosen.length >= maxLegs) break;
-    // One leg per fixture per ticket.
+    // Rule 1: never suggest a straight home/away win.
+    if (isStraightWinMarket(pick.id)) continue;
+    // One leg per fixture per ticket (multiple games per ticket is allowed).
     if (chosen.some(p => p.fixtureId === pick.fixtureId)) continue;
     // No fixture already on another ticket today.
     if (usedFixtures.has(pick.fixtureId)) continue;
@@ -58,19 +94,24 @@ export function marketOption(id) {
 }
 
 // Try to book a multi-leg acca. Drops unavailable legs one at a time (422),
-// re-selects from the remaining pool until minLegs verified legs are booked
-// or candidates are exhausted. Returns { code, expires, selections }.
+// re-selects from the remaining pool, and adds games (up to maxLegs) until
+// the verified combined odds reach the minimum. A ticket below the minimum
+// combined odds is discarded, never suggested. Returns
+// { code, expires, selections, combinedOdds } or null.
 export async function verifyAcca(rankedLegs, booking, active, bookedFixtures, bookedOptions,
-  { minLegs = 5, maxLegs = 5, now = Date.now } = {}) {
-  // Build initial candidate pool: best leg per fixture, deduplicated.
-  let pool = dedupByFixture(rankedLegs);
+  { minLegs = BOOKING_RULES.minLegs, maxLegs = BOOKING_RULES.maxLegs,
+    minCombinedOdds = BOOKING_RULES.minCombinedOdds, now = Date.now } = {}) {
+  // Build initial candidate pool: best leg per fixture, deduplicated,
+  // with straight home/away win markets removed.
+  let pool = dedupByFixture(rankedLegs.filter(p => !isStraightWinMarket(p.id)));
   const rejected = new Set(); // fixture IDs that SportyBet rejected
+  let targetLegs = minLegs;
 
-  for (let attempt = 0; attempt < 15; attempt++) {
+  for (let attempt = 0; attempt < 25; attempt++) {
     if (!await active()) return null;
     const eligible = pool.filter(p => !rejected.has(p.fixtureId));
-    const legs = selectLegs(eligible, bookedFixtures, bookedOptions, minLegs, maxLegs);
-    if (!legs.length) return null;
+    const legs = selectLegs(eligible, bookedFixtures, bookedOptions, targetLegs, targetLegs);
+    if (legs.length < targetLegs) return null;
 
     // Enforce deadline: all legs must still be open.
     const now_ = now();
@@ -78,7 +119,7 @@ export async function verifyAcca(rankedLegs, booking, active, bookedFixtures, bo
       const deadline = p.kind === 'live' ? Date.parse(p.observedAt) + 90000 : Date.parse(p.kickoff);
       return deadline > now_;
     });
-    if (valid.length < minLegs) return null;
+    if (valid.length < targetLegs) return null;
 
     try {
       const slip = await booking.book(valid);
@@ -88,7 +129,15 @@ export async function verifyAcca(rankedLegs, booking, active, bookedFixtures, bo
       // Verify all selections came back correctly.
       if (slip.selections.length !== valid.length) continue;
       const selections = valid.map((pick, i) => ({ ...pick, odds: slip.selections[i]?.odds ?? null }));
-      return { code: slip.code, expires: minExpiry, selections };
+      const combined = combinedOdds(selections);
+      // Rule 4: minimum combined odds is 3.00. Fail closed on missing odds.
+      if (combined === null) return null;
+      if (combined < minCombinedOdds) {
+        // Rule 3: add another game to the ticket and re-verify, if allowed.
+        if (targetLegs < maxLegs) { targetLegs++; continue; }
+        return null;
+      }
+      return { code: slip.code, expires: minExpiry, selections, combinedOdds: combined };
     } catch (error) {
       if (error.status !== 422) throw error;
       // SportyBet rejected the slip. Find which leg caused it by binary probe.
@@ -140,6 +189,7 @@ export function messageFor({ selections, code, stake, expires_at }) {
   const lines = [
     'Voltron · ' + (legs[0]?.kind === 'live' ? 'Live' : 'Pre-match') + ' acca (' + legs.length + ' legs)',
     ...legs.map(s => `${s.home} vs ${s.away} · ${s.label} (${s.probability.toFixed(1)}%)`),
+    ...(combinedOdds(legs) ? ['Combined odds: ' + combinedOdds(legs).toFixed(2)] : []),
     'SportyBet code: ' + code,
     'Suggested stake: ₦' + (stake / 100).toFixed(2),
     'Review by ' + until + ' WAT. Check current odds. No bet placed.',

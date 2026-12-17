@@ -25,4 +25,17 @@ test('history survives refresh with legacy and incomplete saved records', async 
   assert.match(render([null]), /Saved record details are unavailable/);
   assert.match(render(undefined), /History is temporarily unavailable/);
   assert.match(render([]), /Verified codes will appear here/);
+
+  // Pagination: 12 bookings render 5 per page with Previous/Next controls.
+  const many = Array.from({ length: 12 }, (_, i) => ({
+    ...base, code: 'CODE' + String(i).padStart(2, '0'),
+    created_at: new Date(Date.parse(base.created_at) - i * 60000).toISOString(),
+    selections: [{ ...selection, home: 'Team ' + i }],
+  }));
+  const page = render(many);
+  assert.match(page, /Showing 1–5 of 12 bookings/);
+  assert.match(page, /Page 1 of 3/);
+  assert.match(page, /Team 0/);
+  assert.doesNotMatch(page, /Team 5/);
+  assert.match(page, /aria-label="Booking history pages"/);
 });
