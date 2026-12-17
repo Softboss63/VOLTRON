@@ -1,7 +1,7 @@
 services:
   - type: worker
     name: voltron-feed-worker
-    env: docker
+    runtime: docker
     dockerfilePath: ./Dockerfile.worker
     plan: starter
     envVars:
