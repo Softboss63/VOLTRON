@@ -40,8 +40,12 @@ try {
   console.warn('ticket status sync failed:', error.message);
 }
 // Fresh fixtures just landed: scan for tickets right now and send any new
-// booking codes to Telegram in the same run.
-try {
+// booking codes to Telegram in the same run. If the boards failed (rate
+// limit), skip the scan entirely — verifying slips would only hammer a
+// SportyBet that just told us to back off.
+if (failed) {
+  console.log('ticket scan skipped: board sync failed, backing off until next run');
+} else try {
   const gated = gatedSportyBet(sportyBet, { snapshots });
   const { overview } = createAccountingOverview(pool);
   const result = await runAutomationTick(pool,

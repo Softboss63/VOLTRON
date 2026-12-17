@@ -89,3 +89,18 @@ test('live board survives one sport failing upstream', async () => {
   assert.equal(board.fixtures[0].home, 'Alpha');
   assert.deepEqual(board.errors, ['basketball unavailable']);
 });
+
+test('rate limit circuit breaker: one 19411 stops all further upstream calls', async () => {
+  let calls = 0;
+  const booking = createSportyBetBooking({ fetcher: async () => {
+    calls++;
+    return { ok: true, status: 200,
+      json: async () => ({ bizCode: 19411, message: 'Rate limit exceeded.' }) };
+  } });
+  await booking.live().catch(() => {}); // both sports may race the first 19411
+  const afterFirst = calls;
+  assert.ok(afterFirst <= 2);
+  await assert.rejects(() => booking.daily('2026-12-17'), /backing off/i);
+  await assert.rejects(() => booking.check('ABC123', 1000), /backing off/i);
+  assert.equal(calls, afterFirst);
+});

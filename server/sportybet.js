@@ -147,8 +147,17 @@ function verify(booking, selections) {
 export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {}) {
   const catalogs = new Map();
   const quotes = new Map();
+  // Circuit breaker: once SportyBet says rate-limited (bizCode 19411),
+  // every further call in this process fails fast WITHOUT touching
+  // upstream. Hammering through a timeout only extends it — the first
+  // GitHub Actions run made ~40 doomed calls after the first 19411.
+  let rateLimitedUntil = 0;
 
   async function request(route, params, payload) {
+    if (now() < rateLimitedUntil) {
+      const error = new Error('SportyBet rate limit: backing off, no upstream call made.');
+      error.status = 429; error.code = 'SPORTYBET_RATE_LIMITED'; throw error;
+    }
     const url = new URL(route, baseUrl);
     url.search = new URLSearchParams(params);
     const options = payload ? { method: 'POST', body: JSON.stringify(payload) } : {};
@@ -163,6 +172,11 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
     }
     if (!response.ok || body?.bizCode !== 10000 || !body.data) {
       console.warn('SportyBet upstream response', route, response.status, body?.bizCode, body?.message || '');
+      if (body?.bizCode === 19411) {
+        rateLimitedUntil = now() + 10 * 60000;
+        const error = new Error('SportyBet rate limit exceeded; backing off 10 minutes.');
+        error.status = 429; error.code = 'SPORTYBET_RATE_LIMITED'; throw error;
+      }
       if (route === 'orders/share' && response.status < 500) fail(422, 'SportyBet could not reserve this slip. One or more selections may have closed.');
       fail(502, 'SportyBet could not verify availability for this slip.');
     }

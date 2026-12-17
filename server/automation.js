@@ -439,7 +439,10 @@ export function createBot(pool) {
   const host = process.env.APP_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL
     ? 'https://' + process.env.VERCEL_PROJECT_PRODUCTION_URL : null);
   const webhookUrl = host ? host.replace(/\/$/, '') + '/api/telegram/webhook' : null;
-  void bot.configure({ webhookUrl }).catch(() => {});
+  // Only the web app (re)configures the bot profile/webhook. One-shot
+  // sync runs must not: Telegram rate-limits setMyName hard (retry after
+  // ~19 hours observed), and the webhook is already set.
+  if (!process.env.GITHUB_ACTIONS) void bot.configure({ webhookUrl }).catch(() => {});
   if (!webhookUrl) bot.startPolling(); // local dev has no public webhook
   return (sharedBot = bot);
 }
