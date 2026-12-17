@@ -1,0 +1,94 @@
+/* Bookings: clear hierarchy — hero, status, controls, tickets.
+   Type scale: 28 hero / 17 section / 14 body / 12 meta. 8px spacing grid. */
+.auto-mode { display: grid; gap: 20px; padding: 0; overflow: hidden; }
+.auto-mode > * { margin-inline: 28px; }
+.auto-mode > *:last-child { margin-bottom: 28px; }
+.auto-mode .auto-line:first-child {
+  margin: 0; padding: 28px; align-items: center;
+  background: radial-gradient(ellipse at 92% 0%, rgba(205,246,92,.25), transparent 42%),
+    linear-gradient(115deg, #064b35, #0c6b4c);
+  color: #f5faf6;
+}
+.auto-mode h2 { font: 700 28px/1.1 'Space Grotesk', sans-serif; letter-spacing: -.02em; margin: 0; }
+.auto-mode h2::after {
+  content: 'Multi-game tickets · minimum 3.00 combined odds · settled automatically';
+  display: block; margin-top: 8px;
+  font: 500 13px/1.4 'DM Sans', sans-serif; letter-spacing: 0; color: #b9d8c6;
+}
+.auto-mode .auto-line:first-child .outline-button {
+  background: #cdf65c; border-color: transparent; color: #064b35;
+  font-weight: 700; padding: 10px 22px; border-radius: 99px; font-size: 14px;
+}
+.auto-mode .accounting-hint { font-size: 13.5px; line-height: 1.65; color: #50645b; max-width: 72ch; }
+.auto-mode > p[role=status] {
+  display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center;
+  padding: 14px 18px; border: 1px solid #dce9b5; border-radius: 12px;
+  background: #f0f6df; color: #33473a; font-size: 13.5px; line-height: 1.55;
+}
+.auto-mode > p[role=status] [role=timer] {
+  margin-left: auto; font: 700 14px 'Space Grotesk', sans-serif;
+  font-variant-numeric: tabular-nums; color: #075b3e; white-space: nowrap;
+}
+.auto-staking, .telegram-connect {
+  padding: 22px; border: 1px solid #dfe6e8; border-radius: 16px; background: #fff;
+  display: grid; gap: 14px;
+}
+.auto-staking strong, .telegram-connect strong {
+  font: 600 17px/1.25 'Space Grotesk', sans-serif; letter-spacing: -.01em; color: #071522;
+}
+.auto-staking-modes { display: flex; flex-wrap: wrap; gap: 8px; }
+.auto-staking-modes .outline-button { padding: 9px 16px; border-radius: 99px; font-size: 13px; font-weight: 600; }
+.auto-staking-modes .outline-button[aria-pressed=true] {
+  background: #064b35; border-color: #064b35; color: #fff;
+}
+.kill-switch { border-radius: 99px; font-weight: 600; }
+.kill-switch[aria-pressed=true] { background: #b3261e; border-color: #b3261e; color: #fff; }
+.auto-staking-attempts { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.auto-staking-attempts li {
+  display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+  padding: 12px 14px; border-radius: 12px; background: #f7f9f8; font-size: 13.5px;
+}
+.code-chip {
+  font: 700 14px 'Space Grotesk', sans-serif; letter-spacing: .06em;
+  background: #071522; color: #cdf65c; border: 0; padding: 5px 12px; border-radius: 8px;
+}
+.telegram-connect { grid-template-columns: 1fr auto auto; align-items: center; }
+.telegram-connect p { grid-column: 1 / -1; margin: 0; }
+.tg-linked, .tg-unlinked {
+  padding: 5px 12px; border-radius: 99px; font-size: 12px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: .05em;
+}
+.tg-linked { background: #d4f5e2; color: #0a5c30; }
+.tg-unlinked { background: #fde8e8; color: #7a1e1e; }
+.auto-mode h3 { font: 600 19px 'Space Grotesk', sans-serif; letter-spacing: -.01em; margin: 8px 28px 0; }
+.auto-history-table { font-size: 13.5px; }
+.auto-history-table th {
+  font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: #75828b;
+  text-align: left; padding: 12px 14px;
+}
+.auto-history-table td { padding: 16px 14px; vertical-align: top; line-height: 1.5; }
+.auto-history-table tbody tr { transition: background .15s ease; }
+.auto-history-table tbody tr:hover { background: #f7f9f8; }
+.auto-history-games ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.auto-history-games strong { display: block; font-size: 13.5px; color: #071522; }
+.auto-history-games small { color: #75828b; font-size: 12px; }
+.auto-history-odds { display: block; margin-top: 10px; color: #50645b; }
+.auto-history-stake { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
+.ticket-status {
+  display: inline-block; padding: 4px 11px; border-radius: 99px;
+  font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em;
+}
+.auto-history-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.auto-history-actions .outline-button { padding: 7px 12px; font-size: 12.5px; border-radius: 8px; }
+.auto-mode .outline-button { transition: transform .12s ease, background .15s ease; }
+.auto-mode .outline-button:active { transform: scale(.97); }
+@media (prefers-reduced-motion: reduce) {
+  .auto-mode .outline-button, .auto-history-table tbody tr { transition: none; }
+}
+@media (max-width: 720px) {
+  .auto-mode > * { margin-inline: 18px; }
+  .auto-mode .auto-line:first-child { padding: 22px 18px; }
+  .auto-mode h2 { font-size: 23px; }
+  .telegram-connect { grid-template-columns: 1fr auto; }
+  .auto-mode > p[role=status] [role=timer] { margin-left: 0; }
+}
