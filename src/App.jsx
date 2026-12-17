@@ -6,6 +6,7 @@ import Accounting, { request as accountingRequest } from './Accounting.jsx';
 import BetSlip from './BetSlip.jsx';
 import InPlay from './InPlay.jsx';
 import Automation from './Automation.jsx';
+import BinaryTrader from './BinaryTrader.jsx';
 import { matchStage } from './match-stage.js';
 import Auth from './Auth.jsx';
 import './auth.css';
@@ -14,7 +15,7 @@ const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' 
 const emptyBoard = { fixtures: [], errors: [] };
 const emptyDaily = { predictions: {}, job: { state: 'idle' } };
 const workspace = {
-  live: 'Live games', upcoming: 'Upcoming fixtures', results: 'Results', accounting: 'Accounting', bookings: 'Bookings',
+  live: 'Live games', upcoming: 'Upcoming fixtures', results: 'Results', accounting: 'Accounting', bookings: 'Bookings', binary: 'Binary Expert Trader',
 };
 const matchTime = new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' });
 
@@ -143,7 +144,7 @@ export default function App() {
     setDrawer(false);
   }
   function selectSport(next) {
-    if (page === 'accounting' || page === 'bookings') selectPage('live');
+    if (['accounting', 'bookings', 'binary'].includes(page)) selectPage('live');
     setSport(next); setDraws(false); setDrawer(false); setCompetition('all');
   }
   async function logout() {
@@ -169,14 +170,14 @@ export default function App() {
       && !activeFeatured.some(c => c.name === competition)) setCompetition('all');
   }, [competition, sport, date, stageRows.length, activeFeatured.map(c => c.name).join('|')]);
   return <div className="app-shell">
-    <aside className="sidebar"><div className="brand"><span className="brand-mark">V</span>voltron</div><div className="side-label eyebrow">Match research</div><nav className="nav" aria-label="Sports navigation">{['soccer','basketball'].map(s => <button key={s} className={`nav-item ${sport === s ? 'active' : ''}`} aria-pressed={sport === s} onClick={() => selectSport(s)}>{s === 'soccer' ? 'Soccer' : 'Basketball'}</button>)}</nav><div className="sidebar-footer"><div className="live-card">Live feed: SportyBet</div></div></aside>
+    <aside className="sidebar"><div className="brand"><span className="brand-mark">V</span>voltron</div><div className="side-label eyebrow">Match research</div><nav className="nav" aria-label="Sports navigation">{['soccer','basketball'].map(s => <button key={s} className={`nav-item ${sport === s ? 'active' : ''}`} aria-pressed={sport === s} onClick={() => selectSport(s)}>{s === 'soccer' ? 'Soccer' : 'Basketball'}</button>)}</nav><div className="side-label eyebrow">Trading</div><nav className="nav" aria-label="Trading navigation"><button className={`nav-item ${page === 'binary' ? 'active' : ''}`} aria-pressed={page === 'binary'} onClick={() => selectPage('binary')}>Binary Expert Trader</button></nav><div className="sidebar-footer"><div className="live-card">Live feed: SportyBet</div></div></aside>
     <main className="main-content">
       <nav className="workspace-tabs" aria-label="Workspace">
         {Object.entries(workspace).map(([key, label]) =>
           <button key={key} aria-current={page === key ? 'page' : undefined} onClick={() => selectPage(key)}>{label}</button>)}
       <div className="dashboard-auth-actions">{!authReady ? <span className="dashboard-user-email">Checking account…</span> : user ? <><span className="dashboard-user-email">{user.email}</span><button onClick={logout}>Log out</button></> : <><button onClick={() => { setAuthMode('login'); setAuthOpen(true); }}>Log in</button><button className="dashboard-signup" onClick={() => { setAuthMode('signup'); setAuthOpen(true); }}>Sign up</button></>}</div>
       </nav>
-      {page === 'accounting' ? user ? <Accounting accountId={user.id}/> : <section className="auth-required"><h1>Your accounting, saved to your account</h1><p>Log in or sign up to set a bankroll goal, record tickets, and keep your history private across devices.</p><button className="primary-button" onClick={() => setAuthOpen(true)}>Log in or sign up</button></section> : page === 'bookings' ? user ? <Automation accountId={user.id} request={accountingRequest}/> : <section className="auth-required"><h1>Automated bookings</h1><p>Log in or sign up to use automated booking generation.</p><button className="primary-button" onClick={() => setAuthOpen(true)}>Log in or sign up</button></section> : <>
+      {page === 'binary' ? user ? <BinaryTrader/> : <section className="auth-required"><h1>Binary Expert Trader</h1><p>Log in or sign up to see Pocket Option and Binomo signals and get them in Telegram.</p><button className="primary-button" onClick={() => setAuthOpen(true)}>Log in or sign up</button></section> : page === 'accounting' ? user ? <Accounting accountId={user.id}/> : <section className="auth-required"><h1>Your accounting, saved to your account</h1><p>Log in or sign up to set a bankroll goal, record tickets, and keep your history private across devices.</p><button className="primary-button" onClick={() => setAuthOpen(true)}>Log in or sign up</button></section> : page === 'bookings' ? user ? <Automation accountId={user.id} request={accountingRequest}/> : <section className="auth-required"><h1>Automated bookings</h1><p>Log in or sign up to use automated booking generation.</p><button className="primary-button" onClick={() => setAuthOpen(true)}>Log in or sign up</button></section> : <>
       <header className={`match-header ${live ? 'match-header-live' : ''}`}>
         <div>
           <h1>{workspace[page]}</h1>
