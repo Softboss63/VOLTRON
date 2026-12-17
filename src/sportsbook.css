@@ -310,3 +310,4 @@ footer a { color: #08764b; font-weight: 600; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; }
 }
+.brand-logo { width: 34px; height: 34px; border-radius: 9px; display: block; }

@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
-  publicDir: false,
+  publicDir: 'public',
   server: {
     host: '127.0.0.1', port: 4173,
     // Preserve the browser's Host so Express can validate same-origin writes.
