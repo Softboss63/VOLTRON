@@ -15,8 +15,12 @@ import { createBoardSnapshots } from './board-snapshots.js';
 import { runCycle } from './worker.js';
 import { settlePendingBookings, createBot, runAutomationTick } from './automation.js';
 import { createAccountingOverview } from './accounting.js';
-import { gatedSportyBet } from './sportybet-sync.js';
+import { gatedSportyBet, sportyBetPaused } from './sportybet-sync.js';
 
+if (sportyBetPaused()) {
+  console.log('SportyBet calls paused until 05:24 WAT; skipping this run entirely.');
+  process.exit(0);
+}
 const pool = createDatabasePool();
 const sportyBet = createSportyBetBooking();
 const snapshots = createBoardSnapshots(pool);

@@ -7,6 +7,11 @@ import { createHash } from 'node:crypto';
 import { cached } from './cache.js';
 
 export const SYNC_SECONDS = 600;
+// Frankin paused all SportyBet API calls for 7 hours on 2026-12-17 22:24
+// WAT to let the rate-limit timeout fully expire. Until this instant the
+// gate makes zero upstream calls; the site serves saved snapshots.
+export const PAUSED_UNTIL = Date.parse('2026-12-18T04:24:25Z'); // 05:24 WAT
+export const sportyBetPaused = (now = Date.now()) => now < PAUSED_UNTIL;
 export const SYNC_MS = SYNC_SECONDS * 1000;
 export const nextRefreshAt = (from = Date.now()) => {
   // A stale snapshot's window already passed; the next sync is the next
@@ -20,8 +25,15 @@ const keyFor = (method, args) =>
     .update(JSON.stringify(args)).digest('hex').slice(0, 24);
 
 export function gatedSportyBet(client, { snapshots = null } = {}) {
-  const gate = (method, cacheKey, loader) => cached(cacheKey,
+  const gate = (method, cacheKey, loader) => {
+    if (sportyBetPaused()) {
+      const error = new Error('SportyBet calls paused until 05:24 WAT to clear the rate limit.');
+      error.status = 429; error.code = 'SPORTYBET_PAUSED';
+      return Promise.reject(error);
+    }
+    return cached(cacheKey,
     { ttlSeconds: SYNC_SECONDS, staleSeconds: 3600, failureSeconds: SYNC_SECONDS }, loader);
+  };
   return {
     ...client,
     daily: date => gate('daily', 'board:' + date, async () => {
