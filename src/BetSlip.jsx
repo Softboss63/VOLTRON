@@ -15,6 +15,7 @@ export default function BetSlip({ open, picks, api, onClose, onRemove, saving })
   const current = booking?.signature === signature && booking.result.expiresAt > Date.now() ? booking.result : null;
   const combinedOdds = current?.selections.reduce((total, selection) => total * selection.odds, 1) ?? null;
   const potentialReturn = combinedOdds && Number(stake) > 0 ? Number(stake) * combinedOdds : null;
+  const mixed = new Set(picks.map(pick => pick.kind === 'live' ? 'live' : 'prematch')).size > 1;
 
   useEffect(() => {
     if (!open) return;
@@ -70,8 +71,9 @@ export default function BetSlip({ open, picks, api, onClose, onRemove, saving })
     <div className="drawer-footer">
       {picks.length > 0 && <label className="slip-stake-field">Stake to place on SportyBet (₦)<input type="number" min="1" step="1" inputMode="decimal" value={stake} onChange={event => setStake(event.target.value)} placeholder="Enter your stake"/></label>}
       {current && combinedOdds && <div className="slip-return" aria-live="polite"><span>Verified combined odds <strong>{combinedOdds.toFixed(2)}</strong></span>{potentialReturn != null && <span>Potential gross return <strong>₦{potentialReturn.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</strong></span>}</div>}
-      {picks.length > 0 && <p className="slip-hint">One selection per match. Choosing another selection for the same match replaces it.</p>}
-      <button className="primary-button" disabled={!picks.length || busy || saving || (picks.some(pick => pick.kind === 'live') && !(Number(stake) > 0))} onClick={generate}>
+      {picks.length > 0 && <p className="slip-hint">One selection per match. Pre-match and live games are never mixed on the same ticket.</p>}
+      {mixed && <p className="slip-error" role="alert">This slip mixes pre-match and live games. Remove one type before generating a code.</p>}
+      <button className="primary-button" disabled={!picks.length || mixed || busy || saving || (picks.some(pick => pick.kind === 'live') && !(Number(stake) > 0))} onClick={generate}>
         {busy ? 'Verifying selections with SportyBet…' : current ? 'Generate new booking code' : 'Generate booking code'}
       </button>
       {current && <section className="code-result" aria-label="Verified SportyBet booking code">

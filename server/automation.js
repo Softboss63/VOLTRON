@@ -5,6 +5,7 @@ import { rankLegs, selectLegs, marketOption, verifyAcca, messageFor } from './au
 import { suggestedUnit } from '../src/stake.js';
 import { createTelegramBot, formatBookingMessage } from './telegram.js';
 import { STAKE_MODES, evaluateAutoStake, attemptStateFor, autoPlacementEnabled } from './auto-staking.js';
+import { createAutomationTables } from './automation-schema.js';
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
 const wrap = fn => (req, res, next) => fn(req, res).catch(next);
@@ -164,6 +165,15 @@ export async function runAccount({ db, booking, overview, predictions, telegram 
 
 export function automationRouter({ pool, booking, overview, telegram = null, scheduled = process.env.VERCEL !== '1' }) {
   const router = express.Router();
+  // Vercel's API entry does not run database-setup, so migrate automation
+  // tables/columns lazily once per process before any automation route.
+  let schemaReady = null;
+  router.use((req, res, next) => {
+    schemaReady ??= createAutomationTables(pool).catch(error => {
+      console.warn('Automation schema migration unavailable:', error.code || 'internal');
+    });
+    schemaReady.then(() => next(), next);
+  });
   const predictions = createPredictionStore(pool);
   let running = false;
   const settlementCheckedAt = new Map(); // code -> last automatic check (ms)

@@ -19,6 +19,7 @@ import { rateLimit } from 'express-rate-limit';
 import 'dotenv/config';
 import { footballConfigured } from './football-provider.js';
 import { widgetRouter } from './widgets.js';
+import { isMixedTicket, pickKind } from './auto-picks.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -262,6 +263,8 @@ app.post('/api/picks', wrap(async (req, res) => {
   if (!available) return res.status(400).json({ error: 'Refresh the prediction before saving this pick.' });
   const picks = await store(req.slip, data => {
     const rows = (data[req.slip] || []).filter(p => p.fixtureId !== pick.fixtureId);
+    if (rows.some(p => pickKind(p) !== pickKind(pick))) throw Object.assign(
+      new Error('Pre-match and live games cannot be on the same ticket. Remove the other selections first.'), { status: 400 });
     if (rows.length >= 50) throw Object.assign(new Error('A slip can hold up to 50 selections.'), { status: 400 });
     return data[req.slip] = [...rows, pick];
   }, true);
@@ -289,6 +292,7 @@ app.post('/api/slips', requireUser(pool), identifySlip, bookingLimit, wrap(async
   try {
     const picks = await readPicks(req.slip);
     if (!matches(picks)) return res.status(409).json({ error: 'Your slip changed in another view. Refresh your selections first.' });
+    if (isMixedTicket(picks)) return res.status(422).json({ error: 'Pre-match and live games cannot be on the same ticket. Keep only one type.' });
     const result = await sportyBet.book(picks);
     if (!matches(await readPicks(req.slip))) return res.status(409).json({ error: 'Your selections changed while the code was being created. Generate a code for the updated slip.' });
     res.json(result);

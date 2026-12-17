@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import request from 'supertest';
-import { rankSingles, rankLegs, selectLegs, marketOption, verifyBest, verifyAcca, messageFor } from './auto-picks.js';
+import { rankSingles, rankLegs, selectLegs, marketOption, verifyBest, verifyAcca, messageFor, isMixedTicket } from './auto-picks.js';
 import { automationRouter, nextStake, runAccount, settlePendingBookings } from './automation.js';
 import { today } from './live-feed.js';
 
@@ -302,4 +302,30 @@ test('pending tickets settle automatically from SportyBet, failures stay pending
   assert.deepEqual(updates, [['won', 1], ['lost', 2]]);
   // No check function configured: nothing settles, nothing throws.
   assert.equal(await settlePendingBookings(db, {}, {}), 0);
+});
+
+
+test('pre-match and live games are never mixed on the same ticket', async () => {
+  const leg = (id, kind) => ({
+    id: id + ':double_chance_1x', fixtureId: id, probability: 80, label: id,
+    kind, home: id + 'h', away: id + 'a',
+    kickoff: new Date(now + 3600000).toISOString(), observedAt: new Date(now).toISOString(),
+  });
+  const mixed = [leg('p1','prematch'), leg('l1','live'), leg('p2','prematch'),
+    leg('l2','live'), leg('p3','prematch'), leg('p4','prematch'), leg('p5','prematch'), leg('l3','live')];
+  const chosen = selectLegs(mixed, new Set(), new Set(), 5, 8);
+  assert.equal(chosen.length, 5);
+  assert.ok(chosen.every(p => p.kind === 'prematch'));
+  assert.equal(isMixedTicket(chosen), false);
+  assert.equal(isMixedTicket(mixed), true);
+  // verifyAcca books only the locked kind even from a mixed pool.
+  let bookedKinds = null;
+  const booking = { book: async picks => {
+    bookedKinds = picks.map(p => p.kind);
+    return { code: 'PURE01', expiresAt: now + 3600000,
+      selections: picks.map(p => ({ id: p.id, odds: 1.3 })) };
+  } };
+  const result = await verifyAcca(mixed, booking, () => true, new Set(), new Set(), { now: () => now });
+  assert.ok(result);
+  assert.ok(bookedKinds.every(kind => kind === 'prematch'));
 });
