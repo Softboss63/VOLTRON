@@ -59,8 +59,8 @@ export async function settlePendingBookings(db, booking, { account = null, limit
         [details.status, row.id]);
       if (update.affectedRows) {
         settled++;
-        void notifyTelegram(db, telegram, row.account_id,
-          formatSettlementMessage({ ...row, result: details.status }));
+        await notifyTelegram(db, telegram, row.account_id,
+          formatSettlementMessage({ ...row, result: details.status })).catch(() => {});
       }
     } catch (error) {
       console.warn('Automatic settlement check failed:', row.code, error.code || error.status || 'internal');
@@ -195,7 +195,7 @@ export async function runAccount({ db, booking, overview, predictions, telegram 
         }
       }
       // Telegram notification — fire and forget.
-      void notifyTelegram(db, telegram, account, formatBookingMessage(booked));
+      await notifyTelegram(db, telegram, account, formatBookingMessage(booked)).catch(() => {});
     } catch (error) {
       console.warn('Booking scan failed:', kind, error.code || error.status || 'internal');
       notes.push(kind + ': scan unavailable. Retrying.');
@@ -457,4 +457,26 @@ export function telegramWebhookRouter(pool) {
     res.json({ ok: true });
   }));
   return router;
+}
+
+// Full booking scan for every enabled account, callable outside the web
+// app. The 10-minute sync runs this immediately after fresh fixtures land,
+// so tickets (and their Telegram messages) go out the moment the page
+// updates, not whenever someone next opens Bookings.
+export async function runAutomationTick(pool, { booking, overview, telegram = null } = {}) {
+  const predictions = createPredictionStore(pool);
+  const db = await pool.getConnection();
+  try {
+    const [[lock]] = await db.query("SELECT GET_LOCK('voltron.booking.scan', 0) AS acquired");
+    if (!lock.acquired) return { scanned: 0, locked: true };
+    try {
+      const [accounts] = await db.execute(`SELECT account_id, revision, stake_mode, kill_switch, auto_kill_until
+        FROM automation_settings WHERE enabled=1 ORDER BY checked_at LIMIT 25`);
+      for (const item of accounts) {
+        try { await runAccount({ db, booking, predictions, overview, telegram }, item); }
+        catch (error) { console.warn('Automation unavailable:', error.code || error.message || 'internal'); }
+      }
+      return { scanned: accounts.length };
+    } finally { await db.query("SELECT RELEASE_LOCK('voltron.booking.scan')"); }
+  } finally { db.release(); }
 }

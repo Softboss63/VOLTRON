@@ -13,7 +13,8 @@ import { createDatabasePool } from './database.js';
 import { createSportyBetBooking } from './sportybet.js';
 import { createBoardSnapshots } from './board-snapshots.js';
 import { runCycle } from './worker.js';
-import { settlePendingBookings, createBot } from './automation.js';
+import { settlePendingBookings, createBot, runAutomationTick } from './automation.js';
+import { createAccountingOverview } from './accounting.js';
 import { gatedSportyBet } from './sportybet-sync.js';
 
 const pool = createDatabasePool();
@@ -37,6 +38,18 @@ try {
 } catch (error) {
   failed = true;
   console.warn('ticket status sync failed:', error.message);
+}
+// Fresh fixtures just landed: scan for tickets right now and send any new
+// booking codes to Telegram in the same run.
+try {
+  const gated = gatedSportyBet(sportyBet, { snapshots });
+  const { overview } = createAccountingOverview(pool);
+  const result = await runAutomationTick(pool,
+    { booking: gated, overview, telegram: createBot(pool) });
+  console.log('ticket scan ok, accounts scanned:', result.scanned);
+} catch (error) {
+  failed = true;
+  console.warn('ticket scan failed:', error.message);
 }
 await pool.end().catch(() => {});
 process.exit(failed ? 1 : 0);
