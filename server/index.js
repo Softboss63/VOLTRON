@@ -114,7 +114,7 @@ async function loadSportyLive() {
     const stored = (await snapshots.storedFixtures(today()))
       // Matches that have kicked off are the live section's content even
       // when the feed is down; scores may lag until SportyBet lets us back in.
-      .filter(f => Date.parse(f.kickoff) <= Date.now() + 3600000)
+      .filter(f => Date.parse(f.kickoff) <= Date.now() + 3600000 && Date.parse(f.kickoff) >= Date.now() - 4 * 3600000)
       .map(f => Date.parse(f.kickoff) <= Date.now() ? { ...f, state: 'in' } : f);
     return { date: today(), fixtures: stored, snapshot: true,
       errors: [stored.length
