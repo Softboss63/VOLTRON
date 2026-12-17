@@ -100,7 +100,19 @@ export function automationRouter({ pool, booking, overview, scheduled = process.
     const [[settings]] = await pool.execute('SELECT phone, enabled, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
     return { phone: settings?.phone || '', enabled: Boolean(settings?.enabled), scheduled,
       status: settings?.status, checkedAt: settings?.checked_at, bookings: await history(pool, account) };
-  }  router.get('/', wrap(async (req, res) => res.json(await read(req.account))));
+  }
+
+  router.get('/', wrap(async (req, res) => res.json(await read(req.account))));
+  router.get('/ticket/:code', wrap(async (req, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: 'Invalid booking code.' });
+    // Verify the code belongs to this account before fetching from SportyBet.
+    const [rows] = await pool.execute(
+      'SELECT 1 FROM automation_bookings WHERE account_id=? AND code=?', [req.account, code]);
+    if (!rows.length) return res.status(404).json({ error: 'Booking not found.' });
+    const ticket = await booking.inspect(code);
+    res.json(ticket);
+  }));
   router.put('/', wrap(async (req, res) => {
     const { phone, enabled } = req.body || {};
     if (typeof enabled === 'boolean' && phone === undefined) {

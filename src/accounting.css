@@ -42,6 +42,16 @@
 .auto-booking { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; overflow-wrap: anywhere; }
 .auto-booking p { white-space: pre-line; line-height: 1.55; }
 .auto-booking a { color: #096640; font-weight: 600; }
+.code-chip { background: var(--surface2, #f4f4f4); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font-size: 15px; letter-spacing: .05em; }
+.ticket-panel { display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-top: 6px; }
+.ticket-leg { display: grid; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.ticket-leg:last-child { border-bottom: none; padding-bottom: 0; }
+.ticket-leg-header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.ticket-leg-status { font-size: 13px; font-weight: 700; white-space: nowrap; }
+.ticket-leg-meta { display: flex; gap: 12px; font-size: 12px; opacity: .7; flex-wrap: wrap; }
+.ticket-leg-pick { display: flex; gap: 10px; justify-content: space-between; font-size: 14px; }
+.ticket-leg-score { font-size: 13px; font-weight: 600; }
+.ticket-combined { font-size: 14px; margin: 0; padding-top: 8px; border-top: 1px solid var(--line); }
 
 .accounting-panel,
 .accounting-totals > div {
