@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 
 const dateTime = value => new Date(value).toLocaleString('en-GB', {
   timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'medium'
@@ -139,50 +139,56 @@ export default function Automation({ accountId, request }) {
 export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId, request }) {
   if (!Array.isArray(bookings)) return <p className="accounting-warning" role="status">History is temporarily unavailable.</p>;
   if (!bookings.length) return <p className="accounting-hint">Verified codes will appear here.</p>;
-  return <>{bookings.map((record, index) => {
+  const recent = [...bookings].sort((a, b) =>
+    (Date.parse(b?.created_at) || 0) - (Date.parse(a?.created_at) || 0)).slice(0, 10);
+  return <div className="accounting-table-scroll auto-history-scroll" role="region" aria-label="Recent booking history" tabIndex={0}>
+    <table className="accounting-table auto-history-table">
+      <caption>Showing {recent.length} most recent {recent.length === 1 ? 'booking' : 'bookings'} · newest first</caption>
+      <thead><tr>
+        <th scope="col">Booked (WAT)</th><th scope="col">Games</th><th scope="col">Type</th>
+        <th scope="col">Suggested stake</th><th scope="col">Booking code</th><th scope="col">Details</th>
+      </tr></thead>
+      <tbody>{recent.map((record, index) => {
         // Older API responses use a singular selection; refresh can restore either shape.
         const selections = Array.isArray(record?.selections) ? record.selections
           : record?.selection && typeof record.selection === 'object' ? [record.selection] : [];
         if (!selections.length || !selections.every(s => s && Number.isFinite(s.probability))) {
-          return <article className="auto-booking" key={record?.code || index}>
+          return <tr key={record?.code || index}><td colSpan={6}>
             <p className="accounting-hint" role="status">Saved record details are unavailable.</p>
-          </article>;
+          </td></tr>;
         }
         const b = { ...record, selections };
         const expired = Date.parse(b.expires_at) <= Date.now();
         const isOpen = openTicket === b.code;
-        return <article className="auto-booking" key={b.code}>
-          <div className="auto-line">
-            <strong>{dateTime(b.created_at)}</strong>
-            <span>{b.kind === 'live' ? 'Live' : 'Pre-match'}{expired ? ' · Expired' : ''}</span>
-          </div>
-          <div className="auto-line" style={{ gap: '0.5rem', flexWrap: 'wrap' }}>
-            <span><strong>{b.selections.length} legs</strong> · {b.kind === 'live' ? 'Live' : 'Pre-match'} acca</span>
-          </div>
-          <div className="ticket-legs-summary">
+        return <Fragment key={b.code}>
+          <tr>
+            <td>{dateTime(b.created_at)}</td>
+            <td className="auto-history-games">
+              <ul>
             {b.selections.map((s, i) => (
-              <div key={i} className="ticket-leg-summary-row">
-                <span>{s.home} vs {s.away}</span>
-                <span className="ticket-leg-pick-label">{s.label}</span>
-                <span className="ticket-leg-prob">{s.probability.toFixed(1)}%</span>
-              </div>
+              <li key={i}>
+                <strong>{s.home} vs {s.away}</strong>
+                <small>{s.label} · {s.probability.toFixed(1)}% estimate</small>
+              </li>
             ))}
-          </div>
-          <small>
-            Avg estimate: {(b.selections.reduce((s, l) => s + l.probability, 0) / b.selections.length).toFixed(1)}%
-            {b.selections[0]?.odds ? ` · Combined odds at booking: ${b.selections.reduce((acc, s) => acc * (s.odds ?? 1), 1).toFixed(2)}` : ''}
-            {` · Suggested stake: ₦${(b.stake / 100).toFixed(2)}`}
-          </small>
-          <div className="auto-line" style={{ marginTop: '0.5rem' }}>
-            <code className="code-chip">{b.code}</code>
-            <a className="outline-button" href={'https://www.sportybet.com/ng/?shareCode=' + b.code}
-              target="_blank" rel="noreferrer">Open on SportyBet ↗</a>
-            <button className="outline-button" aria-expanded={isOpen}
-              onClick={() => setOpenTicket(isOpen ? null : b.code)}>
-              {isOpen ? 'Hide ticket' : 'View ticket'}
-            </button>
-          </div>
-          {isOpen && <TicketPanel code={b.code} request={request} accountId={accountId} />}
-        </article>;
-      })}</>;
+              </ul>
+              {b.selections[0]?.odds && <small className="auto-history-odds">Combined odds at booking: {b.selections.reduce((acc, s) => acc * (s.odds ?? 1), 1).toFixed(2)}</small>}
+            </td>
+            <td>{b.kind === 'live' ? 'Live' : 'Pre-match'}{expired && <small>Expired</small>}</td>
+            <td>₦{(b.stake / 100).toFixed(2)}</td>
+            <td><code className="code-chip">{b.code}</code></td>
+            <td><div className="auto-history-actions">
+              <button className="outline-button" aria-expanded={isOpen}
+                onClick={() => setOpenTicket(isOpen ? null : b.code)}>
+                {isOpen ? 'Hide ticket' : 'View ticket'}
+              </button>
+              <a href={'https://www.sportybet.com/ng/?shareCode=' + b.code}
+                target="_blank" rel="noreferrer">Open on SportyBet ↗</a>
+            </div></td>
+          </tr>
+          {isOpen && <tr><td colSpan={6}><TicketPanel code={b.code} request={request} accountId={accountId} /></td></tr>}
+        </Fragment>;
+      })}</tbody>
+    </table>
+  </div>;
 }

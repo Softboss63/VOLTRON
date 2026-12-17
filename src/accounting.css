@@ -39,9 +39,16 @@
 .auto-mode label { min-width: 0; font-weight: 600; font-size: 13px; }
 .auto-mode input { min-width: 0; padding: 11px; border-radius: 8px; border: 1px solid var(--line); }
 .auto-mode [role=status] { font-size: 14px; font-weight: 600; }
-.auto-booking { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; overflow-wrap: anywhere; }
-.auto-booking p { white-space: pre-line; line-height: 1.55; }
-.auto-booking a { color: #096640; font-weight: 600; }
+.auto-mode { min-width: 0; }
+.auto-mode .auto-history-scroll { max-width: 100%; max-height: none; }
+.auto-history-table caption { padding: 10px 11px; text-align: left; color: #65766c; font-size: 12px; }
+.auto-history-table td { line-height: 1.5; }
+.auto-history-table td.auto-history-games { min-width: 260px; white-space: normal; }
+.auto-history-games ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.auto-history-table small { display: block; color: #728077; font-size: 11px; }
+.auto-history-odds { margin-top: 6px; }
+.auto-history-actions { display: grid; justify-items: start; gap: 8px; }
+.auto-history-actions a { color: #096640; font-size: 11px; font-weight: 600; }
 .code-chip { background: var(--surface2, #f4f4f4); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; font-size: 15px; letter-spacing: .05em; }
 .ticket-panel { display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-top: 6px; }
 .ticket-leg { display: grid; gap: 4px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
