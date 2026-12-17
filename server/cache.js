@@ -23,16 +23,21 @@ async function redis(command) {
 }
 
 export async function cacheGet(key) {
+  // Memory first: a warm instance should not pay a Redis round-trip per
+  // request. Redis is the shared layer across instances and cold starts.
+  const entry = memory.get(key);
+  if (entry && entry.expires > Date.now()) return entry.value;
+  if (entry) memory.delete(key);
   if (redisConfigured()) {
     try {
       const raw = await redis(['GET', 'voltron:' + key]);
-      return raw ? JSON.parse(raw) : null;
-    } catch { /* fall through to memory */ }
+      if (!raw) return null;
+      const value = JSON.parse(raw);
+      memory.set(key, { value, expires: Date.now() + 15000 });
+      return value;
+    } catch { return null; }
   }
-  const entry = memory.get(key);
-  if (!entry) return null;
-  if (entry.expires <= Date.now()) { memory.delete(key); return null; }
-  return entry.value;
+  return null;
 }
 
 export async function cacheSet(key, value, ttlSeconds) {
