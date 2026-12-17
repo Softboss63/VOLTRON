@@ -1,5 +1,24 @@
 // Telegram Bot API integration using native fetch (no npm package required).
-// Set TELEGRAM_BOT_TOKEN in .env.  Users register by sending /start to the bot.
+// Set TELEGRAM_BOT_TOKEN (and TELEGRAM_BOT_USERNAME) in the host environment —
+// never in git or chat. Users link a chat through the Bookings page deep link,
+// which sends /start with their account id; on Vercel that arrives by webhook,
+// locally by polling.
+import { createHash } from 'node:crypto';
+
+// Bot profile, matching the site (index.html: "Voltron — Match intelligence",
+// "Voltron daily soccer and basketball predictions.").
+export const BOT_PROFILE = Object.freeze({
+  name: 'Voltron',
+  shortDescription: 'Voltron daily soccer and basketball predictions, with your ticket updates.',
+  description: [
+    'Voltron — Match intelligence.',
+    'Daily soccer and basketball predictions, and your Voltron ticket updates as they happen: new booking codes with the stake sized from your Accounting page, won and lost results, and the automatic kill switch after 3 losses.',
+    'No bet is placed for you. Voltron prepares and checks everything, and you place the stake in SportyBet yourself.',
+  ].join('\n\n'),
+});
+
+export const webhookSecretFor = token =>
+  createHash('sha256').update('voltron-telegram:' + token).digest('hex').slice(0, 48);
 
 const BASE = token => `https://api.telegram.org/bot${token}`;
 
@@ -36,18 +55,45 @@ export function createTelegramBot(token, { onChatId } = {}) {
     }
     for (const update of updates) {
       offset = update.update_id + 1;
-      const msg = update.message;
-      if (!msg?.text || !msg.chat?.id) continue;
-      if (msg.text.startsWith('/start')) {
-        const chatId = msg.chat.id;
-        const name = msg.chat.first_name || msg.chat.username || 'there';
-        try {
-          if (onChatId) await onChatId(chatId, msg.text.slice(7).trim());
-          await send(chatId, `👋 Hi <b>${name}</b>! Voltron will send your automated booking codes here.\n\nReturn to the Bookings page and click <b>Connect Telegram</b> to link this chat to your account.`);
-        } catch (e) {
-          console.warn('Telegram /start handler failed:', e.message);
-        }
-      }
+      await handleUpdate(update);
+    }
+  }
+
+  async function handleUpdate(update) {
+    const msg = update?.message;
+    if (!msg?.text || !msg.chat?.id) return false;
+    if (!msg.text.startsWith('/start')) return false;
+    const chatId = msg.chat.id;
+    const name = String(msg.chat.first_name || msg.chat.username || 'there').replace(/[<>&]/g, '');
+    const payload = msg.text.slice(7).trim();
+    try {
+      const linked = payload && onChatId ? await onChatId(chatId, payload) : false;
+      await send(chatId, linked
+        ? `👋 Hi <b>${name}</b> — you're linked. Voltron will send your ticket updates here: new booking codes, won and lost results, and the kill switch if it trips.`
+        : `👋 Hi <b>${name}</b>! Open Voltron's Bookings page and tap <b>Connect Telegram</b> so I know which account these ticket updates belong to.`);
+      return Boolean(linked);
+    } catch (e) {
+      console.warn('Telegram /start handler failed:', e.message);
+      return false;
+    }
+  }
+
+  // Name the bot Voltron and set the site-matching descriptions, then point
+  // Telegram at the webhook when a public URL is known (Vercel has no
+  // long-running poller). Safe to run on every cold start; failures only warn.
+  async function configure({ webhookUrl = null } = {}) {
+    const steps = [
+      ['setMyName', { name: BOT_PROFILE.name }],
+      ['setMyShortDescription', { short_description: BOT_PROFILE.shortDescription }],
+      ['setMyDescription', { description: BOT_PROFILE.description }],
+      ['setMyCommands', { commands: [{ command: 'start', description: 'Link this chat to your Voltron account' }] }],
+    ];
+    if (webhookUrl) steps.push(['setWebhook', {
+      url: webhookUrl, secret_token: webhookSecretFor(token), allowed_updates: ['message'],
+    }]);
+    for (const [method, body] of steps) {
+      try { await call(method, body); }
+      catch (e) { console.warn('Telegram', method, 'failed:', e.message); }
     }
   }
 
@@ -64,7 +110,7 @@ export function createTelegramBot(token, { onChatId } = {}) {
 
   function stopPolling() { polling = false; }
 
-  return { send, startPolling, stopPolling, call };
+  return { send, startPolling, stopPolling, call, handleUpdate, configure };
 }
 
 export function formatBookingMessage(booking) {
@@ -90,7 +136,35 @@ export function formatBookingMessage(booking) {
           : '⛔ Auto-staking blocked by a limit check. See Voltron for details.',
       '',
     ] : []),
-    '⚠️ No bet is placed automatically. Load the code into SportyBet.',
+    `🔗 <a href="https://www.sportybet.com/ng/?shareCode=${booking.code}">Open in SportyBet with the code loaded</a>`,
+    '⚠️ No bet is placed automatically. Enter the stake and place it yourself.',
   ];
   return lines.join('\n');
+}
+
+const naira = kobo => '₦' + (Number(kobo || 0) / 100).toFixed(2);
+const wat = value => new Date(value).toLocaleString('en-GB',
+  { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' });
+
+export function formatSettlementMessage({ code, stake, result, kind }) {
+  const won = result === 'won';
+  return [
+    `${won ? '✅' : '❌'} <b>Voltron ticket ${won ? 'won' : 'lost'}</b>`,
+    '',
+    `📋 <b>Booking code:</b> <code>${code}</code>`,
+    kind ? `🎟️ ${kind === 'live' ? 'Live' : 'Pre-match'} ticket` : null,
+    `💰 <b>Suggested stake:</b> ${naira(stake)}`,
+    '',
+    won ? 'Settled automatically from SportyBet. Nice one.'
+      : 'Settled automatically from SportyBet. The kill switch trips by itself at 3 losses in a row.',
+  ].filter(Boolean).join('\n');
+}
+
+export function formatKillSwitchMessage(until) {
+  return [
+    '🛑 <b>Voltron kill switch is on</b>',
+    '',
+    'That was 3 settled losses in a row, so Voltron is paused for the rest of the day — no new scans, tickets or staking.',
+    `▶️ It resumes by itself at <b>${wat(until)} WAT</b>, with the loss streak reset.`,
+  ].join('\n');
 }

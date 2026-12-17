@@ -149,7 +149,7 @@ export default function Automation({ accountId, request }) {
         onKillSwitch={killSwitch => update({ killSwitch })}
         onConfirm={confirmStake}/>
 
-      <TelegramConnect accountId={accountId} linked={state.telegramLinked} request={request} onUpdate={setState}/>
+      <TelegramConnect accountId={accountId} linked={state.telegramLinked} botUsername={state.telegramBotUsername} request={request} onUpdate={setState}/>
 
       {notice && <p role="status">{notice}</p>}
 
@@ -159,10 +159,8 @@ export default function Automation({ accountId, request }) {
   </section>;
 }
 
-function TelegramConnect({ accountId, linked, request, onUpdate }) {
-  const token = process.env?.TELEGRAM_BOT_USERNAME; // injected via vite define if set
-  const botName = typeof window !== 'undefined' && window.__VOLTRON_BOT__ ? window.__VOLTRON_BOT__ : null;
-  const deepLink = `https://t.me/${botName || 'your_bot'}?start=${accountId}`;
+function TelegramConnect({ accountId, linked, botUsername, request, onUpdate }) {
+  const deepLink = botUsername ? `https://t.me/${botUsername}?start=${accountId}` : null;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
 
@@ -176,18 +174,20 @@ function TelegramConnect({ accountId, linked, request, onUpdate }) {
   }
 
   return <div className="telegram-connect">
-    <strong>Telegram notifications</strong>
+    <strong>Voltron on Telegram</strong>
     {linked
       ? <><span className="tg-linked">Connected</span>
           <button className="outline-button" disabled={busy} onClick={disconnect}>Disconnect</button></>
       : <><span className="tg-unlinked">Not connected</span>
-          <a className="outline-button" href={deepLink} target="_blank" rel="noreferrer">
+          {deepLink && <a className="outline-button" href={deepLink} target="_blank" rel="noreferrer">
             Connect Telegram ↗
-          </a></>}
+          </a>}</>}
     <p className="accounting-hint">
       {linked
-        ? 'New booking codes are sent to your Telegram chat automatically.'
-        : <>Open the bot and send <code>/start</code> — it links this account automatically via the deep link above.</>}
+        ? 'Ticket updates pop up in Telegram: new booking codes, won and lost results, and the kill switch if it trips.'
+        : deepLink
+          ? <>Tap Connect Telegram, then <b>Start</b> in the Voltron bot — it links this account by itself.</>
+          : 'The Voltron bot isn\'t configured on the server yet (TELEGRAM_BOT_TOKEN and TELEGRAM_BOT_USERNAME).'}
     </p>
     {notice && <p role="status">{notice}</p>}
   </div>;
