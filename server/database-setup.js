@@ -92,6 +92,12 @@ try {
     const [tables] = await connection.query('SHOW TABLES');
     console.log(`Connected to ${rows[0].database_name} (${rows[0].version}); ${tables.length} tables.`);
   } else {
+    // The no-flag path provisions a local MySQL/MariaDB database and user.
+    // TiDB Cloud databases/users are created in the TiDB console, so only
+    // create the tables there: npm run db:setup -- --schema
+    if (config.ssl || /\.tidbcloud\.com$/i.test(config.host) || process.env.TIDB_HOST) {
+      throw new Error('TiDB detected. Create the database in TiDB Cloud, then run: npm run db:setup -- --schema');
+    }
     if (!/^[a-zA-Z0-9_]+$/.test(config.database) || !/^[a-zA-Z0-9_]+$/.test(config.user)) {
       throw new Error('DB_NAME and DB_USER must contain only letters, digits or underscores.');
     }
@@ -124,7 +130,7 @@ try {
     console.log('MySQL setup complete: tables and dedicated local app account verified. Existing data preserved.');
   }
 } catch (error) {
-  console.error(`MySQL ${checkOnly ? 'check' : 'setup'} failed: ${error.code || error.message}`);
+  console.error(`Database ${checkOnly ? 'check' : 'setup'} failed: ${error.code || error.message}`);
   process.exitCode = 1;
 } finally {
   await connection?.end();

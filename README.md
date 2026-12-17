@@ -1,6 +1,6 @@
 # Voltron
 
-React + Vite frontend and Node + Express API. Soccer and Basketball tabs show ESPN public scoreboard fixtures and live scores. MySQL/MariaDB stores fixtures, historical results, pre-match analyses, the latest in-play snapshots and the Accounting ledger. Browser-specific picks persist in `server/data/slips.json`.
+React + Vite frontend and Node + Express API. Soccer and Basketball tabs show ESPN public scoreboard fixtures and live scores. MySQL/MariaDB locally, or TiDB Cloud in production, stores fixtures, historical results, pre-match analyses, the latest in-play snapshots and the Accounting ledger. Browser-specific picks persist in `server/data/slips.json`. See [docs/tidb-migration.md](docs/tidb-migration.md) for the TiDB setup and migration steps.
 
 ## Run locally
 
@@ -20,7 +20,7 @@ npm run build
 npm start
 ```
 
-With XAMPP MySQL running, use `npm run db:setup` to create or update the `voltron` schema and verify the dedicated app account. Setup preserves existing rows. Credentials are saved in `.env`. Use `npm run db:check` to verify the connection.
+With XAMPP MySQL running, use `npm run db:setup` to create or update the `voltron` schema and verify the dedicated app account. Setup preserves existing rows. Credentials are saved in `.env`. Use `npm run db:check` to verify the connection. For TiDB Cloud, set the `TIDB_*` variables instead (see `.env.example`) and run `npm run db:setup -- --schema` to create the tables.
 
 ### Accounting
 
