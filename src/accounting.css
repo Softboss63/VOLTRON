@@ -440,3 +440,16 @@
   .auto-mode .outline-button { transition: none; }
   .auto-mode .outline-button:active:not(:disabled) { transform: none; }
 }
+
+/* Automated staking panel */
+.auto-staking { display: grid; gap: 10px; padding: 12px 0; border-top: 1px solid var(--line); }
+.auto-staking .auto-line { justify-content: space-between; }
+.auto-staking-modes { display: flex; flex-wrap: wrap; gap: 6px; }
+.auto-staking-modes .outline-button[aria-pressed="true"] {
+  border-color: #08764b; background: #edf6ef; color: #075b3e; font-weight: 700;
+}
+.kill-switch { color: #7a1e1e; border-color: #d5a7a3; font-weight: 700; }
+.kill-switch[aria-pressed="true"] { background: #fde8e8; }
+.auto-staking-attempts { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.auto-staking-attempts li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.auto-staking-attempts small { flex-basis: 100%; color: #728077; }

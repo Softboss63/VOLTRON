@@ -1,8 +1,19 @@
 # Full auto-staking design
 
-Status: **design only — no bet placement is implemented by this document.**
-Owner approval of the open decisions at the end is required before any
-staking code is written, and the compliance gate in Phase 0 must pass first.
+Status: **per-user staking pipeline implemented in dry-run/confirm modes;
+real bet placement is disabled.** Phase 0 was checked on 2026-12-17:
+SportyBet's terms prohibit automated betting software / robots interfering
+with the product, so placement stops at confirm mode (owner approves, then
+places the stake themselves). `AUTO_STAKE_ENABLED` must stay unset/false
+unless SportyBet gives written permission.
+
+Implemented: per-user mode + kill switch (`automation_settings.stake_mode`,
+`kill_switch`), stake sizing from each user's Accounting page (bankroll,
+target, goal style, max stake, monthly budget/loss limit) capped at 1% of
+balance, daily exposure/count/cooldown/loss-stop/odds/expiry limit checks
+with a recorded check list, `stake_attempts` (unique per account+code) and
+append-only `stake_audit_log`, confirm-mode approval in the UI, and
+Telegram notices. See `server/auto-staking.js`.
 
 ## Goal
 
