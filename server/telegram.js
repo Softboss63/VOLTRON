@@ -82,6 +82,14 @@ export function formatBookingMessage(booking) {
     `📊 <b>Combined odds:</b> ${combined.toFixed(2)}`,
     `⏰ <b>Review by:</b> ${until} WAT`,
     '',
+    ...(booking.stakeAttempt ? [
+      booking.stakeAttempt.state === 'awaiting_confirmation'
+        ? '🟡 Auto-staking (confirm mode): stake sized from your Accounting page. Approve it in Voltron, then place it in SportyBet.'
+        : booking.stakeAttempt.state === 'dry_run'
+          ? '🧪 Auto-staking dry-run: simulated stake recorded, no money moved.'
+          : '⛔ Auto-staking blocked by a limit check. See Voltron for details.',
+      '',
+    ] : []),
     '⚠️ No bet is placed automatically. Load the code into SportyBet.',
   ];
   return lines.join('\n');

@@ -75,9 +75,16 @@ test('settings use the authenticated account and phone edits do not enable scans
   await request(app).put('/').send({ account: 'someone', phone: '+234 800 000 0000' }).expect(200);
   assert.deepEqual(writes, [['owner', '+2348000000000']]);
   await request(app).put('/').send({ phone: 'invalid' }).expect(400);
-  await request(app).put('/').send({ enabled: true }).expect(409);
+  // Automation can be enabled without a background worker: scans run on read.
+  await request(app).put('/').send({ enabled: true }).expect(200);
   await request(app).put('/').send({ enabled: false }).expect(200);
-  assert.deepEqual(writes[1], ['owner', false]);
+  assert.deepEqual(writes[1], ['owner', true]);
+  assert.deepEqual(writes[2], ['owner', false]);
+  // Per-user staking mode + kill switch; auto placement stays disabled.
+  await request(app).put('/').send({ stakeMode: 'confirm' }).expect(200);
+  assert.deepEqual(writes[3], ['owner', 'confirm']);
+  await request(app).put('/').send({ stakeMode: 'auto' }).expect(409);
+  await request(app).put('/').send({ killSwitch: true }).expect(200);
 });
 
 test('selectLegs picks best leg per fixture, respects minLegs, deduplicates booked fixtures and options', () => {

@@ -11,6 +11,7 @@ const kickoffTime = value => new Date(value).toLocaleString('en-GB', {
 
 const resultBadge = r => ({ won: 'Won', lost: 'Lost' }[r] || null);
 const BOOKINGS_PAGE_SIZE = 5;
+const naira = kobo => '₦' + (Number(kobo || 0) / 100).toLocaleString('en-NG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 function TicketPanel({ code, request, accountId }) {
   const [ticket, setTicket] = useState(null);
@@ -108,6 +109,16 @@ export default function Automation({ accountId, request }) {
     finally { setBusy(false); }
   }
 
+  async function confirmStake(code) {
+    setActionBusy(code); setNotice(''); setError('');
+    try {
+      const data = await request(accountId, `/automation/stake-attempts/${encodeURIComponent(code)}/confirm`, { method: 'POST', body: {} });
+      setState(data);
+      setNotice('Stake approved. Place it in SportyBet with the booking code.');
+    } catch (e) { setNotice(e.message); }
+    finally { setActionBusy(null); }
+  }
+
   async function remove(code) {
     if (!confirm('Remove this booking? This cannot be undone.')) return;
     setActionBusy(code); setNotice(''); setError('');
@@ -123,15 +134,20 @@ export default function Automation({ accountId, request }) {
     <div className="auto-line">
       <h2 id="auto-mode-title">Automated bookings</h2>
       {state && <button type="button" className="outline-button" role="switch" aria-label="Automated bookings"
-        aria-checked={state.enabled} disabled={busy || (!state.scheduled && !state.enabled)}
+        aria-checked={state.enabled} disabled={busy}
         onClick={() => update({ enabled: !state.enabled })}>{state.enabled ? 'On' : 'Off'}</button>}
     </div>
     <p className="accounting-hint">Scans every minute. Builds multi-game pre-match and live tickets at minimum 3.00 combined odds. No straight home/away win selections; other markets are allowed. No fixture or option repeats across tickets. Load the code into SportyBet to place the bet. Tickets settle automatically from SportyBet results.</p>
     {error && <p className="accounting-warning" role="alert">{error}</p>}
 
     {state && <>
-      <p role="status">{!state.scheduled ? 'No background worker on this server.' : !state.enabled ? 'Automatic scans off.' :
+      <p role="status">{!state.enabled ? 'Automatic scans off.' :
         state.checkedAt ? dateTime(state.checkedAt) + ' · ' + state.status : 'Waiting for the first scan…'}</p>
+
+      <AutoStakingPanel autoStaking={state.autoStaking} busy={busy}
+        onMode={stakeMode => update({ stakeMode })}
+        onKillSwitch={killSwitch => update({ killSwitch })}
+        onConfirm={confirmStake}/>
 
       <TelegramConnect accountId={accountId} linked={state.telegramLinked} request={request} onUpdate={setState}/>
 
@@ -174,6 +190,58 @@ function TelegramConnect({ accountId, linked, request, onUpdate }) {
         : <>Open the bot and send <code>/start</code> — it links this account automatically via the deep link above.</>}
     </p>
     {notice && <p role="status">{notice}</p>}
+  </div>;
+}
+
+function AutoStakingPanel({ autoStaking, busy, onMode, onKillSwitch, onConfirm }) {
+  if (!autoStaking) return null;
+  const { mode, killSwitch, placementEnabled, attempts = [], accounting } = autoStaking;
+  const modes = [
+    ['off', 'Off'], ['booking', 'Booking only'], ['dry-run', 'Dry-run'], ['confirm', 'Confirm each stake'],
+  ];
+  return <div className="auto-staking">
+    <div className="auto-line">
+      <strong>Automated staking (per your Accounting page)</strong>
+      <button type="button" className="outline-button kill-switch" disabled={busy}
+        aria-pressed={killSwitch} onClick={() => onKillSwitch(!killSwitch)}>
+        {killSwitch ? 'Kill switch ON — tap to release' : 'Kill switch'}
+      </button>
+    </div>
+    <div className="auto-staking-modes" role="group" aria-label="Staking mode">
+      {modes.map(([value, label]) => (
+        <button key={value} type="button" className="outline-button" disabled={busy || killSwitch}
+          aria-pressed={mode === value} onClick={() => onMode(value)}>{label}</button>
+      ))}
+    </div>
+    {accounting ? <p className="accounting-hint">
+      Balance {naira(accounting.balance)} · next stake {naira(accounting.nextStake)} ·
+      max stake {accounting.maxStake ? naira(accounting.maxStake) : 'not set'} ·
+      monthly budget {accounting.monthlyStakeBudget ? naira(accounting.monthlyStakeUsed) + ' of ' + naira(accounting.monthlyStakeBudget) + ' used' : 'not set'} ·
+      monthly loss limit {accounting.monthlyLossLimit ? naira(accounting.monthlyLossLimit) : 'not set'}.
+      Limits: max 2 tickets/day, 4-hour cooldown, stake capped at 1% of balance, daily exposure 2% of opening balance,
+      pause after 3 losses in a row, combined odds at least 3.00.
+    </p> : <p className="accounting-hint">Set your opening balance, target, monthly budget and loss limit on the Accounting page to enable automated staking.</p>}
+    {!placementEnabled && <p className="accounting-hint">
+      SportyBet's terms prohibit automated betting, so Voltron sizes and checks every stake automatically
+      (dry-run or confirm mode) and you place the approved stake in SportyBet yourself. No bet is placed for you.
+    </p>}
+    {attempts.length > 0 && <ul className="auto-staking-attempts">
+      {attempts.slice(0, 5).map(attempt => (
+        <li key={attempt.code}>
+          <code className="code-chip">{attempt.code}</code>
+          <span>{attempt.mode} · {attempt.state.replaceAll('_', ' ')} · {naira(attempt.stake)}
+            {attempt.combined_odds ? ' @ ' + Number(attempt.combined_odds).toFixed(2) : ''}</span>
+          {attempt.state === 'awaiting_confirmation' && <>
+            <button type="button" className="outline-button" disabled={busy}
+              onClick={() => onConfirm(attempt.code)}>Approve stake</button>
+            <a className="outline-button" target="_blank" rel="noreferrer"
+              href={'https://www.sportybet.com/ng/?shareCode=' + attempt.code}>Open in SportyBet ↗</a>
+          </>}
+          {attempt.state === 'blocked' && Array.isArray(attempt.checks) &&
+            <small>{attempt.checks.filter(c => !c.pass).map(c => c.detail).join(' ')}</small>}
+        </li>
+      ))}
+    </ul>}
   </div>;
 }
 

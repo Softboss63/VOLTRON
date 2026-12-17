@@ -4,6 +4,7 @@ import { createPredictionStore } from './prediction-store.js';
 import { rankLegs, selectLegs, marketOption, verifyAcca, messageFor } from './auto-picks.js';
 import { suggestedUnit } from '../src/stake.js';
 import { createTelegramBot, formatBookingMessage } from './telegram.js';
+import { STAKE_MODES, evaluateAutoStake, attemptStateFor, autoPlacementEnabled } from './auto-staking.js';
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
 const wrap = fn => (req, res, next) => fn(req, res).catch(next);
@@ -60,7 +61,43 @@ export function nextStake(stats, previous) {
   return cents >= 1000 ? cents : 0;
 }
 
-export async function runAccount({ db, booking, overview, predictions, telegram }, { account_id: account, revision }) {
+export async function recordStakeAttempt(db, account, booked, stats, { mode, killSwitch }) {
+  const [attemptsToday] = await db.execute(
+    `SELECT code, state, stake, created_at FROM stake_attempts
+     WHERE account_id=? AND created_at >= UTC_TIMESTAMP(3) - INTERVAL 24 HOUR
+     ORDER BY created_at ASC`, [account]);
+  let consecutiveLosses = 0;
+  for (const entry of [...(stats.all || [])].reverse()) {
+    if (entry.status === 'lost') consecutiveLosses++;
+    else if (entry.status === 'won') break;
+  }
+  const evaluation = evaluateAutoStake({
+    mode, killSwitch, overview: stats, attemptsToday, consecutiveLosses,
+    combinedOdds: booked.combinedOdds ?? null, expiresAt: booked.expires_at,
+    placementEnabled: autoPlacementEnabled(),
+  });
+  const state = attemptStateFor(mode, evaluation);
+  const [insert] = await db.execute(
+    `INSERT IGNORE INTO stake_attempts
+     (account_id, code, mode, state, stake, combined_odds, checks, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))`,
+    [account, booked.code, mode, state, evaluation.stake,
+     booked.combinedOdds ?? null, JSON.stringify(evaluation.checks)]);
+  if (insert.affectedRows) {
+    await db.execute(
+      'INSERT INTO stake_audit_log (account_id, code, event, detail, created_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(3))',
+      [account, booked.code, 'stake_' + state,
+       JSON.stringify({ mode, stake: evaluation.stake, checks: evaluation.checks })]);
+    if (evaluation.allowed && evaluation.stake && evaluation.stake !== booked.stake) {
+      await db.execute('UPDATE automation_bookings SET stake=? WHERE account_id=? AND code=?',
+        [evaluation.stake, account, booked.code]);
+      booked.stake = evaluation.stake;
+    }
+  }
+  return { state, ...evaluation };
+}
+
+export async function runAccount({ db, booking, overview, predictions, telegram }, { account_id: account, revision, stake_mode: stakeMode = 'booking', kill_switch: killSwitch = false }) {
   const day = today();
   const previous = (await history(db, account)).filter(item => item.day === day);
   const active = async () => {
@@ -99,6 +136,14 @@ export async function runAccount({ db, booking, overview, predictions, telegram 
       if (!insert.affectedRows) return;
       const booked = { ...result, stake, kind, expires_at: new Date(result.expires).toISOString() };
       previous.push(booked);
+      if (['dry-run', 'confirm', 'auto'].includes(stakeMode)) {
+        try {
+          booked.stakeAttempt = await recordStakeAttempt(db, account, booked,
+            await overview(account), { mode: stakeMode, killSwitch: Boolean(killSwitch) });
+        } catch (error) {
+          console.warn('Auto-staking evaluation failed:', error.code || 'internal');
+        }
+      }
       // Telegram notification — fire and forget.
       if (telegram) {
         const [[settings]] = await db.execute('SELECT telegram_chat_id FROM automation_settings WHERE account_id=?', [account]);
@@ -122,6 +167,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
   const predictions = createPredictionStore(pool);
   let running = false;
   const settlementCheckedAt = new Map(); // code -> last automatic check (ms)
+  let lastScanAt = 0; // on-read scan throttle where no worker runs (Vercel)
 
   async function expireOldPending() {
     // Soft-delete pending tickets (no result) older than EXPIRY_HOURS.
@@ -141,7 +187,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       try {
         await settlePendingBookings(db, booking, { limit: 20 });
         await expireOldPending();
-        const [accounts] = await db.execute(`SELECT account_id, revision FROM automation_settings
+        const [accounts] = await db.execute(`SELECT account_id, revision, stake_mode, kill_switch FROM automation_settings
           WHERE enabled=1 AND (checked_at IS NULL OR checked_at < UTC_TIMESTAMP() - INTERVAL 55 SECOND)
           ORDER BY checked_at LIMIT 25`);
         for (const item of accounts) {
@@ -168,8 +214,36 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       account, limit: 5, skip,
       onCheck: code => settlementCheckedAt.set(code, Date.now()),
     }).catch(error => console.warn('Automatic settlement unavailable:', error.code || 'internal'));
+    if (!scheduled && now - lastScanAt > 5 * 60 * 1000) {
+      lastScanAt = now;
+      void tick(); // booking + auto-staking scan; DB lock prevents overlaps
+    }
     const [[settings]] = await pool.execute(
-      'SELECT phone, telegram_chat_id, enabled, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
+      'SELECT phone, telegram_chat_id, enabled, stake_mode, kill_switch, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
+    const bookings = await history(pool, account);
+    let attempts = [], accounting = null;
+    try {
+      const [rows] = await pool.execute(
+        `SELECT code, mode, state, stake, combined_odds, checks, created_at FROM stake_attempts
+         WHERE account_id=? ORDER BY created_at DESC LIMIT 20`, [account]);
+      attempts = rows.map(row => ({ ...row, checks: decode(row.checks) }));
+    } catch { /* stake_attempts table may not exist on older installs */ }
+    try {
+      const stats = await overview(account);
+      const todayBookings = bookings.filter(b => b.day === today());
+      accounting = {
+        balance: stats.balance,
+        openingBalance: stats.settings.openingBalance,
+        targetProfit: stats.settings.targetProfit,
+        goalStyle: stats.settings.goalStyle,
+        maxStake: stats.settings.maxStake,
+        monthlyStakeBudget: stats.settings.monthlyStakeBudget,
+        monthlyLossLimit: stats.settings.monthlyLossLimit,
+        monthlyStakeUsed: stats.monthly.stakeUsed,
+        monthlyNet: stats.monthly.net,
+        nextStake: nextStake(stats, todayBookings),
+      };
+    } catch { /* accounting preview is best-effort */ }
     return {
       phone: settings?.phone || '',
       telegramLinked: Boolean(settings?.telegram_chat_id),
@@ -177,7 +251,14 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       scheduled,
       status: settings?.status,
       checkedAt: settings?.checked_at,
-      bookings: await history(pool, account),
+      bookings,
+      autoStaking: {
+        mode: settings?.stake_mode || 'booking',
+        killSwitch: Boolean(settings?.kill_switch),
+        placementEnabled: autoPlacementEnabled(),
+        attempts,
+        accounting,
+      },
     };
   }
 
@@ -221,10 +302,38 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
     res.json(await read(req.account));
   }));
 
+  // POST /stake-attempts/:code/confirm — owner approves a confirm-mode stake.
+  // Approval records the decision; the owner then places the stake in
+  // SportyBet themselves (automated placement is disabled, see auto-staking.js).
+  router.post('/stake-attempts/:code/confirm', wrap(async (req, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: 'Invalid booking code.' });
+    const [update] = await pool.execute(
+      `UPDATE stake_attempts SET state='confirmed', updated_at=UTC_TIMESTAMP(3)
+       WHERE account_id=? AND code=? AND state='awaiting_confirmation'`, [req.account, code]);
+    if (!update.affectedRows) return res.status(409).json({ error: 'No stake is awaiting confirmation for this code.' });
+    await pool.execute(
+      'INSERT INTO stake_audit_log (account_id, code, event, detail, created_at) VALUES (?, ?, ?, ?, UTC_TIMESTAMP(3))',
+      [req.account, code, 'stake_confirmed', JSON.stringify({ by: 'owner' })]);
+    res.json(await read(req.account));
+  }));
+
   router.put('/', wrap(async (req, res) => {
-    const { phone, enabled } = req.body || {};
+    const { phone, enabled, stakeMode, killSwitch } = req.body || {};
+    if (typeof killSwitch === 'boolean' && phone === undefined && enabled === undefined && stakeMode === undefined) {
+      await pool.execute(`INSERT INTO automation_settings (account_id, kill_switch, stake_mode) VALUES (?, ?, ?)
+        ON DUPLICATE KEY UPDATE kill_switch=VALUES(kill_switch),
+          stake_mode=IF(VALUES(kill_switch), 'off', stake_mode), revision=revision+1`,
+        [req.account, killSwitch, killSwitch ? 'off' : 'booking']);
+    } else if (typeof stakeMode === 'string' && phone === undefined && enabled === undefined && killSwitch === undefined) {
+      if (!STAKE_MODES.includes(stakeMode)) return res.status(400).json({ error: 'Unknown staking mode.' });
+      if (stakeMode === 'auto' && !autoPlacementEnabled())
+        return res.status(409).json({ error: 'Auto placement is disabled: SportyBet terms prohibit automated betting. Use dry-run or confirm mode.' });
+      await pool.execute(`INSERT INTO automation_settings (account_id, stake_mode, kill_switch) VALUES (?, ?, 0)
+        ON DUPLICATE KEY UPDATE stake_mode=VALUES(stake_mode), kill_switch=0, revision=revision+1`,
+        [req.account, stakeMode]);
+    } else
     if (typeof enabled === 'boolean' && phone === undefined) {
-      if (enabled && !scheduled) return res.status(409).json({ error: 'This server has no background worker.' });
       await pool.execute(`INSERT INTO automation_settings (account_id, enabled) VALUES (?, ?)
         ON DUPLICATE KEY UPDATE enabled=VALUES(enabled), revision=revision+1, checked_at=NULL, status=NULL`,
         [req.account, enabled]);
@@ -235,7 +344,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
         return res.status(400).json({ error: 'Enter the country code and number, starting with +.' });
       await pool.execute(`INSERT INTO automation_settings (account_id, phone) VALUES (?, ?)
         ON DUPLICATE KEY UPDATE phone=VALUES(phone)`, [req.account, number]);
-    } else return res.status(400).json({ error: 'Change either the number or the automation switch.' });
+    } else return res.status(400).json({ error: 'Change one setting at a time.' });
     res.json(await read(req.account));
   }));
 
