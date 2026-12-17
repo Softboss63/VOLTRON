@@ -7,6 +7,8 @@
 // trade is placed automatically on either platform.
 import express from 'express';
 import { cached } from './cache.js';
+import { analyze } from './binary-analysis.js';
+export { rsi } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
   { pair: 'BTC/USD', product: 'BTC-USD', kind: 'crypto' },
@@ -20,65 +22,13 @@ export const BINARY_ASSETS = Object.freeze([
   { pair: 'XAU/USD', product: 'GC=F', kind: 'forex' },
 ]);
 export const EXPIRY_MINUTES = 5;
-const MIN_CONFIDENCE = 65;
 
-const ema = (values, period) => {
-  const k = 2 / (period + 1);
-  return values.reduce((acc, v, i) => (i === 0 ? v : v * k + acc * (1 - k)), values[0]);
-};
-
-export function rsi(closes, period = 14) {
-  if (closes.length <= period) return null;
-  // Wilder smoothing, the standard RSI.
-  let gains = 0, losses = 0;
-  for (let i = 1; i <= period; i++) {
-    const diff = closes[i] - closes[i - 1];
-    if (diff > 0) gains += diff; else losses -= diff;
-  }
-  gains /= period; losses /= period;
-  for (let i = period + 1; i < closes.length; i++) {
-    const diff = closes[i] - closes[i - 1];
-    gains = (gains * (period - 1) + Math.max(diff, 0)) / period;
-    losses = (losses * (period - 1) + Math.max(-diff, 0)) / period;
-  }
-  if (!losses) return 100;
-  return 100 - 100 / (1 + gains / losses);
-}
-
-// candles: oldest-first [{ time, close }] one-minute candles.
+// candles: oldest-first 1-minute OHLCV. Analysis lives in binary-analysis.js.
 export function evaluateAsset(pair, candles, kind = 'crypto') {
-  const closes = candles.map(c => Number(c.close)).filter(Number.isFinite);
-  if (closes.length < 30) return { pair, price: closes.at(-1) ?? null, signal: null, reason: 'Not enough price history yet.' };
-  const price = closes.at(-1);
-  const fast = ema(closes.slice(-40), 9);
-  const slow = ema(closes.slice(-60), 21);
-  const momentum = (price / closes.at(-6) - 1) * 100; // 5-minute move, %
-  const strength = rsi(closes);
-  const trendUp = fast > slow && price > slow;
-  const trendDown = fast < slow && price < slow;
-
-  const votes = [];
-  if (trendUp) votes.push({ direction: 'CALL', reason: 'Uptrend: fast EMA above slow EMA, price above both' });
-  if (trendDown) votes.push({ direction: 'PUT', reason: 'Downtrend: fast EMA below slow EMA, price below both' });
-  const momentumFloor = kind === 'forex' ? 0.008 : 0.02;
-  if (momentum > momentumFloor) votes.push({ direction: 'CALL', reason: `5-minute momentum +${momentum.toFixed(3)}%` });
-  if (momentum < -momentumFloor) votes.push({ direction: 'PUT', reason: `5-minute momentum ${momentum.toFixed(3)}%` });
-  if (strength != null && strength >= 50 && strength <= 75)
-    votes.push({ direction: 'CALL', reason: `RSI ${strength.toFixed(0)}: buyers in control, not overbought` });
-  if (strength != null && strength <= 50 && strength >= 25)
-    votes.push({ direction: 'PUT', reason: `RSI ${strength.toFixed(0)}: sellers in control, not oversold` });
-
-  const calls = votes.filter(v => v.direction === 'CALL');
-  const puts = votes.filter(v => v.direction === 'PUT');
-  const [direction, aligned] = calls.length >= puts.length ? ['CALL', calls] : ['PUT', puts];
-  const confidence = Math.round(aligned.length / 3 * 100);
-  const signal = aligned.length === 3 && confidence >= MIN_CONFIDENCE
-    ? { direction, confidence, reasons: aligned.map(v => v.reason) } : null;
-  return {
-    pair, kind, price, rsi: strength == null ? null : Math.round(strength),
-    momentum: Number(momentum.toFixed(3)), trend: trendUp ? 'up' : trendDown ? 'down' : 'sideways',
-    signal, reason: signal ? null : 'Indicators do not agree yet — no signal.',
-  };
+  const result = analyze(candles, kind);
+  if (!result) return { pair, kind, price: candles.at(-1)?.close ?? null, signal: null,
+    reason: 'Not enough price history yet.' };
+  return { pair, kind, ...result };
 }
 
 export async function fetchCandles(product, fetcher = fetch) {
@@ -88,7 +38,7 @@ export async function fetchCandles(product, fetcher = fetch) {
   if (!res.ok) throw Object.assign(new Error(`Price feed unavailable for ${product}`), { status: 502 });
   const rows = await res.json();
   // Coinbase: [time, low, high, open, close, volume], newest first.
-  return rows.map(([time, , , , close]) => ({ time, close })).reverse();
+  return rows.map(([time, low, high, open, close, volume]) => ({ time, open, high, low, close, volume })).reverse().slice(-180);
 }
 
 export async function fetchForexCandles(symbol, fetcher = fetch) {
@@ -99,8 +49,10 @@ export async function fetchForexCandles(symbol, fetcher = fetch) {
   const body = await res.json();
   const result = body?.chart?.result?.[0];
   const times = result?.timestamp || [];
-  const closes = result?.indicators?.quote?.[0]?.close || [];
-  return times.map((time, i) => ({ time, close: closes[i] })).filter(c => Number.isFinite(c.close)).slice(-120);
+  const quote = result?.indicators?.quote?.[0] || {};
+  return times.map((time, i) => ({ time, open: quote.open?.[i], high: quote.high?.[i],
+      low: quote.low?.[i], close: quote.close?.[i], volume: quote.volume?.[i] }))
+    .filter(c => [c.open, c.high, c.low, c.close].every(Number.isFinite)).slice(-180);
 }
 
 export async function createBinaryTables(db) {
@@ -158,7 +110,7 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
 
   router.get('/signals', wrap(async (req, res) => {
     const evaluated = await Promise.allSettled(BINARY_ASSETS.map(asset =>
-      cached('binary:' + asset.product, { ttlSeconds: 25, staleSeconds: 300 }, async () => {
+      cached('binary2:' + asset.product, { ttlSeconds: 25, staleSeconds: 300 }, async () => {
         const candles = asset.kind === 'forex'
           ? await fetchForexCandles(asset.product, fetcher)
           : await fetchCandles(asset.product, fetcher);
