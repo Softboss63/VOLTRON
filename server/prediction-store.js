@@ -2,6 +2,10 @@ const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
 export const MODEL_VERSION = 'daily-v1';
 export function createPredictionStore(pool) {
   return {
+    async live(id) {
+      const [rows] = await pool.execute('SELECT payload FROM live_predictions WHERE fixture_id = ?', [id]);
+      return rows.length ? decode(rows[0].payload) : null;
+    },
     async saveLive(fixtureId, result) {
       await pool.execute('INSERT INTO live_predictions (fixture_id, snapshot_at, payload) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE payload = IF(VALUES(snapshot_at) >= snapshot_at, VALUES(payload), payload), snapshot_at = GREATEST(snapshot_at, VALUES(snapshot_at))',
         [fixtureId, new Date(result.snapshot.fetchedAt), JSON.stringify({ snapshot: result.snapshot, prediction: result.prediction })]);

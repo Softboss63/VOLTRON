@@ -157,10 +157,12 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
       response = await fetcher(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(12000),
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Current-Country': 'NG' } });
       body = await response.json();
-    } catch {
+    } catch (error) {
+      console.warn('SportyBet request unavailable', route, response?.status, error.name, error.cause?.code);
       fail(502, 'SportyBet is unavailable. Try generating the code again.');
     }
     if (!response.ok || body?.bizCode !== 10000 || !body.data) {
+      console.warn('SportyBet upstream response', route, response.status, body?.bizCode);
       if (route === 'orders/share' && response.status < 500) fail(422, 'SportyBet could not reserve this slip. One or more selections may have closed.');
       fail(502, 'SportyBet could not verify availability for this slip.');
     }

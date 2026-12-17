@@ -1,0 +1,120 @@
+import express from 'express';
+import { today } from './live-feed.js';
+import { createPredictionStore } from './prediction-store.js';
+import { rankSingles, verifyBest, messageFor } from './auto-picks.js';
+import { suggestedUnit } from '../src/stake.js';
+
+const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
+const wrap = fn => (req, res, next) => fn(req, res).catch(next);
+const kinds = ['prematch', 'live'];
+
+async function history(db, account) {
+  const [rows] = await db.execute(`SELECT DATE_FORMAT(day, '%Y-%m-%d') AS day, kind, code, stake, selection,
+    created_at, expires_at FROM automation_bookings WHERE account_id = ? ORDER BY created_at DESC LIMIT 30`, [account]);
+  return rows.map(row => {
+    const item = { ...row, selection: decode(row.selection) };
+    return { ...item, message: messageFor(item) };
+  });
+}
+
+export function nextStake(stats, previous) {
+  // Suggestions are not tickets. Count today's unrecorded amounts conservatively without debiting the ledger.
+  const recorded = new Set(stats.all.map(ticket => ticket.bookingCode));
+  const reserved = previous.filter(b => !recorded.has(b.code)).reduce((sum, b) => sum + Number(b.stake), 0);
+  const cents = suggestedUnit(stats, reserved);
+  return cents >= 1000 ? cents : 0;
+}
+
+export async function runAccount({ db, booking, overview, predictions }, { account_id: account, revision }) {
+  const day = today();
+  const previous = (await history(db, account)).filter(item => item.day === day);
+  const active = async () => {
+    const [rows] = await db.execute('SELECT 1 FROM automation_settings WHERE account_id=? AND revision=? AND enabled=1', [account, revision]);
+    return rows.length > 0 && today() === day;
+  };
+  const notes = [];
+  for (const kind of kinds) {
+    if (previous.some(item => item.kind === kind)) continue;
+    if (!await active()) return;
+    if (!nextStake(await overview(account), previous)) {
+      notes.push('Check the active goal, available funds and limits. No eligible stake.');
+      break;
+    }
+    try {
+      const board = kind === 'live' ? await booking.live() : await booking.daily(day);
+      const candidates = rankSingles(board, await predictions.list(day), kind)
+        .filter(p => !previous.some(b => b.selection.fixtureId === p.fixtureId));
+      const result = await verifyBest(candidates, booking, active);
+      if (!result) { notes.push(kind + ': no verified pick yet.'); continue; }
+      const stake = nextStake(await overview(account), previous);
+      if (!stake || result.expires <= Date.now() || today() !== day) continue;
+      // Recheck the switch in the write itself, including off-on changes during a network call.
+      const [insert] = await db.execute(`INSERT INTO automation_bookings
+        (account_id, day, kind, code, stake, selection, created_at, expires_at)
+        SELECT account_id, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ? FROM automation_settings
+        WHERE account_id=? AND revision=? AND enabled=1`,
+        [day, kind, result.code, stake, JSON.stringify(result.selection), new Date(result.expires), account, revision]);
+      if (!insert.affectedRows) return;
+      previous.push({ ...result, stake, kind });
+    } catch (error) {
+      console.warn('Booking scan failed:', kind, error.code || error.status || 'internal');
+      notes.push(kind + ': scan unavailable. Retrying.');
+    }
+  }
+  await db.execute('UPDATE automation_settings SET checked_at=UTC_TIMESTAMP(3), status=? WHERE account_id=? AND revision=?',
+    [notes.join(' ') || 'Daily limit reached. Next scan tomorrow.', account, revision]);
+}
+
+export function automationRouter({ pool, booking, overview, scheduled = process.env.VERCEL !== '1' }) {
+  const router = express.Router();
+  const predictions = createPredictionStore(pool);
+  let running = false;
+  async function tick() {
+    if (running) return;
+    running = true;
+    let db;
+    try {
+      db = await pool.getConnection();
+      const [[lock]] = await db.query("SELECT GET_LOCK('voltron.booking.scan', 0) AS acquired");
+      if (!lock.acquired) return;
+      try {
+        const [accounts] = await db.execute(`SELECT account_id, revision FROM automation_settings
+          WHERE enabled=1 AND (checked_at IS NULL OR checked_at < UTC_TIMESTAMP() - INTERVAL 55 SECOND)
+          ORDER BY checked_at LIMIT 25`);
+        for (const item of accounts) {
+          try { await runAccount({ db, booking, predictions, overview }, item); }
+          catch (error) { console.warn('Automation unavailable:', error.code || 'internal'); }
+        }
+      } finally { await db.query("SELECT RELEASE_LOCK('voltron.booking.scan')"); }
+    } catch (error) { console.warn('Booking worker unavailable:', error.code || 'internal'); }
+    finally { db?.release(); running = false; }
+  }
+  if (scheduled) {
+    setInterval(tick, 60000).unref();
+    void tick();
+  }
+
+  async function read(account) {
+    const [[settings]] = await pool.execute('SELECT phone, enabled, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
+    return { phone: settings?.phone || '', enabled: Boolean(settings?.enabled), scheduled,
+      status: settings?.status, checkedAt: settings?.checked_at, bookings: await history(pool, account) };
+  }
+  router.get('/', wrap(async (req, res) => res.json(await read(req.account))));
+  router.put('/', wrap(async (req, res) => {
+    const { phone, enabled } = req.body || {};
+    if (typeof enabled === 'boolean' && phone === undefined) {
+      if (enabled && !scheduled) return res.status(409).json({ error: 'This server has no background worker.' });
+      await pool.execute(`INSERT INTO automation_settings (account_id, enabled) VALUES (?, ?)
+        ON DUPLICATE KEY UPDATE enabled=VALUES(enabled), revision=revision+1, checked_at=NULL, status=NULL`,
+        [req.account, enabled]);
+      if (enabled) void tick();
+    } else if (typeof phone === 'string' && enabled === undefined) {
+      const number = phone.replace(/[ ()-]/g, '');
+      if (number && !/^\+[1-9]\d{7,14}$/.test(number)) return res.status(400).json({ error: 'Enter the country code and number, starting with +.' });
+      await pool.execute(`INSERT INTO automation_settings (account_id, phone) VALUES (?, ?)
+        ON DUPLICATE KEY UPDATE phone=VALUES(phone)`, [req.account, number]);
+    } else return res.status(400).json({ error: 'Change either the number or the automation switch.' });
+    res.json(await read(req.account));
+  }));
+  return router;
+}

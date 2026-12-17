@@ -121,7 +121,7 @@ export default function App() {
     setSaving(true);
     try {
       const exists = picks.some(p => p.id === pick.id);
-      const data = await api(exists ? `/api/picks/${encodeURIComponent(pick.id)}` : '/api/picks', {
+      const data = await api(exists ? `/api/picks/${encodeURIComponent(pick.id)}` : '/api/picks?date=' + date, {
         method: exists ? 'DELETE' : 'POST', body: exists ? undefined : JSON.stringify({ id: pick.id }),
       });
       setPicks(data.picks);

@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile, writeFile, chmod } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { databaseConfig } from './database.js';
+import { createAutomationTables } from './automation-schema.js';
 
 async function createTables(connection) {
   await connection.query(`CREATE TABLE IF NOT EXISTS fixtures (
@@ -74,6 +75,7 @@ async function createTables(connection) {
     INDEX user_sessions (user_id),
     CONSTRAINT auth_sessions_user FOREIGN KEY (user_id) REFERENCES auth_users(id) ON DELETE CASCADE
   ) ENGINE=InnoDB`);
+  await createAutomationTables(connection);
 }
 
 const config = databaseConfig();

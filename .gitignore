@@ -13,3 +13,4 @@ server/data/
 *.sql
 *.log
 .npmrc
+.vercel/

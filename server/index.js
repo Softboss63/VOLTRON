@@ -1,4 +1,5 @@
 import express from 'express';
+import { waitUntil } from '@vercel/functions';
 import { secureApp, apiError } from './security.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -21,7 +22,8 @@ import { widgetRouter } from './widgets.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
-if (process.env.RAILWAY_ENVIRONMENT) app.set('trust proxy', 1);
+const serverless = process.env.VERCEL === '1';
+if (serverless || process.env.RAILWAY_ENVIRONMENT) app.set('trust proxy', 1);
 secureApp(app);
 app.use(express.json({ limit: '32kb' }));
 const fixtures = new Map(), selections = new Map();
@@ -46,6 +48,11 @@ function requestDate(req) {
 const sportyBoards = new Map(), loadingSportyBoards = new Map();
 let sportyLiveBoard, loadingSportyLiveBoard;
 const prematchCache = new Map();
+function startDaily(date, rows) {
+  const job = daily.start(date, rows);
+  if (serverless) waitUntil(daily.wait());
+  return job;
+}
 async function loadSportyBoard(date) {
   const cached = sportyBoards.get(date);
   if (cached && Date.now() - Date.parse(cached.fetchedAt) < 30000) return cached;
@@ -58,7 +65,7 @@ async function loadSportyBoard(date) {
     if (sportyBoards.size > 32) sportyBoards.delete(sportyBoards.keys().next().value);
     const job = daily.status(date);
     if (job.state === 'idle' || job.total !== board.fixtures.length
-        || (job.finishedAt && Date.now() - Date.parse(job.finishedAt) > 300000)) daily.start(date, board.fixtures);
+        || (job.finishedAt && Date.now() - Date.parse(job.finishedAt) > 300000)) startDaily(date, board.fixtures);
     return board;
   });
   loadingSportyBoards.set(date, work);
@@ -98,13 +105,22 @@ function registerSelections(f, markets, metadata) {
       home: f.home, away: f.away, kickoff: f.kickoff, sport: f.sport });
   }
 }
-app.get('/api/health', wrap(async (_req, res) => { await pool.query('SELECT 1'); res.json({ ok: true, database: 'connected' }); }));
+app.get('/api/health', wrap(async (_req, res) => {
+  await pool.query('SELECT 1 FROM auth_users, auth_sessions, slips, daily_predictions, live_predictions, fixtures, historical_games, accounting_entries, accounting_settings, accounting_audit LIMIT 0');
+  res.json({ ok: true, database: 'connected' });
+}));
 app.get('/api/providers', (_req, res) => res.json({ football: { name: 'API-Football', configured: footballConfigured() }, upcoming: 'SportyBet available fixtures', live: 'SportyBet in-play fixtures' }));
 app.get('/api/fixtures', wrap(async (req, res) => res.json(await loadSportyBoard(requestDate(req)))));
 app.get('/api/fixtures/live', wrap(async (_req, res) => res.json(await loadSportyLive())));
+async function liveFixture(id) {
+  const current = fixtures.get(id);
+  if (current?.state === 'in' && Date.now() - Date.parse(current.observedAt) < 30000) return current;
+  if (!id.startsWith('sportybet:')) return current;
+  return (await loadSportyLive()).fixtures.find(f => f.id === id);
+}
 app.get('/api/live/:id/odds', wrap(async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const fixture = fixtures.get(req.params.id);
+  const fixture = await liveFixture(req.params.id);
   if (fixture?.provider !== 'sportybet' || fixture.state !== 'in'
       || !(Date.now() - Date.parse(fixture.observedAt) < 90000)) {
     return res.status(409).json({ error: 'Refresh live fixtures for updated odds.' });
@@ -117,7 +133,7 @@ app.get('/api/live/:id/odds', wrap(async (req, res) => {
   }
 }));
 app.get('/api/live/:id', wrap(async (req, res) => {
-  const fixture = fixtures.get(req.params.id);
+  const fixture = await liveFixture(req.params.id);
   if (!fixture) return res.status(404).json({ error: 'Reload the fixture list before requesting live analysis.' });
   if (!['in', 'post'].includes(fixture.state)) return res.status(409).json({ error: 'This fixture is not in play. Use the upcoming-fixture analysis.' });
   if (fixture.provider === 'sportybet') {
@@ -155,7 +171,7 @@ app.get('/api/daily', wrap(async (req, res) => {
 }));
 app.post('/api/daily', wrap(async (req, res) => {
   const date = requestDate(req), board = await loadSportyBoard(date);
-  res.status(202).json({ job: daily.start(date, board.fixtures) });
+  res.status(202).json({ job: startDaily(date, board.fixtures) });
 }));
 app.get('/api/predictions/:id', wrap(async (req, res) => {
   const f = fixtures.get(req.params.id);
@@ -168,8 +184,10 @@ app.get('/api/predictions/:id', wrap(async (req, res) => {
 }));
 // Collect each new Lagos day while the API is running, even without a browser.
 const collectToday = () => loadSportyBoard(today()).catch(error => console.error('Daily feed:', error.message));
-collectToday();
-setInterval(collectToday, 60000).unref();
+if (!serverless) {
+  collectToday();
+  setInterval(collectToday, 60000).unref();
+}
 // Separate browser slips; serialized atomic writes prevent concurrent updates losing picks.
 const file = path.join(root, 'data', 'slips.json');
 let storageQueue = Promise.resolve();
@@ -219,7 +237,26 @@ const readPicks = slip => store(slip, data => data[slip] || []);
 app.use('/api/picks', requireUser(pool), identifySlip);
 app.get('/api/picks', wrap(async (req, res) => res.json({ picks: await readPicks(req.slip) })));
 app.post('/api/picks', wrap(async (req, res) => {
-  const pick = selections.get(req.body?.id);
+  const id = req.body?.id;
+  if (typeof id !== 'string' || id.length > 180) return res.status(400).json({ error: 'Invalid selection.' });
+  // Requests can land on different instances. Recover only server-generated markets.
+  if (serverless && id.includes(':live:')) {
+    const live = await liveFixture(id.split(':live:')[0]);
+    const saved = live && await predictionStore.live(live.id);
+    if (!saved || Date.now() - Date.parse(saved.snapshot.fetchedAt) > 90000 ||
+        ['homeScore', 'awayScore'].some(k => saved.snapshot.fixture[k] !== live[k])) {
+      return res.status(409).json({ error: 'Refresh the live forecast before saving this pick.' });
+    }
+    selections.delete(id);
+    registerSelections(live, bookableLiveMarkets(live, saved.prediction), {
+      source: saved.prediction.source, kind: 'live', snapshotAt: saved.snapshot.fetchedAt,
+    });
+  } else if (serverless && !selections.has(id)) {
+    const date = requestDate(req);
+    await loadSportyBoard(date);
+    register(await predictionStore.list(date));
+  }
+  const pick = selections.get(id);
   const fixture = pick && fixtures.get(pick.fixtureId);
   const available = fixture && (pick.kind === 'live' ? fixture.state === 'in' && Date.now() - Date.parse(pick.snapshotAt) <= 90000 : eligible(fixture));
   if (!available) return res.status(400).json({ error: 'Refresh the prediction before saving this pick.' });
@@ -265,4 +302,5 @@ app.get('*', (_req, res) => res.sendFile(path.join(root, '..', 'dist', 'index.ht
 app.use(apiError);
 const port = Number(process.env.PORT || 4000);
 const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
-app.listen(port, host, () => console.log(`Voltron API http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`));
+if (!serverless) app.listen(port, host, () => console.log(`Voltron API http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`));
+export default app;

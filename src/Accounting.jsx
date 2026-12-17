@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import './accounting.css';
+import Automation from './Automation.jsx';
+import { journeyStyles, journeyStages, suggestedUnit } from './stake.js';
 
 const pageSize = 100;
 const currency = new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN' });
@@ -51,17 +53,6 @@ function SettingsForm({ settings, busy, onSave }) {
   </form>;
 }
 
-const journeyStyles = {
-  steady: { label: 'Steady percentage', description: 'Prioritize smaller, consistent exposure.', base: .5, build: .5, compound: .5, protect: .25 },
-  balanced: { label: 'Balanced growth', description: 'Blend a measured start with modest compounding.', base: .5, build: .75, compound: 1, protect: .5 },
-  growth: { label: 'Fast target · high risk', description: 'Higher exposure; greater chance of a sharp drawdown.', base: .75, build: 1, compound: 1.5, protect: .75 },
-};
-const journeyStages = [
-  { id: 'base', from: 0, to: 25, label: 'Protect the base', method: 'Flat unit', action: 'Keep the unit small and fixed from starting capital.' },
-  { id: 'build', from: 25, to: 50, label: 'Build steadily', method: 'Bankroll percentage', action: 'Size from the current bankroll, with a hard exposure cap.' },
-  { id: 'compound', from: 50, to: 75, label: 'Measured compounding', method: 'Fractional compounding', action: 'At the 50% profit milestone, size from the updated bankroll.' },
-  { id: 'protect', from: 75, to: 100, label: 'Protect progress', method: 'Reduced fractional unit', action: 'Reduce the percentage as you approach the target.' },
-];
 const dateAfter = (date, days) => {
   const result = new Date(`${date}T12:00:00`);
   result.setDate(result.getDate() + days);
@@ -93,21 +84,13 @@ function GoalJourney({ data, busy, onBuild, feedback }) {
   const targetReached = progress >= 100;
   const stylePlan = journeyStyles[style] || journeyStyles.balanced;
   const stakeRate = stylePlan[phase.id];
-  const unitBasis = phase.id === 'base' ? startingCapital : currentBalance;
-  const unitStake = targetReached ? 0 : Math.min(unitBasis * stakeRate / 100, currentBalance * .02);
-  const recentSettledStakes = (data.recentSettledStakes || []).map(stake => stake / 100).sort((a, b) => a - b);
-  const middle = Math.floor(recentSettledStakes.length / 2);
-  const typicalHistoryStake = recentSettledStakes.length
-    ? recentSettledStakes.length % 2 ? recentSettledStakes[middle] : (recentSettledStakes[middle - 1] + recentSettledStakes[middle]) / 2
-    : null;
-  const historyScaledStake = typicalHistoryStake == null ? unitStake : typicalHistoryStake * (startingCapital > 0 ? currentBalance / startingCapital : 0);
-  const stakeLimit = data.settings.maxStake > 0 ? data.settings.maxStake / 100 : Infinity;
-  const suggestedStake = targetReached ? 0 : Math.min(historyScaledStake, unitStake, stakeLimit);
+  const suggestedStake = suggestedUnit(data);
+  const recentSettledStakes = data.recentSettledStakes || [];
   function submit(event) {
     event.preventDefault();
     const start = today();
     const count = Math.min(365, Math.max(1, Number(days) || 30));
-    onBuild({ ...data.settings, openingBalance: capital, targetProfit: target, goalStyle: style,
+    onBuild({ ...Object.fromEntries(Object.keys(settingsFields).map(k => [k, amount(data.settings[k])])), openingBalance: capital, targetProfit: target, goalStyle: style,
       goalStart: start, goalEnd: dateAfter(start, count - 1) });
   }
 
@@ -136,7 +119,7 @@ function GoalJourney({ data, busy, onBuild, feedback }) {
         <div className="journey-track" role="progressbar" aria-label="Profit target progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress}><span style={{ width: `${progress}%` }}/></div>
         <div className="journey-milestones">{[25, 50, 75, 100].map(mark => <div key={mark} className={progress >= mark ? 'reached' : ''}><span>{mark}%</span><small>{money(Math.round(data.settings.targetProfit * mark / 100))}</small></div>)}</div>
       </div>
-      <div className="journey-active-phase"><div className="phase-index">{journeyStages.findIndex(item => item.id === phase.id) + 1}<small>/4</small></div><div className="phase-copy"><span>{targetReached ? 'Journey complete' : `Current phase · ${stylePlan.label}`}</span><h3>{targetReached ? 'Target reached' : phase.label}</h3><p>{targetReached ? 'Your recorded net profit has reached this target. Review your limits before setting another journey.' : phase.action}</p></div><div className="phase-stake"><span>{targetReached ? 'Suggested next unit' : 'Suggested next stake'}</span><strong>{money(Math.round(suggestedStake * 100))}</strong><small>{targetReached ? 'No stake is suggested for a completed goal.' : typicalHistoryStake == null ? `Strategy-based · ${stakeRate}% unit, capped at 2%` : `History-based · median of ${recentSettledStakes.length} recent settled tickets, scaled to bankroll`}</small></div></div>
+      <div className="journey-active-phase"><div className="phase-index">{journeyStages.findIndex(item => item.id === phase.id) + 1}<small>/4</small></div><div className="phase-copy"><span>{targetReached ? 'Journey complete' : `Current phase · ${stylePlan.label}`}</span><h3>{targetReached ? 'Target reached' : phase.label}</h3><p>{targetReached ? 'Your recorded net profit has reached this target. Review your limits before setting another journey.' : phase.action}</p></div><div className="phase-stake"><span>{targetReached ? 'Suggested next unit' : 'Suggested next stake'}</span><strong>{money(suggestedStake)}</strong><small>{targetReached ? 'No stake is suggested for a completed goal.' : !recentSettledStakes.length ? `Strategy-based · ${stakeRate}% unit, capped at 2%` : `History-based · median of ${recentSettledStakes.length} recent settled tickets, scaled to bankroll`}</small></div></div>
       <div className="journey-stage-list">{journeyStages.map((stage, index) => <div key={stage.id} className={`journey-stage ${phase.id === stage.id ? 'current' : progress >= stage.to ? 'complete' : ''}`}><span className="stage-number">{progress >= stage.to ? '✓' : String(index + 1).padStart(2, '0')}</span><div><strong>{stage.from}%–{stage.to}% · {stage.label}</strong><span>{stage.method} · {stylePlan[stage.id]}% unit</span></div>{stage.id === 'compound' && <small>Switches on at 50%</small>}</div>)}</div>
       <div className="journey-math"><div><span>Required compounded pace</span><strong>{(requiredDailyGrowth * 100).toFixed(2)}% / day</strong></div><div><span>Target bankroll multiple</span><strong>{finalMultiple.toFixed(2)}×</strong></div><div><span>Remaining target</span><strong>{money(Math.round(remainingProfit * 100))}</strong></div></div>
       {requiredDailyGrowth > .1 && <p className="accounting-warning journey-risk">This target needs extreme daily compounding. The figure is mathematical pace—not a forecast. Consider a longer timeframe or smaller target; do not raise stakes to chase it.</p>}
@@ -313,6 +296,7 @@ export default function Accounting({ accountId }) {
     {loading && <p className="accounting-hint" role="status">{data ? 'Refreshing accounting…' : 'Loading accounting…'}</p>}
     {readError && <p className="accounting-warning" role="alert">{readError}</p>}
     {data && <>
+      <Automation key={accountId} accountId={accountId} request={request}/>
       <GoalJourney data={data} busy={busy} feedback={feedback}
         onBuild={fields => save('journey', '/settings', { method: 'PUT', body: fields }, 'Your goal journey is saved.')}/>
       <details className="accounting-secondary"><summary>Bankroll overview &amp; monthly guardrails</summary><div className="accounting-secondary-content"><Totals data={data}/></div></details>
@@ -393,7 +377,7 @@ export default function Accounting({ accountId }) {
         <h2 id="accounting-settings">Accounting settings</h2>
         <p className="accounting-panel-intro">Set your bankroll and personal guardrails. Limits help you track boundaries; they do not block wagers on a sportsbook.</p>
         <SettingsForm settings={data.settings} key={JSON.stringify(data.settings)} busy={busy}
-          onSave={fields => save('settings', '/settings', { method: 'PUT', body: { ...data.settings, ...fields } }, 'Settings saved.')}/>
+          onSave={fields => save('settings', '/settings', { method: 'PUT', body: { ...data.settings, targetProfit: amount(data.settings.targetProfit), ...fields } }, 'Settings saved.')}/>
         <Feedback feedback={feedback} section="settings"/>
       </section></details>
     </>}

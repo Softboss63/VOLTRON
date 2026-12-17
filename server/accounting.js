@@ -1,4 +1,5 @@
 import express from 'express';
+import { automationRouter } from './automation.js';
 import { today, validDate } from './live-feed.js';
 
 const decode = p => typeof p === 'string' ? JSON.parse(p) : p;
@@ -76,27 +77,32 @@ export function accountingRouter(pool, { booking } = {}) {
     const [rows] = await pool.execute('SELECT payload FROM accounting_settings WHERE account_id = ?', [account]);
     return rows[0] ? decode(rows[0].payload) : validateSettings({});
   }
+  async function overview(account) {
+    const [rows] = await pool.execute('SELECT payload, revision FROM accounting_entries WHERE account_id = ? AND deleted_at IS NULL ORDER BY ticket_date, created_at, id', [account]);
+    const all = rows.map(r => ({ ...decode(r.payload), revision: r.revision }));
+    const recentSettledStakes = [...all].filter(entry => ['won', 'lost'].includes(entry.status)).reverse().slice(0, 10).map(entry => entry.stake);
+    const config = await settings(account), lifetime = summarizeTickets(all);
+    const monthlyEntries = all.filter(e => e.date.slice(0, 7) === today().slice(0, 7));
+    const monthly = summarizeTickets(monthlyEntries);
+    const goal = summarizeTickets(all.filter(e => e.date >= config.goalStart && (!config.goalEnd || e.date <= config.goalEnd)));
+    const monthlyStakeUsed = monthlyEntries.filter(e => e.status !== 'void').reduce((sum, e) => sum + e.stake, 0);
+    return { all, recentSettledStakes, lifetime, settings: config,
+      balance: config.openingBalance + lifetime.net - lifetime.pendingStake, monthly: { ...monthly, stakeUsed: monthlyStakeUsed }, goal,
+      goalPending: config.goalStart > today(), goalExpired: Boolean(config.goalEnd && config.goalEnd < today()),
+      limits: { stakeBudgetReached: config.monthlyStakeBudget > 0 && monthlyStakeUsed >= config.monthlyStakeBudget,
+        lossLimitReached: config.monthlyLossLimit > 0 && -monthly.net >= config.monthlyLossLimit } };
+  }
+  if (booking) router.use('/automation', automationRouter({ pool, booking, overview }));
   router.get('/', wrap(async (req, res) => {
     const from = req.query.from || '', to = req.query.to || '';
     if ((from && !validDate(from)) || (to && !validDate(to)) || (from && to && from > to)) bad('Invalid date range.');
     if (req.query.sort && !['asc', 'desc'].includes(req.query.sort)) bad('Invalid sort order.');
     const offset = Number(req.query.offset || 0);
     if (!Number.isSafeInteger(offset) || offset < 0) bad('Invalid history page.');
-    const [rows] = await pool.execute('SELECT payload, revision FROM accounting_entries WHERE account_id = ? AND deleted_at IS NULL ORDER BY ticket_date, created_at, id', [req.account]);
-    const all = rows.map(r => ({ ...decode(r.payload), revision: r.revision }));
-    const recentSettledStakes = [...all].filter(entry => ['won', 'lost'].includes(entry.status)).reverse().slice(0, 10).map(entry => entry.stake);
+    const { all, ...stats } = await overview(req.account);
     const filtered = all.filter(e => (!from || e.date >= from) && (!to || e.date <= to));
-    const config = await settings(req.account), lifetime = summarizeTickets(all), summary = summarizeTickets(filtered);
-    const monthlyEntries = all.filter(e => e.date.slice(0, 7) === today().slice(0, 7));
-    const monthly = summarizeTickets(monthlyEntries);
-    const goal = summarizeTickets(all.filter(e => e.date >= config.goalStart && (!config.goalEnd || e.date <= config.goalEnd)));
     const ordered = req.query.sort === 'asc' ? filtered : [...filtered].reverse();
-    const monthlyStakeUsed = monthlyEntries.filter(e => e.status !== 'void').reduce((sum, e) => sum + e.stake, 0);
-    res.json({ entries: ordered.slice(offset, offset + 100), recentSettledStakes, totalRecords: filtered.length, offset, summary, lifetime, settings: config,
-      balance: config.openingBalance + lifetime.net - lifetime.pendingStake, monthly: { ...monthly, stakeUsed: monthlyStakeUsed }, goal,
-      goalExpired: Boolean(config.goalEnd && config.goalEnd < today()),
-      limits: { stakeBudgetReached: config.monthlyStakeBudget > 0 && monthlyStakeUsed >= config.monthlyStakeBudget,
-        lossLimitReached: config.monthlyLossLimit > 0 && -monthly.net >= config.monthlyLossLimit } });
+    res.json({ entries: ordered.slice(offset, offset + 100), totalRecords: filtered.length, offset, summary: summarizeTickets(filtered), ...stats });
   }));
   router.put('/settings', wrap(async (req, res) => {
     const config = validateSettings(req.body);
