@@ -79,7 +79,7 @@ export default function App() {
     setError('');
     const poll = () => refresh(controller.signal);
     poll();
-    const timer = setInterval(poll, 30000);
+    const timer = setInterval(poll, 60000);
     return () => { activeRequest.current = null; controller.abort(); clearInterval(timer); };
   }, [boardUrl, refresh]);
   useEffect(() => {
