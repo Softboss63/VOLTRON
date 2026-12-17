@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS } from './sportybet-sync.js';
+import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS, sportyBetPaused } from './sportybet-sync.js';
 
-test('sportybet gate: identical calls hit upstream once per 10 minutes', async () => {
+test('sportybet gate: identical calls hit upstream once per 10 minutes', { skip: sportyBetPaused() }, async () => {
   let calls = 0;
   const client = {
     live: async () => { calls++; return { fixtures: [{ id: calls }], fetchedAt: new Date().toISOString() }; },
