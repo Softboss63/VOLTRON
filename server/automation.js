@@ -3,7 +3,7 @@ import { today } from './live-feed.js';
 import { createPredictionStore } from './prediction-store.js';
 import { rankLegs, selectLegs, marketOption, verifyAcca, messageFor } from './auto-picks.js';
 import { suggestedUnit } from '../src/stake.js';
-import { createTelegramBot, formatBookingMessage } from './telegram.js';
+import { createTelegramBot, formatBookingMessage, formatSettlementMessage, formatKillSwitchMessage, webhookSecretFor } from './telegram.js';
 import { STAKE_MODES, evaluateAutoStake, attemptStateFor, autoPlacementEnabled, automaticLossKill } from './auto-staking.js';
 import { createAutomationTables } from './automation-schema.js';
 
@@ -24,15 +24,24 @@ async function history(db, account) {
   });
 }
 
+// Fire-and-forget Telegram update for one user, when they linked a chat.
+export async function notifyTelegram(db, telegram, account, text) {
+  if (!telegram) return;
+  try {
+    const [[settings]] = await db.execute('SELECT telegram_chat_id FROM automation_settings WHERE account_id=?', [account]);
+    if (settings?.telegram_chat_id) await telegram.send(settings.telegram_chat_id, text);
+  } catch (error) { console.warn('Telegram update failed:', error.code || 'internal'); }
+}
+
 // Tickets settle automatically: pending bookings whose games have started
 // (expires_at is the earliest kickoff / booking deadline) are checked against
 // SportyBet and marked won/lost with no manual action. A ticket stays pending
 // until SportyBet confirms the result; check failures never settle a ticket.
-export async function settlePendingBookings(db, booking, { account = null, limit = 20, skip = null, onCheck = null } = {}) {
+export async function settlePendingBookings(db, booking, { account = null, limit = 20, skip = null, onCheck = null, telegram = null } = {}) {
   if (!booking?.check) return 0;
   const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit) || 20));
   const [rows] = await db.execute(
-    `SELECT id, account_id, code, stake FROM automation_bookings
+    `SELECT id, account_id, code, stake, kind FROM automation_bookings
      WHERE result IS NULL AND deleted_at IS NULL AND expires_at <= UTC_TIMESTAMP(3)
      ${account ? 'AND account_id = ?' : ''}
      ORDER BY expires_at ASC LIMIT ${safeLimit}`,
@@ -47,7 +56,11 @@ export async function settlePendingBookings(db, booking, { account = null, limit
       const [update] = await db.execute(
         'UPDATE automation_bookings SET result=?, settled_at=UTC_TIMESTAMP(3) WHERE id=? AND result IS NULL AND deleted_at IS NULL',
         [details.status, row.id]);
-      if (update.affectedRows) settled++;
+      if (update.affectedRows) {
+        settled++;
+        void notifyTelegram(db, telegram, row.account_id,
+          formatSettlementMessage({ ...row, result: details.status }));
+      }
     } catch (error) {
       console.warn('Automatic settlement check failed:', row.code, error.code || error.status || 'internal');
     }
@@ -58,7 +71,7 @@ export async function settlePendingBookings(db, booking, { account = null, limit
 // Reconcile the automatic kill switch for one user: trip it when the 3rd
 // consecutive Voltron loss settles today, keep the stored boundary after it
 // expires so the streak resets, and audit each trip once.
-export async function refreshAutomaticKillSwitch(db, account, { settings = undefined, bookings = null, now = Date.now() } = {}) {
+export async function refreshAutomaticKillSwitch(db, account, { settings = undefined, bookings = null, now = Date.now(), telegram = null } = {}) {
   if (settings === undefined) {
     const [[row]] = await db.execute(
       'SELECT kill_switch, auto_kill_until FROM automation_settings WHERE account_id=?', [account]);
@@ -79,6 +92,7 @@ export async function refreshAutomaticKillSwitch(db, account, { settings = undef
           consecutiveLosses: state.consecutiveLosses,
           resumesAt: new Date(state.until).toISOString(),
         })]).catch(() => {});
+      void notifyTelegram(db, telegram, account, formatKillSwitchMessage(state.until));
     }
   }
   return state;
@@ -128,7 +142,7 @@ export async function runAccount({ db, booking, overview, predictions, telegram 
   const day = today();
   const bookings = await history(db, account);
   const autoKill = await refreshAutomaticKillSwitch(db, account, {
-    settings: { kill_switch: killSwitch, auto_kill_until }, bookings });
+    settings: { kill_switch: killSwitch, auto_kill_until }, bookings, telegram });
   if (autoKill.active) {
     await db.execute('UPDATE automation_settings SET checked_at=UTC_TIMESTAMP(3), status=? WHERE account_id=? AND revision=?',
       ['Kill switch on after 3 losses in a row. Voltron resumes automatically tomorrow.', account, revision]);
@@ -180,13 +194,7 @@ export async function runAccount({ db, booking, overview, predictions, telegram 
         }
       }
       // Telegram notification — fire and forget.
-      if (telegram) {
-        const [[settings]] = await db.execute('SELECT telegram_chat_id FROM automation_settings WHERE account_id=?', [account]);
-        if (settings?.telegram_chat_id) {
-          telegram.send(settings.telegram_chat_id, formatBookingMessage(booked)).catch(e =>
-            console.warn('Telegram send failed:', e.message));
-        }
-      }
+      void notifyTelegram(db, telegram, account, formatBookingMessage(booked));
     } catch (error) {
       console.warn('Booking scan failed:', kind, error.code || error.status || 'internal');
       notes.push(kind + ': scan unavailable. Retrying.');
@@ -229,7 +237,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       const [[lock]] = await db.query("SELECT GET_LOCK('voltron.booking.scan', 0) AS acquired");
       if (!lock.acquired) return;
       try {
-        await settlePendingBookings(db, booking, { limit: 20 });
+        await settlePendingBookings(db, booking, { limit: 20, telegram });
         await expireOldPending();
         const [accounts] = await db.execute(`SELECT account_id, revision, stake_mode, kill_switch, auto_kill_until FROM automation_settings
           WHERE enabled=1 AND (checked_at IS NULL OR checked_at < UTC_TIMESTAMP() - INTERVAL 55 SECOND)
@@ -255,7 +263,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
     const skip = new Set([...settlementCheckedAt]
       .filter(([, at]) => now - at < 60000).map(([code]) => code));
     await settlePendingBookings(pool, booking, {
-      account, limit: 5, skip,
+      account, limit: 5, skip, telegram,
       onCheck: code => settlementCheckedAt.set(code, Date.now()),
     }).catch(error => console.warn('Automatic settlement unavailable:', error.code || 'internal'));
     if (!scheduled && now - lastScanAt > 5 * 60 * 1000) {
@@ -265,7 +273,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
     const [[settings]] = await pool.execute(
       'SELECT phone, telegram_chat_id, enabled, stake_mode, kill_switch, auto_kill_until, status, checked_at FROM automation_settings WHERE account_id=?', [account]);
     const bookings = await history(pool, account);
-    const autoKill = await refreshAutomaticKillSwitch(pool, account, { settings: settings || null, bookings })
+    const autoKill = await refreshAutomaticKillSwitch(pool, account, { settings: settings || null, bookings, telegram })
       .catch(() => ({ active: false, until: null, consecutiveLosses: 0 }));
     let attempts = [], accounting = null;
     try {
@@ -293,6 +301,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
     return {
       phone: settings?.phone || '',
       telegramLinked: Boolean(settings?.telegram_chat_id),
+      telegramBotUsername: (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '') || null,
       enabled: Boolean(settings?.enabled),
       scheduled,
       status: settings?.status,
@@ -357,7 +366,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
   router.post('/stake-attempts/:code/confirm', wrap(async (req, res) => {
     const code = String(req.params.code || '').trim().toUpperCase();
     if (!/^[A-Z0-9]{4,24}$/.test(code)) return res.status(400).json({ error: 'Invalid booking code.' });
-    const autoKill = await refreshAutomaticKillSwitch(pool, req.account);
+    const autoKill = await refreshAutomaticKillSwitch(pool, req.account, { telegram });
     if (autoKill.active)
       return res.status(409).json({ error: 'Kill switch is on after 3 losses in a row. Voltron resumes automatically tomorrow.' });
     const [update] = await pool.execute(
@@ -403,21 +412,45 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
   return router;
 }
 
-// Called from server/index.js or accounting.js to wire in the bot.
+// Telegram bot "Voltron": profile and webhook are configured from code on
+// startup, so the only manual steps are creating the bot in BotFather and
+// putting TELEGRAM_BOT_TOKEN + TELEGRAM_BOT_USERNAME in the host environment.
+let sharedBot;
 export function createBot(pool) {
+  if (sharedBot !== undefined) return sharedBot;
   const token = process.env.TELEGRAM_BOT_TOKEN;
-  if (!token) return null;
+  if (!token) return (sharedBot = null);
   const bot = createTelegramBot(token, {
     async onChatId(chatId, payload) {
       // payload is the text after /start — Voltron encodes the account_id as a deep link.
-      if (!payload) return;
       const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-      if (!uuid.test(payload)) return;
+      if (!uuid.test(payload || '')) return false;
+      const [users] = await pool.execute('SELECT 1 FROM auth_users WHERE id=?', [payload]);
+      if (!users.length) return false;
       await pool.execute(`INSERT INTO automation_settings (account_id, telegram_chat_id) VALUES (?, ?)
         ON DUPLICATE KEY UPDATE telegram_chat_id=VALUES(telegram_chat_id)`, [payload, chatId]);
-      console.log('Telegram linked for account', payload, '→ chat', chatId);
+      return true;
     },
   });
-  bot.startPolling();
-  return bot;
+  const host = process.env.APP_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? 'https://' + process.env.VERCEL_PROJECT_PRODUCTION_URL : null);
+  const webhookUrl = host ? host.replace(/\/$/, '') + '/api/telegram/webhook' : null;
+  void bot.configure({ webhookUrl }).catch(() => {});
+  if (!webhookUrl) bot.startPolling(); // local dev has no public webhook
+  return (sharedBot = bot);
+}
+
+// Public webhook Telegram calls on Vercel. The secret header is derived from
+// the bot token, so only Telegram (told the secret in setWebhook) gets in.
+export function telegramWebhookRouter(pool) {
+  const router = express.Router();
+  router.post('/webhook', wrap(async (req, res) => {
+    const token = process.env.TELEGRAM_BOT_TOKEN;
+    if (!token) return res.status(404).json({ error: 'Telegram bot is not configured.' });
+    if (req.get('x-telegram-bot-api-secret-token') !== webhookSecretFor(token))
+      return res.status(401).json({ error: 'Invalid webhook secret.' });
+    await createBot(pool)?.handleUpdate(req.body);
+    res.json({ ok: true });
+  }));
+  return router;
 }
