@@ -63,7 +63,7 @@ function startDaily(date, rows) {
 // failure instead of a 502. This is also what keeps us under SportyBet's
 // rate limit.
 async function loadSportyBoard(date) {
-  const board = await cached('board:' + date, { ttlSeconds: 60, staleSeconds: 1800 },
+  const board = await cached('board:' + date, { ttlSeconds: 60, staleSeconds: 1800, failureSeconds: 120 },
     () => sportyBet.daily(date));
   for (const f of board.fixtures) {
     if (fixtures.get(f.id)?.state !== 'in') fixtures.set(f.id, f);
@@ -75,7 +75,7 @@ async function loadSportyBoard(date) {
 }
 async function loadSportyLive() {
   try {
-    const board = await cached('board:live', { ttlSeconds: 30, staleSeconds: 900 },
+    const board = await cached('board:live', { ttlSeconds: 30, staleSeconds: 900, failureSeconds: 120 },
       () => sportyBet.live());
     for (const f of board.fixtures) {
       f.observedAt = board.fetchedAt;
