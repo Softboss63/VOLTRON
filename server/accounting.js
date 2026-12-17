@@ -69,10 +69,8 @@ export function summarizeTickets(entries) {
   s.roi = s.settledStake ? s.net / s.settledStake * 100 : null;
   return s;
 }
-export function accountingRouter(pool, { booking } = {}) {
-  const router = express.Router();
-  const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
-  router.use((req, res, next) => { req.account = req.user?.id; if (!uuid.test(req.account || '')) return res.status(401).json({ error: 'Sign in to access accounting.' }); next(); });
+
+export function createAccountingOverview(pool) {
   async function settings(account) {
     const [rows] = await pool.execute('SELECT payload FROM accounting_settings WHERE account_id = ?', [account]);
     return rows[0] ? decode(rows[0].payload) : validateSettings({});
@@ -92,6 +90,14 @@ export function accountingRouter(pool, { booking } = {}) {
       limits: { stakeBudgetReached: config.monthlyStakeBudget > 0 && monthlyStakeUsed >= config.monthlyStakeBudget,
         lossLimitReached: config.monthlyLossLimit > 0 && -monthly.net >= config.monthlyLossLimit } };
   }
+  return { settings, overview };
+}
+
+export function accountingRouter(pool, { booking } = {}) {
+  const router = express.Router();
+  const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+  router.use((req, res, next) => { req.account = req.user?.id; if (!uuid.test(req.account || '')) return res.status(401).json({ error: 'Sign in to access accounting.' }); next(); });
+  const { settings, overview } = createAccountingOverview(pool);
   if (booking) router.use('/automation', automationRouter({ pool, booking, overview, telegram: createBot(pool) }));
   router.get('/', wrap(async (req, res) => {
     const from = req.query.from || '', to = req.query.to || '';
