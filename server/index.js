@@ -22,12 +22,14 @@ import 'dotenv/config';
 import { footballConfigured } from './football-provider.js';
 import { widgetRouter } from './widgets.js';
 import { isMixedTicket, pickKind } from './auto-picks.js';
+import { cached, redisConfigured } from './cache.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const serverless = process.env.VERCEL === '1';
 if (serverless || process.env.RAILWAY_ENVIRONMENT) app.set('trust proxy', 1);
 secureApp(app);
+app.set('etag', 'strong');
 app.use(express.json({ limit: '32kb' }));
 const fixtures = new Map(), selections = new Map();
 const feed = createLiveFeed();
@@ -50,59 +52,40 @@ function requestDate(req) {
   }
   return date;
 }
-const sportyBoards = new Map(), loadingSportyBoards = new Map();
-let sportyLiveBoard, loadingSportyLiveBoard;
 const prematchCache = new Map();
 function startDaily(date, rows) {
   const job = daily.start(date, rows);
   if (serverless) waitUntil(daily.wait());
   return job;
 }
+// Boards go through the shared cache (Redis when provisioned): one upstream
+// SportyBet call per TTL across all instances, stale board on upstream
+// failure instead of a 502. This is also what keeps us under SportyBet's
+// rate limit.
 async function loadSportyBoard(date) {
-  const cached = sportyBoards.get(date);
-  if (cached && Date.now() - Date.parse(cached.fetchedAt) < 30000) return cached;
-  if (loadingSportyBoards.has(date)) return loadingSportyBoards.get(date);
-  const work = sportyBet.daily(date).then(async board => {
-    for (const f of board.fixtures) {
-      if (fixtures.get(f.id)?.state !== 'in') fixtures.set(f.id, f);
-    }
-    sportyBoards.set(date, board);
-    if (sportyBoards.size > 32) sportyBoards.delete(sportyBoards.keys().next().value);
-    const job = daily.status(date);
-    if (job.state === 'idle' || job.total !== board.fixtures.length
-        || (job.finishedAt && Date.now() - Date.parse(job.finishedAt) > 300000)) startDaily(date, board.fixtures);
-    return board;
-  });
-  loadingSportyBoards.set(date, work);
-  try { return await work; } finally { loadingSportyBoards.delete(date); }
-}
-let liveRetryAt = 0;
-async function loadSportyLive() {
-  // SportyBet rate-limits the live feed (bizCode 19411) when it is polled
-  // hard, and Vercel instances share egress IPs. Cache for a minute, back
-  // off for two after a failure, and serve the last board instead of a 502.
-  if (sportyLiveBoard && Date.now() - Date.parse(sportyLiveBoard.fetchedAt) < 60000) return sportyLiveBoard;
-  if (loadingSportyLiveBoard) return loadingSportyLiveBoard;
-  if (Date.now() < liveRetryAt) {
-    if (sportyLiveBoard) return sportyLiveBoard;
-    return { date: today(), fixtures: [], errors: ['Live feed rate-limited by SportyBet; retrying shortly.'],
-      source: 'SportyBet live fixtures', fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
+  const board = await cached('board:' + date, { ttlSeconds: 60, staleSeconds: 1800 },
+    () => sportyBet.daily(date));
+  for (const f of board.fixtures) {
+    if (fixtures.get(f.id)?.state !== 'in') fixtures.set(f.id, f);
   }
-  const work = sportyBet.live().then(board => {
+  const job = daily.status(date);
+  if (job.state === 'idle' || job.total !== board.fixtures.length
+      || (job.finishedAt && Date.now() - Date.parse(job.finishedAt) > 300000)) startDaily(date, board.fixtures);
+  return board;
+}
+async function loadSportyLive() {
+  try {
+    const board = await cached('board:live', { ttlSeconds: 30, staleSeconds: 900 },
+      () => sportyBet.live());
     for (const f of board.fixtures) {
       f.observedAt = board.fetchedAt;
       fixtures.set(f.id, f);
     }
-    sportyLiveBoard = board;
     return board;
-  }).catch(error => {
-    liveRetryAt = Date.now() + 120000;
-    if (sportyLiveBoard) return { ...sportyLiveBoard, errors: [...(sportyLiveBoard.errors || []), 'Live feed temporarily rate-limited; showing the last update.'] };
+  } catch {
     return { date: today(), fixtures: [], errors: ['Live feed rate-limited by SportyBet; retrying shortly.'],
       source: 'SportyBet live fixtures', fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
-  });
-  loadingSportyLiveBoard = work;
-  try { return await work; } finally { loadingSportyLiveBoard = null; }
+  }
 }
 async function prematchForLive(date) {
   const cached = prematchCache.get(date);
@@ -125,12 +108,21 @@ function registerSelections(f, markets, metadata) {
   }
 }
 app.get('/api/health', wrap(async (_req, res) => {
-  await pool.query('SELECT 1 FROM auth_users, auth_sessions, slips, daily_predictions, live_predictions, fixtures, historical_games, accounting_entries, accounting_settings, accounting_audit LIMIT 0');
-  res.json({ ok: true, database: 'connected' });
+  await cached('health:db', { ttlSeconds: 30, staleSeconds: 30 }, async () => {
+    await pool.query('SELECT 1 FROM auth_users LIMIT 0');
+    return true;
+  });
+  res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory' });
 }));
 app.get('/api/providers', (_req, res) => res.json({ football: { name: 'API-Football', configured: footballConfigured() }, upcoming: 'SportyBet available fixtures', live: 'SportyBet in-play fixtures' }));
-app.get('/api/fixtures', wrap(async (req, res) => res.json(await loadSportyBoard(requestDate(req)))));
-app.get('/api/fixtures/live', wrap(async (_req, res) => res.json(await loadSportyLive())));
+app.get('/api/fixtures', wrap(async (req, res) => {
+  res.set('Cache-Control', 'public, max-age=15, s-maxage=45, stale-while-revalidate=180');
+  res.json(await loadSportyBoard(requestDate(req)));
+}));
+app.get('/api/fixtures/live', wrap(async (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=10, s-maxage=25, stale-while-revalidate=120');
+  res.json(await loadSportyLive());
+}));
 async function liveFixture(id) {
   const current = fixtures.get(id);
   if (current?.state === 'in' && Date.now() - Date.parse(current.observedAt) < 30000) return current;

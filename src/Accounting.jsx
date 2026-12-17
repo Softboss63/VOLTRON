@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import './accounting.css';
 import PanelBoundary from './PanelBoundary.jsx';
 import { journeyStyles, journeyStages, suggestedUnit } from './stake.js';
+import { request } from './request.js';
 
 const pageSize = 100;
 const currency = new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN' });
@@ -18,15 +19,6 @@ const settingsFields = {
   monthlyLossLimit: 'Monthly net loss limit',
 };
 
-export async function request(accountId, path, { method = 'GET', body, signal } = {}) {
-  const response = await fetch('/api/accounting' + path, {
-    method, signal, headers: { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'The accounting request failed.');
-  return data;
-}
 
 function AmountField({ label, value, onChange, positive = false, required = true }) {
   return <label>{label}
