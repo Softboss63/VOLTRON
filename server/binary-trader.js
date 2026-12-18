@@ -71,6 +71,89 @@ export async function createBinaryTables(db) {
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
 
+// One-off counting reset requested by Frankin on 2026-12-18: delete that
+// Lagos day's predictions and start the last-10/adaptation count afresh.
+// binary_signals.created_at is written with UTC_TIMESTAMP(3) into a naive
+// DATETIME, so the stored values are UTC. Africa/Lagos is UTC+1 year-round:
+// 2026-12-18 in Lagos is [2026-12-17 23:00 UTC, 2026-12-18 23:00 UTC).
+// The marker row makes this run exactly once; it can never delete another
+// day. Earlier rows are retained in the table but excluded from history,
+// performance and adaptation by the reset epoch below.
+export const BINARY_DAY_RESET = Object.freeze({
+  key: 'binary-reset-2026-12-18-africa-lagos',
+  lagosDate: '2026-12-18',
+  windowStartUtc: '2026-12-17 23:00:00.000',
+  windowEndUtc: '2026-12-18 23:00:00.000',
+});
+const utcDbTime = date => date.toISOString().replace('T', ' ').replace('Z', '');
+const resetView = row => {
+  const resetAt = row.reset_at instanceof Date ? row.reset_at.toISOString()
+    : String(row.reset_at).replace(' ', 'T') + (String(row.reset_at).endsWith('Z') ? '' : 'Z');
+  return { lagosDate: row.lagos_date, windowStartUtc: BINARY_DAY_RESET.windowStartUtc,
+    windowEndUtc: BINARY_DAY_RESET.windowEndUtc,
+    deletedCount: Number(row.deleted_count) || 0,
+    remainingTodayCount: Number(row.remaining_today_count) || 0,
+    resetAt, resetAtDb: utcDbTime(new Date(resetAt)) };
+};
+
+export async function ensureBinaryDayReset(db, { now = Date.now } = {}) {
+  await createBinaryTables(db);
+  await db.query(`CREATE TABLE IF NOT EXISTS binary_signal_resets (
+    reset_key VARCHAR(80) NOT NULL PRIMARY KEY,
+    lagos_date DATE NOT NULL,
+    window_start_utc DATETIME(3) NOT NULL,
+    window_end_utc DATETIME(3) NOT NULL,
+    deleted_count INT NOT NULL DEFAULT 0,
+    remaining_today_count INT NOT NULL DEFAULT 0,
+    reset_at DATETIME(3) NOT NULL
+  ) ENGINE=InnoDB`);
+  const run = async conn => {
+    const [existing] = await conn.execute(
+      'SELECT lagos_date, deleted_count, remaining_today_count, reset_at FROM binary_signal_resets WHERE reset_key = ?',
+      [BINARY_DAY_RESET.key]);
+    if (existing?.[0]) return resetView(existing[0]);
+    const resetAtDb = utcDbTime(new Date(now()));
+    const [claim] = await conn.execute(
+      `INSERT IGNORE INTO binary_signal_resets
+       (reset_key, lagos_date, window_start_utc, window_end_utc, deleted_count, remaining_today_count, reset_at)
+       VALUES (?, ?, ?, ?, 0, 0, ?)`,
+      [BINARY_DAY_RESET.key, BINARY_DAY_RESET.lagosDate,
+       BINARY_DAY_RESET.windowStartUtc, BINARY_DAY_RESET.windowEndUtc, resetAtDb]);
+    if (!claim.affectedRows) {
+      const [row] = await conn.execute(
+        'SELECT lagos_date, deleted_count, remaining_today_count, reset_at FROM binary_signal_resets WHERE reset_key = ?',
+        [BINARY_DAY_RESET.key]);
+      return resetView(row[0]);
+    }
+    const window = [BINARY_DAY_RESET.windowStartUtc, BINARY_DAY_RESET.windowEndUtc];
+    const [before] = await conn.execute(
+      'SELECT COUNT(*) AS n FROM binary_signals WHERE created_at >= ? AND created_at < ?', window);
+    const [deleted] = await conn.execute(
+      'DELETE FROM binary_signals WHERE created_at >= ? AND created_at < ?', window);
+    const [after] = await conn.execute(
+      'SELECT COUNT(*) AS n FROM binary_signals WHERE created_at >= ? AND created_at < ?', window);
+    const deletedCount = Number(deleted.affectedRows ?? before?.[0]?.n) || 0;
+    const remainingTodayCount = Number(after?.[0]?.n) || 0;
+    await conn.execute(
+      'UPDATE binary_signal_resets SET deleted_count = ?, remaining_today_count = ? WHERE reset_key = ?',
+      [deletedCount, remainingTodayCount, BINARY_DAY_RESET.key]);
+    return resetView({ lagos_date: BINARY_DAY_RESET.lagosDate,
+      deleted_count: deletedCount, remaining_today_count: remainingTodayCount,
+      reset_at: resetAtDb });
+  };
+  if (!db.getConnection) return run(db);
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const result = await run(conn);
+    await conn.commit();
+    return result;
+  } catch (error) {
+    await conn.rollback().catch(() => {});
+    throw error;
+  } finally { conn.release(); }
+}
+
 // Performance over the most recent settled trades (newest first input).
 // Units assume a typical 80% binary payout and a flat 1-unit stake, purely
 // to score the signals; actual Pocket Option / Binomo payouts vary.
@@ -164,17 +247,20 @@ export function applyAdaptiveGate(asset, adaptation) {
 export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Date.now }) {
   const router = express.Router();
   const wrap = fn => (req, res, next) => fn(req, res).catch(next);
-  let schemaReady = null;
+  let schemaReady = null, countingReset = null;
   router.use((req, res, next) => {
-    schemaReady ??= createBinaryTables(pool).catch(error =>
-      console.warn('Binary signals schema unavailable:', error.code || 'internal'));
+    schemaReady ??= ensureBinaryDayReset(pool, { now })
+      .then(info => { countingReset = info; })
+      .catch(error => console.warn('Binary signals schema unavailable:', error.code || 'internal'));
     schemaReady.then(() => next(), next);
   });
+  const countingEpoch = () => countingReset?.resetAtDb || '1970-01-01 00:00:00.000';
 
   async function settleExpired(candlesByPair) {
     const [rows] = await pool.execute(
       `SELECT id, asset, direction, entry_price, expires_at FROM binary_signals
-       WHERE result IS NULL AND expires_at <= UTC_TIMESTAMP(3) ORDER BY expires_at LIMIT 20`);
+       WHERE result IS NULL AND created_at >= ? AND expires_at <= UTC_TIMESTAMP(3)
+       ORDER BY expires_at LIMIT 20`, [countingEpoch()]);
     for (const row of rows) {
       const candles = candlesByPair.get(row.asset) || [];
       // Exit price = close of the candle covering the expiry minute, so a
@@ -226,7 +312,8 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
     await settleExpired(candlesByPair).catch(() => {});
     const [settledRows] = await pool.execute(
       `SELECT asset, direction, result, confidence, created_at FROM binary_signals
-       WHERE result IS NOT NULL ORDER BY expires_at DESC LIMIT 50`);
+       WHERE result IS NOT NULL AND created_at >= ? ORDER BY expires_at DESC LIMIT 50`,
+      [countingEpoch()]);
     const settled = settledRows;
     const adaptation = adaptiveQuality(settled);
     for (const asset of assets) applyAdaptiveGate(asset, adaptation);
@@ -252,11 +339,13 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
     const [history] = await pool.execute(
       `SELECT asset, direction, entry_price, exit_price, confidence, reasons,
               created_at, expires_at, result FROM binary_signals
-       ORDER BY created_at DESC LIMIT 20`);
+       WHERE created_at >= ? ORDER BY created_at DESC LIMIT 20`, [countingEpoch()]);
     const decodedHistory = history.map(h => ({ ...h, reasons: decode(h.reasons) }));
     res.json({
       generatedAt: new Date(now()).toISOString(), expiryMinutes: EXPIRY_MINUTES,
       minConfidence: MIN_SIGNAL_CONFIDENCE,
+      countingReset: countingReset && { lagosDate: countingReset.lagosDate,
+        deletedCount: countingReset.deletedCount, resetAt: countingReset.resetAt },
       effectiveMinConfidence: adaptation.effectiveMinConfidence,
       adaptation,
       platforms: ['Pocket Option', 'Binomo'], assets,

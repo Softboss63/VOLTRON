@@ -53,6 +53,9 @@ export default function BinaryTrader() {
           <strong>Adaptive gate: {data.adaptation.mode}</strong> — minimum confidence now {data.adaptation.effectiveMinConfidence}% (floor {data.adaptation.baseMinConfidence}%). {data.adaptation.reason}
           {' '}This tightens quality when results slip; it cannot guarantee 90%.
         </p>}
+        {data.countingReset && <p className="accounting-hint">
+          Counting restarted afresh on {data.countingReset.lagosDate}: that day's earlier predictions were deleted and only predictions after the reset are counted here.
+        </p>}
         {(data.last10Predictions || data.history.slice(0, 10)).length ? <ul className="binary-history">
           {(data.last10Predictions || data.history.slice(0, 10)).map((h, i) => <li key={i}>
             <span><strong>{h.asset}</strong> {h.direction} · {h.confidence}% · {wat(h.created_at)} WAT</span>

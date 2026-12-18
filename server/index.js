@@ -14,7 +14,7 @@ import { liveSnapshot } from './sporty-live.js';
 import { createLiveEvidence } from './live-evidence.js';
 import { accountingRouter } from './accounting.js';
 import { telegramWebhookRouter, createBot } from './automation.js';
-import { binaryRouter } from './binary-trader.js';
+import { binaryRouter, ensureBinaryDayReset } from './binary-trader.js';
 import { authRouter, requireUser } from './auth.js';
 import { bookableLiveMarkets, createSportyBetBooking } from './sportybet.js';
 import { rateLimit } from 'express-rate-limit';
@@ -167,11 +167,15 @@ function registerSelections(f, markets, metadata) {
   }
 }
 app.get('/api/health', wrap(async (_req, res) => {
-  await cached('health:db', { ttlSeconds: 30, staleSeconds: 30 }, async () => {
-    await pool.query('SELECT 1 FROM auth_users LIMIT 0');
-    return true;
-  });
-  res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory' });
+  // Also runs the one-off, marker-guarded 2026-12-18 binary counting reset
+  // exactly once in production; afterwards this only reads its marker.
+  const binaryReset = await cached('health:db:binary-reset-2026-12-18',
+    { ttlSeconds: 30, staleSeconds: 30 }, async () => {
+      await pool.query('SELECT 1 FROM auth_users LIMIT 0');
+      const { resetAtDb, ...view } = await ensureBinaryDayReset(pool);
+      return view;
+    });
+  res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory', binaryReset });
 }));
 app.get('/api/providers', (_req, res) => res.json({ football: { name: 'API-Football', configured: footballConfigured() }, upcoming: 'SportyBet available fixtures', live: 'SportyBet in-play fixtures' }));
 const withSync = board => ({ ...board, syncIntervalSeconds: SYNC_SECONDS,
