@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import request from 'supertest';
 import { evaluateAsset, rsi, binaryRouter, performance, MIN_SIGNAL_CONFIDENCE,
-  adaptiveQuality, applyAdaptiveGate, TARGET_WIN_RATE } from './binary-trader.js';
+  adaptiveQuality, applyAdaptiveGate, TARGET_WIN_RATE,
+  ensureBinaryDayReset, BINARY_DAY_RESET } from './binary-trader.js';
 import { formatBinarySignalMessage } from './telegram.js';
 import { assessTradeGates } from './binary-analysis.js';
 
@@ -285,4 +286,57 @@ test('gates: validated level + confirmation + matched pattern emits; adaptive ga
   applyAdaptiveGate(strong, adaptiveQuality(settled));
   assert.equal(strong.signal, null);
   assert.match(strong.reason, /adaptive minimum/);
+});
+
+
+test('2026-12-18 Lagos reset deletes only that day, once, and starts counting afresh', async () => {
+  assert.equal(BINARY_DAY_RESET.windowStartUtc, '2026-12-17 23:00:00.000');
+  assert.equal(BINARY_DAY_RESET.windowEndUtc, '2026-12-18 23:00:00.000');
+  // created_at is stored in UTC: 22:59:59.999Z on the 17th is still
+  // 2026-12-17 in Lagos; 23:00:00Z on the 18th is already the 19th there.
+  let rows = [
+    { id: 1, created_at: '2026-12-17 22:59:59.999' },
+    { id: 2, created_at: '2026-12-17 23:00:00.000' },
+    { id: 3, created_at: '2026-12-18 07:30:00.000' },
+    { id: 4, created_at: '2026-12-18 22:59:59.999' },
+    { id: 5, created_at: '2026-12-18 23:00:00.000' },
+  ];
+  let marker = null;
+  const inWindow = r => r.created_at >= BINARY_DAY_RESET.windowStartUtc
+    && r.created_at < BINARY_DAY_RESET.windowEndUtc;
+  const db = {
+    async query() { return [[]]; },
+    async execute(sql, args) {
+      if (sql.includes('FROM binary_signal_resets')) return [marker ? [marker] : []];
+      if (sql.startsWith('INSERT IGNORE INTO binary_signal_resets')) {
+        if (marker) return [{ affectedRows: 0 }];
+        marker = { lagos_date: args[1], deleted_count: 0,
+          remaining_today_count: 0, reset_at: args[4] };
+        return [{ affectedRows: 1 }];
+      }
+      if (sql.startsWith('SELECT COUNT(*)')) return [[{ n: rows.filter(inWindow).length }]];
+      if (sql.startsWith('DELETE FROM binary_signals')) {
+        const before = rows.length;
+        rows = rows.filter(r => !inWindow(r));
+        return [{ affectedRows: before - rows.length }];
+      }
+      if (sql.startsWith('UPDATE binary_signal_resets')) {
+        marker.deleted_count = args[0]; marker.remaining_today_count = args[1];
+        return [{ affectedRows: 1 }];
+      }
+      throw new Error('unexpected SQL: ' + sql);
+    },
+  };
+  const now = () => Date.parse('2026-12-18T07:55:00.000Z');
+  const first = await ensureBinaryDayReset(db, { now });
+  assert.equal(first.deletedCount, 3);
+  assert.equal(first.remainingTodayCount, 0);
+  assert.equal(first.resetAt, '2026-12-18T07:55:00.000Z');
+  assert.deepEqual(rows.map(r => r.id), [1, 5], 'other days retained');
+  // A prediction made after the reset (same Lagos day) must survive a
+  // second run: the marker makes the reset exactly-once.
+  rows.push({ id: 6, created_at: '2026-12-18 08:00:00.000' });
+  const second = await ensureBinaryDayReset(db, { now });
+  assert.equal(second.deletedCount, 3);
+  assert.deepEqual(rows.map(r => r.id), [1, 5, 6]);
 });
