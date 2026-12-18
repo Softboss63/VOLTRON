@@ -98,6 +98,7 @@ test('new signal is stored once per window and dropped in Telegram', async () =>
         rows.push(args); return [{ affectedRows: 1, insertId: rows.length }];
       }
       if (sql.includes('telegram_chat_id')) return [[{ telegram_chat_id: 42 }]];
+      if (sql.includes('notified=0')) return [[]];
       if (sql.includes('ORDER BY created_at DESC')) return [rows.map(r => ({
         asset: r[0], direction: r[1], entry_price: r[2], exit_price: null,
         confidence: r[3], reasons: r[4], created_at: new Date(), expires_at: r[6], result: null }))];
@@ -186,12 +187,18 @@ test('adaptive gate tightens below 90% last-10 win rate, relaxes at target, neve
 test('telegram binary message carries direction, expiry and risk note', () => {
   const text = formatBinarySignalMessage({
     pair: 'BTC/USD', price: 45684.65,
-    signal: { direction: 'PUT', confidence: 100, reasons: ['Downtrend'] },
+    signal: { direction: 'PUT', confidence: 100,
+      reasons: ['EMA 9 < 21 < 50 downtrend stack', 'RSI 40 & falling'] },
     expiresAt: new Date('2026-12-17T17:00:00Z'),
   });
   assert.match(text, /BTC\/USD.*PUT/);
   assert.match(text, /5 minutes/);
   assert.match(text, /lose the full stake/);
+  // Regression 2026-12-18: raw "<" in EMA reasons made Telegram reject
+  // every PUT drop with 400 can't-parse-entities (telegramSent: 0).
+  assert.match(text, /EMA 9 &lt; 21 &lt; 50 downtrend stack/);
+  assert.match(text, /RSI 40 &amp; falling/);
+  assert.doesNotMatch(text, /EMA 9 </);
 });
 
 test('last-10 performance scores wins, losses, streak and splits', () => {
@@ -379,6 +386,7 @@ test('automatic cycle settles expired, stores new prediction, awaits Telegram, r
         source: 'sync', ran_at: '2026-12-18 08:10:00.000', stored_count: 1,
         settled_count: 1, waiting_count: 8, effective_min_confidence: 70,
         summary: JSON.stringify({ stored: [{ pair: 'BTC/USD' }] }) }]];
+      if (sql.includes('notified=0')) return [[]];
       if (sql.includes('ORDER BY created_at DESC')) return [rows.map(r => ({
         asset: r[0], direction: r[1], entry_price: r[2], exit_price: null,
         confidence: r[3], reasons: r[4], created_at: new Date(), expires_at: r[6], result: null }))];
@@ -446,6 +454,7 @@ test('public cycle trigger runs once per 5-minute window and returns summary onl
         stored_count: 0, settled_count: 0, waiting_count: 9,
         effective_min_confidence: 70,
         summary: JSON.stringify({ stored: [], waiting: [{ pair: 'BTC/USD', reason: 'NO TRADE — waiting.' }] }) }]];
+      if (sql.includes('notified=0')) return [[]];
       if (sql.includes('ORDER BY created_at DESC')) return [[]];
       return [{ affectedRows: 1 }];
     },
@@ -483,4 +492,51 @@ test('public cycle trigger runs once per 5-minute window and returns summary onl
   // Health source includes trigger runs.
   const latest = await latestBinaryAutomation(pool);
   assert.equal(latest.source, 'trigger');
+});
+
+
+test('failed Telegram drop surfaces error and does not mark notified', async () => {
+  const rows = [], notifiedUpdates = [];
+  const pool = {
+    async query() { return [[]]; },
+    async execute(sql, args) {
+      if (sql.includes('FROM binary_signal_resets')) return [[{
+        lagos_date: '2026-12-18', deleted_count: 30, remaining_today_count: 0,
+        reset_at: '2026-12-18 08:00:28.595' }]];
+      if (sql.includes('result IS NOT NULL')) return [[]];
+      if (sql.includes('notified=0')) return [[]];
+      if (sql.includes('FROM binary_signals') && sql.includes('result IS NULL')) return [[]];
+      if (sql.startsWith('INSERT IGNORE INTO binary_signals')) {
+        if (rows.some(r => r[0] === args[0])) return [{ affectedRows: 0, insertId: 0 }];
+        rows.push(args); return [{ affectedRows: 1, insertId: rows.length }];
+      }
+      if (sql.includes('telegram_chat_id')) return [[{ telegram_chat_id: 42 }]];
+      if (sql.startsWith('UPDATE binary_signals SET notified=1')) {
+        notifiedUpdates.push(args); return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('notified=0')) return [[]];
+      if (sql.includes('ORDER BY created_at DESC')) return [[]];
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const fetcher = async url => {
+    if (String(url).includes('yahoo')) {
+      return { ok: true, json: async () => ({ chart: { result: [{
+        timestamp: flat.map((_, i) => i * 60),
+        indicators: { quote: [{ close: flat, open: flat, high: flat, low: flat, volume: flat.map(() => 1) }] } }] } }) };
+    }
+    const closes = url.includes('BTC') ? climb : flat;
+    const body = candles(closes).map(c => [c.time, c.low, c.high, c.open, c.close, 10]).reverse();
+    return { ok: true, json: async () => body };
+  };
+  const telegram = { send: async () => {
+    throw Object.assign(new Error("Bad Request: can't parse entities"), { code: 400 });
+  } };
+  const result = await runBinaryCycle(pool, { telegram, fetcher, source: 'trigger' });
+  assert.equal(result.automation.stored.length, 1);
+  assert.equal(result.automation.stored[0].telegramSent, 0);
+  assert.equal(result.automation.stored[0].telegramAttempted, 1);
+  assert.equal(result.automation.stored[0].telegramErrors[0].code, 400);
+  assert.match(result.automation.stored[0].telegramErrors[0].message, /parse entities/);
+  assert.equal(notifiedUpdates.length, 0, 'failed drop must stay unnotified for retry');
 });
