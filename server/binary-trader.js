@@ -195,10 +195,10 @@ export function performance(settled, count = 10) {
 // Adaptive quality gate (Frankin, 2026-12-18): target a 90% win rate over
 // each last-10 settled set. This is honest feedback control, not a promise:
 // when the last-10 win rate is below 90% the trader gets pickier — the
-// effective confidence floor rises above the 75% base, conflicting evidence
+// effective confidence floor rises above the 70% base, conflicting evidence
 // is tolerated less, and assets/directions that have been losing recently
 // must clear a higher bar. As the win rate recovers to 90%+ the gate relaxes
-// back to 75%, never below. Learning uses only settled stored signals.
+// back to 70%, never below. Learning uses only settled stored signals.
 export const TARGET_WIN_RATE = 90;
 export function adaptiveQuality(settled) {
   const last10 = performance(settled, 10);
@@ -272,7 +272,7 @@ export async function latestBinaryAutomation(db) {
 }
 
 // One full Binary Expert Trader cycle: fetch candles for every asset,
-// settle expired predictions, apply the 75% floor, the three strategy
+// settle expired predictions, apply the 70% floor, the three strategy
 // gates (inside analyze) and the adaptive gate, store at most one new
 // signal per asset per 5-minute window, and drop new signals in Telegram.
 // Callable outside the web app so the free GitHub Actions sync can keep
@@ -295,7 +295,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   const assets = evaluated.map((result, i) => result.status === 'fulfilled' ? result.value.evaluated
     : { pair: BINARY_ASSETS[i].pair, kind: BINARY_ASSETS[i].kind, price: null, signal: null, reason: 'NO TRADE — price feed unavailable right now. Waiting.' });
   // Defence in depth: analysis already enforces the floor, but nothing
-  // below 75% may be presented, stored or dropped in Telegram as a signal.
+  // below 70% may be presented, stored or dropped in Telegram as a signal.
   for (const asset of assets) {
     if (asset.signal && asset.signal.confidence < MIN_SIGNAL_CONFIDENCE) {
       asset.reason = `NO TRADE — setup confidence ${asset.signal.confidence}% is below the ${MIN_SIGNAL_CONFIDENCE}% minimum. Waiting for a stronger setup.`;

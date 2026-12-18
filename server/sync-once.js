@@ -1,7 +1,7 @@
 // One sync, then exit. Run by GitHub Actions every 10 minutes on GitHub's
 // machines (their IP, not Vercel's shared rate-limited ones):
 // 1. Binary Expert Trader cycle — settle expired predictions, generate new
-//    ones under the 75% floor and strategy gates, drop them in Telegram —
+//    ones under the 70% floor and strategy gates, drop them in Telegram —
 //    so predictions keep coming without anyone keeping the page open.
 //    This runs first and independently: a SportyBet pause or rate limit
 //    must never stop the trader.

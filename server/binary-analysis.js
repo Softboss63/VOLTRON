@@ -16,9 +16,9 @@
 // room to move, confirmed direction (never anticipation), and a candlestick
 // pattern paired with a named strategy in the right location. A signal also
 // needs enough volatility for a 5-minute expiry to be meaningful.
-// Frankin's floor (2026-12-18): never emit a signal below 75% confidence —
+// Frankin's floor (2026-12-18): never emit a signal below 70% confidence —
 // weaker setups are NO TRADE / waiting, on the page and in Telegram alike.
-export const MIN_SIGNAL_CONFIDENCE = 75;
+export const MIN_SIGNAL_CONFIDENCE = 70;
 
 const emaSeries = (values, period) => {
   const k = 2 / (period + 1); const out = [];

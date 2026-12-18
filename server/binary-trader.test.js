@@ -45,21 +45,28 @@ test('analysis scores both sides: trend, structure, candles, levels', () => {
   assert.ok('support' in up && 'resistance' in up && 'pattern' in up);
 });
 
-test('no signal below 75% confidence: weaker setups are NO TRADE', () => {
-  assert.equal(MIN_SIGNAL_CONFIDENCE, 75);
-  // 25-step climb scored net 4.6 = 71% and used to emit a CALL.
-  const weak = evaluateAsset('BTC/USD', candles(walk(1, 25)));
+test('no signal below 70% confidence: weaker setups are NO TRADE', () => {
+  assert.equal(MIN_SIGNAL_CONFIDENCE, 70);
+  // 20-step climb scores 68%: below the revised 70% floor, NO TRADE.
+  const weak = evaluateAsset('BTC/USD', candles(walk(1, 20)));
   assert.equal(weak.signal, null);
   assert.match(weak.reason, /NO TRADE/);
-  assert.match(weak.reason, /below the 75% minimum/);
-  const weakDown = evaluateAsset('ETH/USD', candles(walk(-1, 25)));
+  assert.match(weak.reason, /below the 70% minimum/);
+  const weakDown = evaluateAsset('ETH/USD', candles(walk(-1, 20)));
   assert.equal(weakDown.signal, null);
   assert.match(weakDown.reason, /NO TRADE/);
+  // 71% now clears the floor, but the strategy gates still apply: this
+  // setup has no pattern paired with a strategy, so it stays NO TRADE
+  // and no longer cites the confidence minimum.
+  const gated = evaluateAsset('BTC/USD', candles(walk(1, 25)));
+  assert.equal(gated.signal, null);
+  assert.match(gated.reason, /no directional candlestick pattern/);
+  assert.doesNotMatch(gated.reason, /below the 70% minimum/);
   // Strong setups still fire, at or above the floor, both directions.
   for (const [pair, series] of [['BTC/USD', climb], ['ETH/USD', fall]]) {
     const strong = evaluateAsset(pair, candles(series));
     assert.ok(strong.signal, pair);
-    assert.ok(strong.signal.confidence >= 75, `${pair} ${strong.signal.confidence}`);
+    assert.ok(strong.signal.confidence >= 70, `${pair} ${strong.signal.confidence}`);
   }
   assert.match(evaluateAsset('SOL/USD', candles(flat)).reason, /NO TRADE/);
 });
@@ -112,14 +119,14 @@ test('new signal is stored once per window and dropped in Telegram', async () =>
     telegram: { send: async (chatId, text) => sent.push({ chatId, text }) } }));
   const first = await request(app).get('/signals').expect(200);
   assert.deepEqual(first.body.platforms, ['Pocket Option', 'Binomo']);
-  assert.equal(first.body.minConfidence, 75);
+  assert.equal(first.body.minConfidence, 70);
   assert.equal(first.body.adaptation.targetWinRate, 90);
-  assert.ok(first.body.effectiveMinConfidence >= 75);
+  assert.ok(first.body.effectiveMinConfidence >= 70);
   assert.ok(Array.isArray(first.body.last10Predictions));
   assert.ok(first.body.last10Predictions.length <= 10);
   assert.equal(first.body.assets.find(a => a.pair === 'BTC/USD').signal.direction, 'CALL');
-  assert.ok(first.body.assets.every(a => !a.signal || a.signal.confidence >= 75));
-  assert.ok(rows.every(r => r[3] >= 75), 'stored signals respect the floor');
+  assert.ok(first.body.assets.every(a => !a.signal || a.signal.confidence >= 70));
+  assert.ok(rows.every(r => r[3] >= 70), 'stored signals respect the floor');
   assert.match(first.body.disclaimer, /not financial advice/);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(sent.length, 1);
@@ -133,7 +140,7 @@ test('new signal is stored once per window and dropped in Telegram', async () =>
   assert.equal(sent.length, 1);
 });
 
-test('adaptive gate tightens below 90% last-10 win rate, relaxes at target, never below 75', () => {
+test('adaptive gate tightens below 90% last-10 win rate, relaxes at target, never below 70', () => {
   const settled = (won, lost, asset = 'BTC/USD', direction = 'CALL') => [
     ...Array.from({ length: won }, () => ({ asset, direction, result: 'won' })),
     ...Array.from({ length: lost }, () => ({ asset, direction, result: 'lost' })),
@@ -142,15 +149,15 @@ test('adaptive gate tightens below 90% last-10 win rate, relaxes at target, neve
   // Collecting: too little evidence.
   let gate = adaptiveQuality(settled(2, 1));
   assert.equal(gate.mode, 'collecting');
-  assert.equal(gate.effectiveMinConfidence, 75);
+  assert.equal(gate.effectiveMinConfidence, 70);
   // At target: relaxed to floor.
   gate = adaptiveQuality(settled(9, 1));
   assert.equal(gate.mode, 'relaxed');
-  assert.equal(gate.effectiveMinConfidence, 75);
-  // 80% -> 80% floor; 50% -> 88% cap; penalties for losing asset/direction.
+  assert.equal(gate.effectiveMinConfidence, 70);
+  // 80% -> 75% floor; 50% -> 88% cap; penalties for losing asset/direction.
   gate = adaptiveQuality(settled(8, 2));
   assert.equal(gate.mode, 'tightened');
-  assert.equal(gate.effectiveMinConfidence, 80);
+  assert.equal(gate.effectiveMinConfidence, 75);
   assert.equal(gate.maxAgainst, 2);
   const bad = adaptiveQuality([
     ...settled(2, 3, 'ETH/USD', 'PUT'), ...settled(3, 2, 'BTC/USD', 'CALL')]);
@@ -158,8 +165,8 @@ test('adaptive gate tightens below 90% last-10 win rate, relaxes at target, neve
   assert.equal(bad.effectiveMinConfidence, 88);
   assert.equal(bad.maxAgainst, 1);
   assert.equal(bad.assetPenalties['ETH/USD'], 3);
-  // Gate blocks a 77% signal when tightened, and conflict-heavy ones.
-  const asset = { pair: 'BTC/USD', signal: { direction: 'CALL', confidence: 77, against: [] } };
+  // Gate blocks a 72% signal when tightened to 75, and conflict-heavy ones.
+  const asset = { pair: 'BTC/USD', signal: { direction: 'CALL', confidence: 72, against: [] } };
   applyAdaptiveGate(asset, adaptiveQuality(settled(8, 2)));
   assert.equal(asset.signal, null);
   assert.match(asset.reason, /adaptive minimum/);
@@ -170,9 +177,9 @@ test('adaptive gate tightens below 90% last-10 win rate, relaxes at target, neve
   const clean = { pair: 'SOL/USD', signal: { direction: 'CALL', confidence: 85, against: ['a'] } };
   applyAdaptiveGate(clean, adaptiveQuality(settled(8, 2)));
   assert.ok(clean.signal);
-  // Recovery relaxes back, floor never below 75 in any state.
+  // Recovery relaxes back, floor never below 70 in any state.
   for (const s of [settled(10, 0), settled(0, 10), settled(5, 5), []])
-    assert.ok(adaptiveQuality(s).effectiveMinConfidence >= 75);
+    assert.ok(adaptiveQuality(s).effectiveMinConfidence >= 70);
 });
 
 test('telegram binary message carries direction, expiry and risk note', () => {
@@ -266,7 +273,7 @@ test('gates: validated level + confirmation + matched pattern emits; adaptive ga
   const strong = evaluateAsset('BTC/USD', candles(climb));
   assert.equal(strong.gates.passed, true);
   assert.equal(strong.signal.direction, 'CALL');
-  assert.ok(strong.signal.confidence >= 75);
+  assert.ok(strong.signal.confidence >= 70);
   assert.match(strong.signal.strategy, /trend continuation \+ three bullish closes/);
   assert.match(strong.signal.reasons[0], /^Strategy: /);
   const down = evaluateAsset('ETH/USD', candles(fall));
@@ -278,11 +285,11 @@ test('gates: validated level + confirmation + matched pattern emits; adaptive ga
   const breakout = evaluateAsset('BTC/USD', candles([...base, p += 0.15, p += 0.06, p += 0.07]));
   assert.equal(breakout.gates.levels.confirmedBreak, true);
   assert.match(breakout.signal.strategy, /confirmed breakout \(above 100\.08, \d+ touches, second close beyond\)/);
-  assert.ok(breakout.signal.confidence >= 75);
-  // The adaptive gate sits on top of all three: a tightened gate still
-  // refuses a 77% gate-passing signal.
-  const settled = [...Array.from({ length: 8 }, () => ({ asset: 'BTC/USD', direction: 'CALL', result: 'won' })),
-    ...Array.from({ length: 2 }, () => ({ asset: 'ETH/USD', direction: 'PUT', result: 'lost' }))];
+  assert.ok(breakout.signal.confidence >= 70);
+  // The adaptive gate sits on top of all three: at a 70% last-10 win
+  // rate the floor tightens to 80%, refusing this 77% gate-passing signal.
+  const settled = [...Array.from({ length: 7 }, () => ({ asset: 'BTC/USD', direction: 'CALL', result: 'won' })),
+    ...Array.from({ length: 3 }, () => ({ asset: 'ETH/USD', direction: 'PUT', result: 'lost' }))];
   applyAdaptiveGate(strong, adaptiveQuality(settled));
   assert.equal(strong.signal, null);
   assert.match(strong.reason, /adaptive minimum/);
@@ -369,7 +376,7 @@ test('automatic cycle settles expired, stores new prediction, awaits Telegram, r
       }
       if (sql.includes('FROM binary_automation_runs')) return [[{
         source: 'sync', ran_at: '2026-12-18 08:10:00.000', stored_count: 1,
-        settled_count: 1, waiting_count: 8, effective_min_confidence: 75,
+        settled_count: 1, waiting_count: 8, effective_min_confidence: 70,
         summary: JSON.stringify({ stored: [{ pair: 'BTC/USD' }] }) }]];
       if (sql.includes('ORDER BY created_at DESC')) return [rows.map(r => ({
         asset: r[0], direction: r[1], entry_price: r[2], exit_price: null,
@@ -396,7 +403,7 @@ test('automatic cycle settles expired, stores new prediction, awaits Telegram, r
   // (awaited, so a one-shot sync cannot exit before delivery).
   assert.equal(result.automation.stored.length, 1);
   assert.equal(result.automation.stored[0].pair, 'BTC/USD');
-  assert.ok(result.automation.stored[0].confidence >= 75);
+  assert.ok(result.automation.stored[0].confidence >= 70);
   assert.equal(sent.length, 1);
   assert.equal(result.automation.stored[0].telegramSent, 1);
   // Non-qualifying assets are honestly waiting with reasons, not forced.
