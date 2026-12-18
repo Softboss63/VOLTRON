@@ -4,7 +4,7 @@ import express from 'express';
 import request from 'supertest';
 import { evaluateAsset, rsi, binaryRouter, performance, MIN_SIGNAL_CONFIDENCE,
   adaptiveQuality, applyAdaptiveGate, TARGET_WIN_RATE,
-  ensureBinaryDayReset, BINARY_DAY_RESET } from './binary-trader.js';
+  ensureBinaryDayReset, BINARY_DAY_RESET, runBinaryCycle, latestBinaryAutomation } from './binary-trader.js';
 import { formatBinarySignalMessage } from './telegram.js';
 import { assessTradeGates } from './binary-analysis.js';
 
@@ -339,4 +339,78 @@ test('2026-12-18 Lagos reset deletes only that day, once, and starts counting af
   const second = await ensureBinaryDayReset(db, { now });
   assert.equal(second.deletedCount, 3);
   assert.deepEqual(rows.map(r => r.id), [1, 5, 6]);
+});
+
+
+test('automatic cycle settles expired, stores new prediction, awaits Telegram, records run', async () => {
+  const rows = [], sent = [], updates = [], runs = [];
+  const expiredAt = new Date(Date.now() - 60000);
+  const pool = {
+    async query() { return [[]]; },
+    async execute(sql, args) {
+      if (sql.includes('FROM binary_signal_resets')) return [[{
+        lagos_date: '2026-12-18', deleted_count: 30, remaining_today_count: 0,
+        reset_at: '2026-12-18 08:00:28.595' }]];
+      if (sql.includes('result IS NOT NULL')) return [[
+        { asset: 'BTC/USD', direction: 'CALL', result: 'won' }]];
+      if (sql.includes('FROM binary_signals') && sql.includes('result IS NULL'))
+        return [[{ id: 7, asset: 'BTC/USD', direction: 'CALL',
+          entry_price: 100, expires_at: expiredAt }]];
+      if (sql.startsWith('UPDATE binary_signals SET result=')) {
+        updates.push(args); return [{ affectedRows: 1 }];
+      }
+      if (sql.startsWith('INSERT IGNORE INTO binary_signals')) {
+        if (rows.some(r => r[0] === args[0])) return [{ affectedRows: 0, insertId: 0 }];
+        rows.push(args); return [{ affectedRows: 1, insertId: rows.length }];
+      }
+      if (sql.includes('telegram_chat_id')) return [[{ telegram_chat_id: 42 }]];
+      if (sql.startsWith('INSERT INTO binary_automation_runs')) {
+        runs.push(args); return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('FROM binary_automation_runs')) return [[{
+        source: 'sync', ran_at: '2026-12-18 08:10:00.000', stored_count: 1,
+        settled_count: 1, waiting_count: 8, effective_min_confidence: 75,
+        summary: JSON.stringify({ stored: [{ pair: 'BTC/USD' }] }) }]];
+      if (sql.includes('ORDER BY created_at DESC')) return [rows.map(r => ({
+        asset: r[0], direction: r[1], entry_price: r[2], exit_price: null,
+        confidence: r[3], reasons: r[4], created_at: new Date(), expires_at: r[6], result: null }))];
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const fetcher = async url => {
+    if (String(url).includes('yahoo')) {
+      return { ok: true, json: async () => ({ chart: { result: [{
+        timestamp: flat.map((_, i) => i * 60),
+        indicators: { quote: [{ close: flat, open: flat, high: flat, low: flat, volume: flat.map(() => 1) }] } }] } }) };
+    }
+    const closes = url.includes('BTC') ? climb : flat;
+    const body = candles(closes).map(c => [c.time, c.low, c.high, c.open, c.close, 10]).reverse();
+    return { ok: true, json: async () => body };
+  };
+  const telegram = { send: async (chatId, text) => sent.push({ chatId, text }) };
+  const result = await runBinaryCycle(pool, { telegram, fetcher, source: 'sync' });
+  // Expired prediction settled on the automatic path (exit above entry = won).
+  assert.equal(result.automation.settledCount, 1);
+  assert.equal(updates[0][0], 'won');
+  // New qualifying prediction stored once, Telegram already sent on return
+  // (awaited, so a one-shot sync cannot exit before delivery).
+  assert.equal(result.automation.stored.length, 1);
+  assert.equal(result.automation.stored[0].pair, 'BTC/USD');
+  assert.ok(result.automation.stored[0].confidence >= 75);
+  assert.equal(sent.length, 1);
+  assert.equal(result.automation.stored[0].telegramSent, 1);
+  // Non-qualifying assets are honestly waiting with reasons, not forced.
+  assert.ok(result.automation.waiting.length >= 1);
+  assert.ok(result.automation.waiting.every(w => /NO TRADE/.test(w.reason)));
+  // Run recorded for health verification.
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0][0], 'sync');
+  const latest = await latestBinaryAutomation(pool);
+  assert.equal(latest.storedCount, 1);
+  assert.equal(latest.summary.stored[0].pair, 'BTC/USD');
+  // Same window again: no duplicate prediction, no second Telegram drop.
+  const again = await runBinaryCycle(pool, { telegram, fetcher, source: 'sync' });
+  assert.equal(again.automation.stored.length, 0);
+  assert.equal(rows.length, 1);
+  assert.equal(sent.length, 1);
 });

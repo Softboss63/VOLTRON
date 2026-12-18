@@ -14,7 +14,7 @@ import { liveSnapshot } from './sporty-live.js';
 import { createLiveEvidence } from './live-evidence.js';
 import { accountingRouter } from './accounting.js';
 import { telegramWebhookRouter, createBot } from './automation.js';
-import { binaryRouter, ensureBinaryDayReset } from './binary-trader.js';
+import { binaryRouter, ensureBinaryDayReset, latestBinaryAutomation } from './binary-trader.js';
 import { authRouter, requireUser } from './auth.js';
 import { bookableLiveMarkets, createSportyBetBooking } from './sportybet.js';
 import { rateLimit } from 'express-rate-limit';
@@ -175,7 +175,12 @@ app.get('/api/health', wrap(async (_req, res) => {
       const { resetAtDb, ...view } = await ensureBinaryDayReset(pool);
       return view;
     });
-  res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory', binaryReset });
+  // Latest unattended binary cycle from the GitHub Actions sync, so
+  // prediction flow can be verified without a login.
+  const binaryAutomation = await cached('health:db:binary-automation',
+    { ttlSeconds: 30, staleSeconds: 30 }, () => latestBinaryAutomation(pool))
+    .catch(() => null);
+  res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory', binaryReset, binaryAutomation });
 }));
 app.get('/api/providers', (_req, res) => res.json({ football: { name: 'API-Football', configured: footballConfigured() }, upcoming: 'SportyBet available fixtures', live: 'SportyBet in-play fixtures' }));
 const withSync = board => ({ ...board, syncIntervalSeconds: SYNC_SECONDS,
