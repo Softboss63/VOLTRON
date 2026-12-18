@@ -82,7 +82,8 @@ export default function BinaryTrader() {
             {asset.resistance ? ` · resistance ${asset.resistance.toLocaleString('en-US', { maximumFractionDigits: 6 })}` : ''}
           </p>}
           {asset.signal ? <>
-            <ul className="binary-reasons">{asset.signal.reasons.map(r => <li key={r}>{r}</li>)}</ul>
+            {asset.signal.strategy && <p className="accounting-hint"><strong>Strategy:</strong> {asset.signal.strategy} — validated level, confirmed direction and a matched candle pattern.</p>}
+            <ul className="binary-reasons">{asset.signal.reasons.filter(r => !r.startsWith('Strategy: ')).map(r => <li key={r}>{r}</li>)}</ul>
             {asset.signal.against?.length > 0 && <p className="accounting-hint">Against it: {asset.signal.against.join('; ')}.</p>}
             <p className="accounting-hint">Expiry {data.expiryMinutes} minutes{asset.signal.expiresAt ? ` · until ${wat(asset.signal.expiresAt)} WAT` : ''}. Open the pair on Pocket Option or Binomo and decide for yourself.</p>
           </> : <p className="accounting-hint">{asset.reason}</p>}
