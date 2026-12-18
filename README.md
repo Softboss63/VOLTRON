@@ -138,3 +138,8 @@ tickets keep the booking rules: no straight home/away, at least 5 games,
 combined odds 3.00+, pre-match only (never mixed with live), one leg per game.
 
 Bridge keys configured in Vercel Production on 2026-12-18; redeploy to load them.
+Note: football-data.org v4 treats `dateTo` as exclusive, so the bridge
+queries a window around the Lagos date and filters to it; when the bridge
+takes over a stale board it replaces stale soccer while saved basketball
+stays, labelled with its age. A rate-limited SportyBet with no bridge
+fixtures for the date returns an honest empty board, never a raw 429.
