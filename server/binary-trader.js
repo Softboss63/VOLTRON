@@ -345,21 +345,33 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   const adaptation = adaptiveQuality(settled);
   for (const asset of assets) applyAdaptiveGate(asset, adaptation);
 
+  // Returns delivery reality, not just a count: attempted chats, sends
+  // that Telegram accepted, and sanitized errors (code + description,
+  // never the token or chat id) for the cycle summary / health. On
+  // 2026-12-18 PUT drops failed with Telegram 400 (unescaped "<" in EMA
+  // reasons) while notified was already set and only the code was logged.
   const dropSignal = async signal => {
-    if (!telegram) return 0;
+    if (!telegram) return { sent: 0, attempted: 0,
+      errors: [{ code: 'not_configured', message: 'Telegram bot is not configured in this environment.' }] };
     const { formatBinarySignalMessage } = await import('./telegram.js');
     const [chats] = await pool.execute(
       'SELECT DISTINCT telegram_chat_id FROM automation_settings WHERE telegram_chat_id IS NOT NULL LIMIT 100');
+    if (!chats.length) return { sent: 0, attempted: 0,
+      errors: [{ code: 'no_linked_chats', message: 'No Telegram chat is linked to any Voltron account.' }] };
     let sent = 0;
+    const errors = [];
     for (const { telegram_chat_id } of chats) {
       try {
         await telegram.send(telegram_chat_id, formatBinarySignalMessage(signal));
         sent++;
       } catch (error) {
-        console.warn('Binary signal Telegram drop failed:', error.code || 'internal');
+        const entry = { code: error.code ?? 'internal',
+          message: String(error.message || 'Telegram send failed').slice(0, 200) };
+        errors.push(entry);
+        console.warn('Binary signal Telegram drop failed:', entry.code, entry.message);
       }
     }
-    return sent;
+    return { sent, attempted: chats.length, errors };
   };
 
   // One signal per asset per 5-minute window; new ones drop in Telegram.
@@ -376,12 +388,44 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
        JSON.stringify(asset.signal.reasons), windowStart, expiresAt]);
     asset.signal.expiresAt = expiresAt.toISOString();
     if (insert.affectedRows) {
-      await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [insert.insertId]);
-      const telegramSent = await dropSignal({ ...asset, expiresAt });
+      const delivery = await dropSignal({ ...asset, expiresAt });
+      // notified means Telegram actually accepted it for at least one
+      // linked chat; a failed drop stays unnotified instead of being
+      // marked delivered before the send was even attempted.
+      if (delivery.sent > 0)
+        await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [insert.insertId]);
       stored.push({ pair: asset.pair, direction: asset.signal.direction,
         confidence: asset.signal.confidence, strategy: asset.signal.strategy || null,
-        expiresAt: expiresAt.toISOString(), telegramSent });
+        expiresAt: expiresAt.toISOString(), telegramSent: delivery.sent,
+        telegramAttempted: delivery.attempted, telegramErrors: delivery.errors });
     }
+  }
+
+  // Retry a drop that failed earlier in its life (transient Telegram or
+  // network error) while the signal is still actionable: unnotified and
+  // at least a minute from expiry. Expired signals are never resent.
+  const telegramRetries = [];
+  try {
+    const [pending] = await pool.execute(
+      `SELECT id, asset, direction, entry_price, confidence, reasons, expires_at
+       FROM binary_signals
+       WHERE notified=0 AND created_at >= ?
+         AND expires_at > UTC_TIMESTAMP(3) + INTERVAL 60 SECOND
+       ORDER BY created_at DESC LIMIT 5`, [countingEpoch]);
+    for (const row of Array.isArray(pending) ? pending : []) {
+      if (stored.some(item => item.pair === row.asset)) continue;
+      const delivery = await dropSignal({ pair: row.asset, price: row.entry_price,
+        signal: { direction: row.direction, confidence: row.confidence,
+          reasons: decode(row.reasons) || [] },
+        expiresAt: row.expires_at });
+      if (delivery.sent > 0)
+        await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [row.id]);
+      telegramRetries.push({ pair: row.asset, direction: row.direction,
+        telegramSent: delivery.sent, telegramAttempted: delivery.attempted,
+        telegramErrors: delivery.errors });
+    }
+  } catch (error) {
+    console.warn('Binary signal Telegram retry failed:', error.code || 'internal');
   }
 
   const [history] = await pool.execute(
@@ -391,7 +435,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   const decodedHistory = history.map(h => ({ ...h, reasons: decode(h.reasons) }));
   const waiting = assets.filter(a => !a.signal)
     .map(a => ({ pair: a.pair, reason: a.reason || 'NO TRADE — waiting.' }));
-  const summary = { stored, settledCount, waiting,
+  const summary = { stored, settledCount, waiting, telegramRetries,
     effectiveMinConfidence: adaptation.effectiveMinConfidence,
     adaptationMode: adaptation.mode };
   // Record the cycle so production can be verified without a login and

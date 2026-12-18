@@ -113,6 +113,13 @@ export function createTelegramBot(token, { onChatId } = {}) {
   return { send, startPolling, stopPolling, call, handleUpdate, configure };
 }
 
+// Telegram parse_mode HTML rejects raw <, > and & in dynamic text with a
+// 400 ("can't parse entities"). Analysis reasons legitimately contain
+// e.g. "EMA 9 < 21 < 50 downtrend stack", which silently killed every PUT
+// signal drop on 2026-12-18. Escape every interpolated value.
+export const escapeTelegramHtml = value => String(value ?? '')
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 export function formatBookingMessage(booking) {
   const legs = Array.isArray(booking.selections) ? booking.selections : [];
   const combined = legs.reduce((acc, s) => acc * (s.odds ?? 1), 1);
@@ -121,9 +128,9 @@ export function formatBookingMessage(booking) {
   const lines = [
     `🎯 <b>Voltron · ${booking.kind === 'live' ? 'Live' : 'Pre-match'} Acca (${legs.length} legs)</b>`,
     '',
-    ...legs.map((s, i) => `${i + 1}. <b>${s.home} vs ${s.away}</b>\n   ${s.label} · ${s.probability.toFixed(1)}% estimate`),
+    ...legs.map((s, i) => `${i + 1}. <b>${escapeTelegramHtml(s.home)} vs ${escapeTelegramHtml(s.away)}</b>\n   ${escapeTelegramHtml(s.label)} · ${s.probability.toFixed(1)}% estimate`),
     '',
-    `📋 <b>Booking code:</b> <code>${booking.code}</code>`,
+    `📋 <b>Booking code:</b> <code>${escapeTelegramHtml(booking.code)}</code>`,
     `💰 <b>Suggested stake:</b> ₦${(booking.stake / 100).toFixed(2)}`,
     `📊 <b>Combined odds:</b> ${combined.toFixed(2)}`,
     `⏰ <b>Review by:</b> ${until} WAT`,
@@ -136,7 +143,7 @@ export function formatBookingMessage(booking) {
           : '⛔ Auto-staking blocked by a limit check. See Voltron for details.',
       '',
     ] : []),
-    `🔗 <a href="https://www.sportybet.com/ng/?shareCode=${booking.code}">Open in SportyBet with the code loaded</a>`,
+    `🔗 <a href="https://www.sportybet.com/ng/?shareCode=${encodeURIComponent(booking.code)}">Open in SportyBet with the code loaded</a>`,
     '⚠️ No bet is placed automatically. Enter the stake and place it yourself.',
   ];
   return lines.join('\n');
@@ -151,7 +158,7 @@ export function formatSettlementMessage({ code, stake, result, kind }) {
   return [
     `${won ? '✅' : '❌'} <b>Voltron ticket ${won ? 'won' : 'lost'}</b>`,
     '',
-    `📋 <b>Booking code:</b> <code>${code}</code>`,
+    `📋 <b>Booking code:</b> <code>${escapeTelegramHtml(code)}</code>`,
     kind ? `🎟️ ${kind === 'live' ? 'Live' : 'Pre-match'} ticket` : null,
     `💰 <b>Suggested stake:</b> ${naira(stake)}`,
     '',
@@ -174,11 +181,11 @@ export function formatBinarySignalMessage({ pair, price, signal, expiresAt }) {
   return [
     `${call ? '🟢' : '🔴'} <b>Voltron Binary Expert Trader</b>`,
     '',
-    `<b>${pair}</b> · <b>${signal.direction}</b> ${call ? '⬆️' : '⬇️'} · ${signal.confidence}% confidence`,
-    `Entry reference: <b>${price}</b> (spot)`,
+    `<b>${escapeTelegramHtml(pair)}</b> · <b>${escapeTelegramHtml(signal.direction)}</b> ${call ? '⬆️' : '⬇️'} · ${signal.confidence}% confidence`,
+    `Entry reference: <b>${escapeTelegramHtml(price)}</b> (spot)`,
     `Expiry: <b>5 minutes</b> (${wat(expiresAt)} WAT)`,
     '',
-    ...signal.reasons.map(r => `• ${r}`),
+    ...signal.reasons.map(r => `• ${escapeTelegramHtml(r)}`),
     '',
     'Pocket Option / Binomo: open the pair, set 5-minute expiry, and decide for yourself. OTC prices can differ from spot, binary trades can lose the full stake, and no trade is placed for you.',
   ].join('\n');
