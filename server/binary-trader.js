@@ -102,6 +102,65 @@ export function performance(settled, count = 10) {
   };
 }
 
+// Adaptive quality gate (Frankin, 2026-12-18): target a 90% win rate over
+// each last-10 settled set. This is honest feedback control, not a promise:
+// when the last-10 win rate is below 90% the trader gets pickier — the
+// effective confidence floor rises above the 75% base, conflicting evidence
+// is tolerated less, and assets/directions that have been losing recently
+// must clear a higher bar. As the win rate recovers to 90%+ the gate relaxes
+// back to 75%, never below. Learning uses only settled stored signals.
+export const TARGET_WIN_RATE = 90;
+export function adaptiveQuality(settled) {
+  const last10 = performance(settled, 10);
+  const decisive = last10.won + last10.lost;
+  const base = { targetWinRate: TARGET_WIN_RATE, baseMinConfidence: MIN_SIGNAL_CONFIDENCE,
+    last10WinRate: last10.winRate, last10Won: last10.won, last10Lost: last10.lost,
+    sampleSize: decisive, assetPenalties: {}, directionPenalties: {} };
+  if (decisive < 5) return { ...base, mode: 'collecting',
+    effectiveMinConfidence: MIN_SIGNAL_CONFIDENCE, maxAgainst: null,
+    reason: `Collecting settled results (${decisive} of last 10 decisive) — base ${MIN_SIGNAL_CONFIDENCE}% floor applies until there is enough evidence to adapt.` };
+  if (last10.winRate >= TARGET_WIN_RATE) return { ...base, mode: 'relaxed',
+    effectiveMinConfidence: MIN_SIGNAL_CONFIDENCE, maxAgainst: null,
+    reason: `Last-10 win rate ${last10.winRate}% meets the ${TARGET_WIN_RATE}% target — gate relaxed to the ${MIN_SIGNAL_CONFIDENCE}% floor.` };
+  const effectiveMinConfidence = Math.min(88,
+    MIN_SIGNAL_CONFIDENCE + Math.ceil((TARGET_WIN_RATE - last10.winRate) / 2));
+  // Penalise recently losing assets/directions (last 20 settled).
+  const recent = settled.slice(0, 20);
+  const tally = key => {
+    const map = {};
+    for (const t of recent) {
+      if (t.result === 'draw') continue;
+      map[t[key]] ??= { won: 0, lost: 0 };
+      map[t[key]][t.result]++;
+    }
+    return map;
+  };
+  for (const [asset, r] of Object.entries(tally('asset')))
+    if (r.lost >= 2 && r.lost > r.won) base.assetPenalties[asset] = 3;
+  for (const [direction, r] of Object.entries(tally('direction')))
+    if (r.lost >= 3 && r.lost > r.won) base.directionPenalties[direction] = 2;
+  return { ...base, mode: 'tightened', effectiveMinConfidence,
+    maxAgainst: last10.winRate < 70 ? 1 : 2,
+    reason: `Last-10 win rate ${last10.winRate}% (${last10.won}W-${last10.lost}L) is below the ${TARGET_WIN_RATE}% target — gate tightened: minimum confidence ${effectiveMinConfidence}%, at most ${last10.winRate < 70 ? 1 : 2} conflicting signal(s), extra bar for recently losing assets/directions. It relaxes back toward ${MIN_SIGNAL_CONFIDENCE}% as results recover.` };
+}
+
+// Apply the adaptive gate to one evaluated asset; returns it mutated.
+export function applyAdaptiveGate(asset, adaptation) {
+  if (!asset.signal) return asset;
+  const required = Math.min(89, adaptation.effectiveMinConfidence
+    + (adaptation.assetPenalties[asset.pair] || 0)
+    + (adaptation.directionPenalties[asset.signal.direction] || 0));
+  const against = asset.signal.against?.length || 0;
+  if (asset.signal.confidence < required) {
+    asset.reason = `NO TRADE — ${asset.signal.confidence}% confidence is below the current ${required}% adaptive minimum (base ${MIN_SIGNAL_CONFIDENCE}%, tightened while last-10 win rate is ${adaptation.last10WinRate}% vs ${TARGET_WIN_RATE}% target). Waiting for a stronger setup.`;
+    asset.signal = null;
+  } else if (adaptation.maxAgainst != null && against > adaptation.maxAgainst) {
+    asset.reason = `NO TRADE — ${against} conflicting signals while the gate is tightened (last-10 win rate ${adaptation.last10WinRate}% vs ${TARGET_WIN_RATE}% target). Waiting for cleaner confluence.`;
+    asset.signal = null;
+  }
+  return asset;
+}
+
 export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Date.now }) {
   const router = express.Router();
   const wrap = fn => (req, res, next) => fn(req, res).catch(next);
@@ -165,6 +224,12 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
     const candlesByPair = new Map(evaluated.filter(r => r.status === 'fulfilled')
       .map(r => [r.value.asset.pair, r.value.candles]));
     await settleExpired(candlesByPair).catch(() => {});
+    const [settledRows] = await pool.execute(
+      `SELECT asset, direction, result, confidence, created_at FROM binary_signals
+       WHERE result IS NOT NULL ORDER BY expires_at DESC LIMIT 50`);
+    const settled = settledRows;
+    const adaptation = adaptiveQuality(settled);
+    for (const asset of assets) applyAdaptiveGate(asset, adaptation);
 
     // One signal per asset per 5-minute window; new ones drop in Telegram.
     const windowStart = new Date(Math.floor(now() / (EXPIRY_MINUTES * 60000)) * EXPIRY_MINUTES * 60000);
@@ -188,15 +253,15 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
       `SELECT asset, direction, entry_price, exit_price, confidence, reasons,
               created_at, expires_at, result FROM binary_signals
        ORDER BY created_at DESC LIMIT 20`);
-    const [settledRows] = await pool.execute(
-      `SELECT asset, direction, result, confidence, created_at FROM binary_signals
-       WHERE result IS NOT NULL ORDER BY expires_at DESC LIMIT 50`);
-    const settled = settledRows;
+    const decodedHistory = history.map(h => ({ ...h, reasons: decode(h.reasons) }));
     res.json({
       generatedAt: new Date(now()).toISOString(), expiryMinutes: EXPIRY_MINUTES,
       minConfidence: MIN_SIGNAL_CONFIDENCE,
+      effectiveMinConfidence: adaptation.effectiveMinConfidence,
+      adaptation,
       platforms: ['Pocket Option', 'Binomo'], assets,
-      history: history.map(h => ({ ...h, reasons: decode(h.reasons) })),
+      history: decodedHistory,
+      last10Predictions: decodedHistory.slice(0, 10),
       record: {
         settled: settled.length,
         won: settled.filter(h => h.result === 'won').length,

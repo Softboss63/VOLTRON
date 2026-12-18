@@ -27,7 +27,7 @@ export default function BinaryTrader() {
     <header className="match-header">
       <div>
         <h1>Binary Expert Trader</h1>
-        <p>Crypto and forex 5-minute CALL / PUT signals for Pocket Option and Binomo, computed from live spot prices. Only signals at {data?.minConfidence ?? 75}% confidence or higher are shown — anything weaker is NO TRADE, here and in the Voltron Telegram bot.</p>
+        <p>Crypto and forex 5-minute CALL / PUT signals for Pocket Option and Binomo, computed from live spot prices. Only signals at {data?.effectiveMinConfidence ?? data?.minConfidence ?? 75}% confidence or higher are shown (base floor {data?.minConfidence ?? 75}%, tightened automatically while the last-10 win rate is below the 90% target) — anything weaker is NO TRADE, here and in the Voltron Telegram bot.</p>
       </div>
       <div className="match-header-status">
         <span role="status">{data ? `Updated ${wat(data.generatedAt)} WAT` : 'Loading signals…'}</span>
@@ -36,6 +36,32 @@ export default function BinaryTrader() {
     </header>
     {error && <p role="alert">{error}</p>}
     {data && <>
+      <section aria-label="Last 10 predictions and win lose ratio" className="binary-card">
+        <div className="binary-line">
+          <strong>Last 10 predictions</strong>
+          <span className="binary-direction">
+            {data.last10?.won ?? 0}W · {data.last10?.lost ?? 0}L
+            {data.last10?.winRate != null ? ` · ${data.last10.winRate}% win ratio` : ' · no settled ratio yet'}
+            {' '}/ 90% target
+          </span>
+        </div>
+        {data.last10?.sequence?.length > 0 && <p className="binary-sequence" aria-label="Last 10 results, oldest first">
+          {data.last10.sequence.map((r, i) =>
+            <span key={i} className={`binary-chip ${r === 'W' ? 'won' : r === 'L' ? 'lost' : 'draw'}`}>{r}</span>)}
+        </p>}
+        {data.adaptation && <p className="accounting-hint">
+          <strong>Adaptive gate: {data.adaptation.mode}</strong> — minimum confidence now {data.adaptation.effectiveMinConfidence}% (floor {data.adaptation.baseMinConfidence}%). {data.adaptation.reason}
+          {' '}This tightens quality when results slip; it cannot guarantee 90%.
+        </p>}
+        {(data.last10Predictions || data.history.slice(0, 10)).length ? <ul className="binary-history">
+          {(data.last10Predictions || data.history.slice(0, 10)).map((h, i) => <li key={i}>
+            <span><strong>{h.asset}</strong> {h.direction} · {h.confidence}% · {wat(h.created_at)} WAT</span>
+            <span className={h.result ? `binary-result ${h.result}` : 'binary-waiting'}>
+              {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result || `expires ${wat(h.expires_at)}`}
+            </span>
+          </li>)}
+        </ul> : <p className="accounting-hint">No predictions yet. The last 10 will be listed here with WIN/LOSE outcomes and the win ratio.</p>}
+      </section>
       <div className="binary-grid">
         {data.assets.map(asset => <article key={asset.pair}
           className={`binary-card ${asset.signal ? asset.signal.direction.toLowerCase() : ''}`}>
