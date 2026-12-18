@@ -39,15 +39,41 @@ export function mapFootballData(payload, now = Date.now()) {
   });
 }
 
+const shiftDate = (date, days) => new Date(Date.parse(date) + days * 86400000)
+  .toISOString().slice(0, 10);
+const lagosDate = iso => new Intl.DateTimeFormat('en-CA',
+  { timeZone: 'Africa/Lagos', year: 'numeric', month: '2-digit', day: '2-digit' })
+  .format(new Date(iso));
+
+// Merge current bridge soccer into a stale SportyBet board without dropping
+// its basketball: bridge replaces stale soccer, saved basketball stays and
+// keeps its age notice. Live merges only in-play bridge fixtures.
+export function mergeBridgeBoard(saved, bridge, { live = false } = {}) {
+  const bridgeRows = (bridge?.fixtures || []).filter(f => !live || f.state === 'in');
+  if (!bridgeRows.length) return null;
+  const kept = (saved?.fixtures || []).filter(f => f.sport !== 'soccer');
+  const errors = [...(bridge.errors || [])];
+  if (kept.length && saved?.snapshotAgeMinutes != null) {
+    errors.push(`Basketball below is the last saved SportyBet board from ${saved.snapshotAgeMinutes} minute${saved.snapshotAgeMinutes === 1 ? '' : 's'} ago — SportyBet is rate-limiting us.`);
+  }
+  return { ...bridge, fixtures: [...bridgeRows, ...kept], errors,
+    source: kept.length ? 'football-data.org bridge soccer + saved SportyBet basketball'
+      : bridge.source };
+}
+
 export async function bridgeFixtures(date, { fetcher = fetch, token = process.env.FOOTBALL_DATA_TOKEN } = {}) {
   if (!token) return null;
-  return cached('bridge:fixtures:' + date,
+  return cached('bridge:fixtures:v2:' + date,
     { ttlSeconds: 900, staleSeconds: 21600, failureSeconds: 600 }, async () => {
+      // football-data.org v4 treats dateTo as EXCLUSIVE, so dateFrom=dateTo
+      // is an empty range and the bridge silently returned no fixtures.
+      // Query a window around the Lagos date and filter to that date.
       const res = await fetcher(
-        `https://api.football-data.org/v4/matches?dateFrom=${date}&dateTo=${date}`,
+        `https://api.football-data.org/v4/matches?dateFrom=${shiftDate(date, -1)}&dateTo=${shiftDate(date, 1)}`,
         { headers: { 'X-Auth-Token': token }, signal: AbortSignal.timeout(12000) });
       if (!res.ok) throw Object.assign(new Error(`football-data.org ${res.status}`), { status: 502 });
-      const fixtures = mapFootballData(await res.json());
+      const fixtures = mapFootballData(await res.json())
+        .filter(f => lagosDate(f.kickoff) === date);
       return { date, fixtures, errors: ['SportyBet data is unavailable right now — showing current fixtures from football-data.org (free bridge, 12 competitions, delayed scores, no odds).'],
         source: 'football-data.org bridge (delayed scores)', bridge: true,
         fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };

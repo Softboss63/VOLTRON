@@ -25,7 +25,7 @@ import { isMixedTicket, pickKind } from './auto-picks.js';
 import { cached, redisConfigured } from './cache.js';
 import { createBoardSnapshots } from './board-snapshots.js';
 import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS } from './sportybet-sync.js';
-import { bridgeFixtures, bridgeSelections, bridgeConfigured } from './bridge.js';
+import { bridgeFixtures, bridgeSelections, bridgeConfigured, mergeBridgeBoard } from './bridge.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -87,15 +87,19 @@ async function loadSportyBoard(date) {
   } catch (error) {
     board = await snapshots.load('board:' + date).catch(() => null);
     if (!board || board.snapshotAgeMinutes > 30) {
-      const bridge = await bridgeFixtures(date);
-      if (bridge?.fixtures.length) return bridge;
+      const merged = mergeBridgeBoard(board, await bridgeFixtures(date));
+      if (merged) return merged;
     }
     if (!board) {
       const stored = await snapshots.storedFixtures(date);
-      if (!stored.length) throw error;
+      // Never surface the upstream 429 as a page error: an honest empty
+      // board with the reason beats a broken fixtures page.
       board = { date, fixtures: stored, snapshot: true,
-        errors: ['SportyBet is rate-limiting us right now — showing matches saved in the database.'],
-        source: 'Saved SportyBet fixtures', fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
+        errors: [stored.length
+          ? 'SportyBet is rate-limiting us right now — showing matches saved in the database.'
+          : 'SportyBet is rate-limiting us and the free bridge has no fixtures for this date in its 12 competitions. Fixtures return automatically when either source responds.'],
+        source: stored.length ? 'Saved SportyBet fixtures' : 'No fixtures available right now',
+        fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
     }
   }
   for (const f of board.fixtures) {
@@ -129,8 +133,8 @@ async function loadSportyLive() {
     const saved = await snapshots.load('board:live').catch(() => null);
     if (!saved || saved.snapshotAgeMinutes > 30) {
       const bridge = await bridgeFixtures(today());
-      const inPlay = bridge?.fixtures.filter(f => f.state === 'in') || [];
-      if (inPlay.length) return { ...bridge, fixtures: inPlay };
+      const merged = mergeBridgeBoard(saved, bridge, { live: true });
+      if (merged) return merged;
       if (bridge?.fixtures.length && !saved) return bridge;
     }
     if (saved) {

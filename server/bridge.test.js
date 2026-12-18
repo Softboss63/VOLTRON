@@ -1,6 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mapFootballData, legsFromOdds, buildBridgeTicket, bridgeFixtures, bridgeSelections } from './bridge.js';
+import { mapFootballData, legsFromOdds, buildBridgeTicket, bridgeFixtures, bridgeSelections, mergeBridgeBoard } from './bridge.js';
+
+test('bridge fixtures query a non-empty range (v4 dateTo is exclusive) and keep the Lagos date', async () => {
+  let url = '';
+  const fetcher = async u => { url = u; return { ok: true, json: async () => ({ matches: [
+    { id: 1, status: 'TIMED', utcDate: '2026-12-19T15:00:00Z', competition: { name: 'Premier League' },
+      homeTeam: { name: 'A' }, awayTeam: { name: 'B' }, score: { fullTime: {} } },
+    // 23:30 UTC on the 18th is already the 19th in Lagos: belongs to the 19th.
+    { id: 2, status: 'TIMED', utcDate: '2026-12-18T23:30:00Z', competition: { name: 'La Liga' },
+      homeTeam: { name: 'C' }, awayTeam: { name: 'D' }, score: { fullTime: {} } },
+    { id: 3, status: 'TIMED', utcDate: '2026-12-20T15:00:00Z', competition: { name: 'Serie A' },
+      homeTeam: { name: 'E' }, awayTeam: { name: 'F' }, score: { fullTime: {} } },
+  ] }) }; };
+  const board = await bridgeFixtures('2026-12-19', { fetcher, token: 'test' });
+  assert.match(url, /dateFrom=2026-12-18&dateTo=2026-12-20/);
+  assert.deepEqual(board.fixtures.map(f => f.id), ['football-data:1', 'football-data:2']);
+});
+
+test('mergeBridgeBoard replaces stale soccer, keeps saved basketball with its age', () => {
+  const saved = { snapshotAgeMinutes: 65, fixtures: [
+    { id: 's1', sport: 'soccer', state: 'in' }, { id: 'b1', sport: 'basketball', state: 'in' }] };
+  const bridge = { bridge: true, source: 'football-data.org bridge (delayed scores)',
+    errors: ['bridge notice'], fixtures: [
+      { id: 'f1', sport: 'soccer', state: 'in' }, { id: 'f2', sport: 'soccer', state: 'pre' }] };
+  const live = mergeBridgeBoard(saved, bridge, { live: true });
+  assert.deepEqual(live.fixtures.map(f => f.id), ['f1', 'b1']);
+  assert.match(live.errors.join(' '), /65 minutes ago/);
+  const prematch = mergeBridgeBoard(saved, bridge);
+  assert.deepEqual(prematch.fixtures.map(f => f.id), ['f1', 'f2', 'b1']);
+  assert.equal(mergeBridgeBoard(saved, { fixtures: [] }, { live: true }), null);
+});
 
 test('bridge fixtures map states and label delayed scores', () => {
   const rows = mapFootballData({ matches: [
