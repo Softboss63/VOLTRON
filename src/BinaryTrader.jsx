@@ -27,7 +27,7 @@ export default function BinaryTrader() {
     <header className="match-header">
       <div>
         <h1>Binary Expert Trader</h1>
-        <p>Crypto and forex 5-minute CALL / PUT signals for Pocket Option and Binomo, computed from live spot prices. New signals also drop into the Voltron Telegram bot.</p>
+        <p>Crypto and forex 5-minute CALL / PUT signals for Pocket Option and Binomo, computed from live spot prices. Only signals at {data?.minConfidence ?? 75}% confidence or higher are shown — anything weaker is NO TRADE, here and in the Voltron Telegram bot.</p>
       </div>
       <div className="match-header-status">
         <span role="status">{data ? `Updated ${wat(data.generatedAt)} WAT` : 'Loading signals…'}</span>
@@ -43,7 +43,7 @@ export default function BinaryTrader() {
             <strong>{asset.pair}</strong> <span className="binary-waiting">{asset.kind}</span>
             {asset.signal
               ? <span className="binary-direction">{asset.signal.direction} {asset.signal.direction === 'CALL' ? '⬆' : '⬇'} · {asset.signal.confidence}%</span>
-              : <span className="binary-waiting">No signal</span>}
+              : <span className="binary-waiting">NO TRADE · waiting</span>}
           </div>
           <p className="binary-price">{asset.price == null ? '—' : asset.price.toLocaleString('en-US', { maximumFractionDigits: 6 })}</p>
           <p className="accounting-hint">
@@ -98,7 +98,7 @@ export default function BinaryTrader() {
             {h.result || `expires ${wat(h.expires_at)}`}
           </span>
         </li>)}
-      </ul> : <p className="accounting-hint">No signals yet. One fires only when the analysis score is clear — then it lands here and in Telegram.</p>}
+      </ul> : <p className="accounting-hint">No signals yet. One fires only at {data.minConfidence ?? 75}% confidence or higher — then it lands here and in Telegram. Older entries below that floor are history, not actionable signals.</p>}
       <p className="accounting-warning">{data.disclaimer}</p>
     </>}
   </section>;

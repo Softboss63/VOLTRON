@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import request from 'supertest';
-import { evaluateAsset, rsi, binaryRouter, performance } from './binary-trader.js';
+import { evaluateAsset, rsi, binaryRouter, performance, MIN_SIGNAL_CONFIDENCE } from './binary-trader.js';
 import { formatBinarySignalMessage } from './telegram.js';
 
 const candles = closes => closes.map((close, i) => {
@@ -11,12 +11,12 @@ const candles = closes => closes.map((close, i) => {
     high: Math.max(open, close) + 0.02, low: Math.min(open, close) - 0.02 };
 });
 // Gentle, steady climb: trend up, positive momentum, RSI strong but not extreme.
-const walk = direction => {
+const walk = (direction, count = 40) => {
   let p = 100; const out = [];
   const base = [0.05, -0.06, 0.04, -0.03, 0.06, -0.05, 0.02, -0.03];
   for (let i = 0; i < 80; i++) out.push(p += base[i % 8]);
   const steps = [0.09, -0.04, 0.08, 0.03, -0.03, 0.10, -0.02, 0.07];
-  for (let i = 0; i < 40; i++) out.push(p += direction * steps[i % 8]);
+  for (let i = 0; i < count; i++) out.push(p += direction * steps[i % 8]);
   return out;
 };
 const climb = walk(1);
@@ -35,6 +35,25 @@ test('analysis scores both sides: trend, structure, candles, levels', () => {
   assert.equal(evaluateAsset('XRP/USD', candles([1, 2, 3])).signal, null);
   assert.ok(rsi(climb) > 50);
   assert.ok('support' in up && 'resistance' in up && 'pattern' in up);
+});
+
+test('no signal below 75% confidence: weaker setups are NO TRADE', () => {
+  assert.equal(MIN_SIGNAL_CONFIDENCE, 75);
+  // 25-step climb scored net 4.6 = 71% and used to emit a CALL.
+  const weak = evaluateAsset('BTC/USD', candles(walk(1, 25)));
+  assert.equal(weak.signal, null);
+  assert.match(weak.reason, /NO TRADE/);
+  assert.match(weak.reason, /below the 75% minimum/);
+  const weakDown = evaluateAsset('ETH/USD', candles(walk(-1, 25)));
+  assert.equal(weakDown.signal, null);
+  assert.match(weakDown.reason, /NO TRADE/);
+  // Strong setups still fire, at or above the floor, both directions.
+  for (const [pair, series] of [['BTC/USD', climb], ['ETH/USD', fall]]) {
+    const strong = evaluateAsset(pair, candles(series));
+    assert.ok(strong.signal, pair);
+    assert.ok(strong.signal.confidence >= 75, `${pair} ${strong.signal.confidence}`);
+  }
+  assert.match(evaluateAsset('SOL/USD', candles(flat)).reason, /NO TRADE/);
 });
 
 test('overbought rejection scores bearish even inside an uptrend', () => {
@@ -85,7 +104,10 @@ test('new signal is stored once per window and dropped in Telegram', async () =>
     telegram: { send: async (chatId, text) => sent.push({ chatId, text }) } }));
   const first = await request(app).get('/signals').expect(200);
   assert.deepEqual(first.body.platforms, ['Pocket Option', 'Binomo']);
+  assert.equal(first.body.minConfidence, 75);
   assert.equal(first.body.assets.find(a => a.pair === 'BTC/USD').signal.direction, 'CALL');
+  assert.ok(first.body.assets.every(a => !a.signal || a.signal.confidence >= 75));
+  assert.ok(rows.every(r => r[3] >= 75), 'stored signals respect the floor');
   assert.match(first.body.disclaimer, /not financial advice/);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(sent.length, 1);
