@@ -224,8 +224,8 @@ export default function App() {
           <button key={c.name} className={competition === c.name ? 'chosen' : ''} aria-pressed={competition === c.name} onClick={() => setCompetition(c.name)}>{c.name}<span aria-label={`${c.count} fixtures`}>{c.count}</span></button>
         )}</div>
         <p className="coverage-note">{live
-          ? 'SportyBet supplies live scores and clocks. Voltron uses ESPN team history and match stats when matched. Predictions are experimental.'
-          : 'Upcoming fixtures are sourced from SportyBet and use its listed team names, so every displayed match can be checked against its bookmaker fixture.'}</p>
+          ? board.bridge ? 'Bridge source: football-data.org free feed, 12 competitions, delayed scores and no odds, while official SportyBet access is pursued.' : 'SportyBet supplies live scores and clocks. Voltron uses ESPN team history and match stats when matched. Predictions are experimental.'
+          : board.bridge ? 'Bridge source: football-data.org free feed, 12 competitions, delayed scores and no odds, while official SportyBet access is pursued.' : 'Upcoming fixtures are sourced from SportyBet and use its listed team names, so every displayed match can be checked against its bookmaker fixture.'}</p>
       </section>
       <div className="section-heading"><h2>{competition === 'all' ? 'All competitions' : competition === 'featured' ? 'Featured competitions' : competition === 'other' ? 'Other leagues' : competition}</h2>
         <span>{rows.length} {live ? 'live ' : ''}{rows.length === 1 ? 'match' : 'matches'}{!live && ` · ${date}`}</span></div>
@@ -248,8 +248,12 @@ export default function App() {
 function LiveFixture({ fixture, onAdd, selected, saving }) {
   return <article className="fixture-card is-live" aria-label={`${fixture.home} vs ${fixture.away}`}>
     <div className="fixture-meta"><span>{fixture.league}</span><span className="live-label">● Live</span></div>
-    <InPlay fixture={fixture} onAddPick={onAdd} selected={selected} saving={saving}/>
-    <a className="match-link" href={fixture.sourceUrl} target="_blank" rel="noreferrer">Open on SportyBet ↗</a>
+    {fixture.bridge
+      ? <><div className="score-row"><h3>{fixture.home}</h3><strong>{fixture.homeScore ?? '–'}</strong></div>
+          <div className="score-row"><h3>{fixture.away}</h3><strong>{fixture.awayScore ?? '–'}</strong></div>
+          <p className="analysis-note">{fixture.status}</p></>
+      : <InPlay fixture={fixture} onAddPick={onAdd} selected={selected} saving={saving}/>}
+    <a className="match-link" href={fixture.sourceUrl} target="_blank" rel="noreferrer">{fixture.bridge ? 'Source: football-data.org ↗' : 'Open on SportyBet ↗'}</a>
   </article>;
 }
 
@@ -279,6 +283,6 @@ function Fixture({ fixture: f, upcoming, prediction, analysisError, analysisRunn
         <small className="model-note">Uncalibrated estimates, not guarantees. Fair odds are not bookmaker prices.</small>
       </>}
     </div>
-    <a className="match-link" href={f.sourceUrl} target="_blank" rel="noreferrer">View on SportyBet ↗</a>
+    <a className="match-link" href={f.sourceUrl} target="_blank" rel="noreferrer">{f.bridge ? 'Source: football-data.org ↗' : 'View on SportyBet ↗'}</a>
   </article>;
 }

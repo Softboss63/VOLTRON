@@ -152,6 +152,8 @@ export default function Automation({ accountId, request }) {
         onKillSwitch={killSwitch => update({ killSwitch })}
         onConfirm={confirmStake}/>
 
+      <BridgeSelections/>
+
       <TelegramConnect accountId={accountId} linked={state.telegramLinked} botUsername={state.telegramBotUsername} request={request} onUpdate={setState}/>
 
       {notice && <p role="status">{notice}</p>}
@@ -340,4 +342,34 @@ export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId,
         onClick={() => setPage(safePage + 1)}>Next</button>
     </nav>}
   </>;
+}
+
+function BridgeSelections() {
+  const [data, setData] = useState(null);
+  useEffect(() => {
+    let active = true;
+    fetch('/api/bridge').then(r => r.json()).then(d => active && setData(d)).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  if (!data) return null;
+  const ticket = data.selections?.ticket;
+  return <div className="auto-staking bridge-selections">
+    <div className="auto-line"><strong>Free-API bridge selections</strong>
+      <span className="ticket-status status-pending">No booking code</span></div>
+    {!data.configured.selections
+      ? <p className="accounting-hint">Not configured yet. Add a free <code>ODDS_API_KEY</code> (The Odds API) and <code>FOOTBALL_DATA_TOKEN</code> (football-data.org) in Vercel, and Voltron will show current fixtures plus spreads/totals selections here while official SportyBet access is pursued.</p>
+      : !ticket
+        ? <p className="accounting-hint">No ticket clears the rules right now (at least 5 games, combined odds 3.00+, no straight home/away). The bridge refreshes at most twice a day to stay inside the free quota.</p>
+        : <>
+          <p className="accounting-hint">{data.selections.source} · updated {dateTime(data.selections.fetchedAt)}. {ticket.note}</p>
+          <ul className="auto-staking-attempts">
+            {ticket.legs.map(leg => <li key={leg.fixtureId + leg.label}>
+              <span><strong>{leg.home} vs {leg.away}</strong> · {leg.league}<br/>
+              <small>{leg.label} · {leg.probability.toFixed(1)}% market estimate · {kickoffTime(leg.kickoff)}</small></span>
+              <span className="auto-history-stake">{leg.odds.toFixed(2)}</span>
+            </li>)}
+          </ul>
+          <p><strong>Combined odds {ticket.combinedOdds.toFixed(2)}</strong> · {ticket.legs.length} games, all pre-match. Enter these manually in SportyBet; its odds will differ slightly.</p>
+        </>}
+  </div>;
 }

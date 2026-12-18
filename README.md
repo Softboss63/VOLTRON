@@ -109,3 +109,22 @@ Render (`render.yaml`) or any Docker host (`Dockerfile.worker`) with the same
 SportyBet sync cadence: every upstream call (boards, booking codes, ticket status, live odds) goes through the 10-minute gate in `server/sportybet-sync.js`; boards persist in TiDB snapshots and duplicate to Redis, ticket results write to the database, and the UI shows a next-refresh countdown. The worker polls live, pre-match and ticket status every 10 minutes.
 
 GitHub Actions sync (chosen over Render): `.github/workflows/sportybet-sync.yml` runs `npm run sync:once` every 10 minutes. Required repo secrets (Settings -> Secrets and variables -> Actions): `TIDB_HOST`, `TIDB_USER`, `TIDB_PASSWORD`; optional `KV_REST_API_URL`, `KV_REST_API_TOKEN`, `TELEGRAM_BOT_TOKEN`. Copy values from Vercel env settings; never commit them.
+
+## Free licensed-API bridge (stopgap while official SportyBet access is pursued)
+
+SportyBet rate-limits shared datacenter IPs, so Voltron can fall back to two
+free licensed APIs. Neither issues a SportyBet booking code; selections are
+entered manually. The polite SportyBet sync keeps running and takes over
+again the moment it succeeds.
+
+| Env var | Source | Free limits | How Voltron uses it |
+| --- | --- | --- | --- |
+| `FOOTBALL_DATA_TOKEN` | https://www.football-data.org/client/register | 12 competitions, 10 calls/min, delayed scores, no odds | Current fixtures when the SportyBet board is stale (>30 min) or missing, cached 15 min, labelled as bridge/delayed |
+| `ODDS_API_KEY` | https://the-odds-api.com/ | 500 credits/month; 1 credit per market per region | Spreads+totals for Premier League, La Liga, Serie A and NBA (8 credits a refresh), 12-hour cache = at most ~2 refreshes/day |
+
+Add both in Vercel (project Settings -> Environment Variables, Production)
+and redeploy, or wait for the next deploy. GitHub secrets are not needed:
+the bridge runs in the web app, not the sync workflow. Without the keys the
+bridge is a graceful no-op and existing behaviour is unchanged. Bridge
+tickets keep the booking rules: no straight home/away, at least 5 games,
+combined odds 3.00+, pre-match only (never mixed with live), one leg per game.

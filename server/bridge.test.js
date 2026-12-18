@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mapFootballData, legsFromOdds, buildBridgeTicket, bridgeFixtures, bridgeSelections } from './bridge.js';
+
+test('bridge fixtures map states and label delayed scores', () => {
+  const rows = mapFootballData({ matches: [
+    { id: 1, status: 'IN_PLAY', utcDate: '2026-12-18T18:00:00Z', competition: { id: 2021, name: 'Premier League' },
+      homeTeam: { id: 57, name: 'Arsenal FC' }, awayTeam: { id: 61, name: 'Chelsea FC' },
+      score: { fullTime: { home: 1, away: 0 } } },
+    { id: 2, status: 'POSTPONED', utcDate: '2026-12-18T18:00:00Z', homeTeam: { name: 'A' }, awayTeam: { name: 'B' } },
+  ] });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].state, 'in');
+  assert.match(rows[0].status, /delayed/);
+  assert.equal(rows[0].bridge, true);
+});
+
+test('bridge legs exclude straight wins and live games, de-vig pairs', () => {
+  const future = new Date(Date.now() + 3600000).toISOString();
+  const past = new Date(Date.now() - 3600000).toISOString();
+  const event = (id, time) => ({ id, home_team: 'H' + id, away_team: 'A' + id, commence_time: time,
+    bookmakers: [{ title: 'Book', markets: [
+      { key: 'h2h', outcomes: [{ name: 'H', price: 1.5 }, { name: 'A', price: 2.5 }] },
+      { key: 'totals', outcomes: [{ name: 'Over', price: 1.8, point: 2.5 }, { name: 'Under', price: 2.0, point: 2.5 }] },
+    ] }] });
+  const legs = legsFromOdds([event('1', future), event('2', past)], { sport: 'soccer', name: 'EPL' });
+  assert.equal(legs.length, 2);
+  assert.ok(legs.every(l => l.market === 'totals' && l.kind === 'prematch'));
+  assert.ok(Math.abs(legs.reduce((a, l) => a + l.probability, 0) - 100) < 0.01);
+});
+
+test('bridge ticket needs 5+ games, 3.00+ combined, one leg per game, no code', () => {
+  const leg = i => ({ fixtureId: 'f' + i, kind: 'prematch', odds: 1.4, probability: 70 - i,
+    home: 'H', away: 'A', label: 'Over 2.5', kickoff: new Date().toISOString() });
+  assert.equal(buildBridgeTicket([1, 2, 3, 4].map(leg)), null);
+  const ticket = buildBridgeTicket([1, 2, 3, 4, 5, 6, 5].map(leg));
+  assert.ok(ticket.legs.length >= 5);
+  assert.equal(new Set(ticket.legs.map(l => l.fixtureId)).size, ticket.legs.length);
+  assert.ok(ticket.combinedOdds >= 3);
+  assert.equal(ticket.bookingCode, null);
+});
+
+test('bridge is a graceful no-op without keys and caches selections', async () => {
+  assert.equal(await bridgeFixtures('2026-12-18', { token: '' }), null);
+  assert.equal(await bridgeSelections({ key: '' }), null);
+  let calls = 0;
+  const fetcher = async () => { calls++; return { ok: true, json: async () => [] }; };
+  // Empty markets throw inside the cache and back off; no crash, no ticket.
+  assert.equal(await bridgeSelections({ fetcher, key: 'test' }), null);
+  const after = calls;
+  assert.equal(await bridgeSelections({ fetcher, key: 'test' }), null);
+  assert.equal(calls, after); // failure cached, quota protected
+});

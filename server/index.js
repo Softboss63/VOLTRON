@@ -25,6 +25,7 @@ import { isMixedTicket, pickKind } from './auto-picks.js';
 import { cached, redisConfigured } from './cache.js';
 import { createBoardSnapshots } from './board-snapshots.js';
 import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS } from './sportybet-sync.js';
+import { bridgeFixtures, bridgeSelections, bridgeConfigured } from './bridge.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -82,6 +83,10 @@ async function loadSportyBoard(date) {
     board = await sportyBet.daily(date);
   } catch (error) {
     board = await snapshots.load('board:' + date).catch(() => null);
+    if (!board || board.snapshotAgeMinutes > 30) {
+      const bridge = await bridgeFixtures(date);
+      if (bridge?.fixtures.length) return bridge;
+    }
     if (!board) {
       const stored = await snapshots.storedFixtures(date);
       if (!stored.length) throw error;
@@ -119,6 +124,12 @@ async function loadSportyLive() {
   } catch {
     // Never empty: last saved live board, else today's stored fixtures.
     const saved = await snapshots.load('board:live').catch(() => null);
+    if (!saved || saved.snapshotAgeMinutes > 30) {
+      const bridge = await bridgeFixtures(today());
+      const inPlay = bridge?.fixtures.filter(f => f.state === 'in') || [];
+      if (inPlay.length) return { ...bridge, fixtures: inPlay };
+      if (bridge?.fixtures.length && !saved) return bridge;
+    }
     if (saved) {
       for (const f of saved.fixtures) { f.observedAt = saved.fetchedAt; fixtures.set(f.id, f); }
       return saved;
@@ -168,6 +179,13 @@ const withSync = board => ({ ...board, syncIntervalSeconds: SYNC_SECONDS,
 app.get('/api/fixtures', wrap(async (req, res) => {
   res.set('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=600');
   res.json(withSync(await loadSportyBoard(requestDate(req))));
+}));
+app.get('/api/bridge', wrap(async (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=300, s-maxage=600');
+  const configured = bridgeConfigured();
+  res.json({ configured,
+    selections: configured.selections ? await bridgeSelections() : null,
+    note: 'Free licensed-API bridge while official SportyBet access is pursued. Selections only, no booking code.' });
 }));
 app.get('/api/fixtures/live', wrap(async (_req, res) => {
   res.set('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=600');
