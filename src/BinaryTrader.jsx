@@ -27,7 +27,7 @@ export default function BinaryTrader() {
     <header className="match-header">
       <div>
         <h1>Binary Expert Trader</h1>
-        <p>Crypto and forex 5-minute CALL / PUT signals for Pocket Option and Binomo, computed from live spot prices. Only signals at {data?.effectiveMinConfidence ?? data?.minConfidence ?? 75}% confidence or higher are shown (base floor {data?.minConfidence ?? 75}%, tightened automatically while the last-10 win rate is below the 90% target) — anything weaker is NO TRADE, here and in the Voltron Telegram bot.</p>
+        <p>Crypto and forex 5-minute CALL / PUT signals for Pocket Option and Binomo, computed from live spot prices. Only signals at {data?.effectiveMinConfidence ?? data?.minConfidence ?? 70}% confidence or higher are shown (base floor {data?.minConfidence ?? 70}%, tightened automatically while the last-10 win rate is below the 90% target) — anything weaker is NO TRADE, here and in the Voltron Telegram bot.</p>
       </div>
       <div className="match-header-status">
         <span role="status">{data ? `Updated ${wat(data.generatedAt)} WAT` : 'Loading signals…'}</span>
@@ -128,7 +128,7 @@ export default function BinaryTrader() {
             {h.result || `expires ${wat(h.expires_at)}`}
           </span>
         </li>)}
-      </ul> : <p className="accounting-hint">No signals yet. One fires only at {data.minConfidence ?? 75}% confidence or higher — then it lands here and in Telegram. Older entries below that floor are history, not actionable signals.</p>}
+      </ul> : <p className="accounting-hint">No signals yet. One fires only at {data.minConfidence ?? 70}% confidence or higher — then it lands here and in Telegram. Older entries below that floor are history, not actionable signals.</p>}
       <p className="accounting-warning">{data.disclaimer}</p>
     </>}
   </section>;
