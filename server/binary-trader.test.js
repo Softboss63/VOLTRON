@@ -4,7 +4,8 @@ import express from 'express';
 import request from 'supertest';
 import { evaluateAsset, rsi, binaryRouter, performance, MIN_SIGNAL_CONFIDENCE,
   adaptiveQuality, applyAdaptiveGate, TARGET_WIN_RATE,
-  ensureBinaryDayReset, BINARY_DAY_RESET, runBinaryCycle, latestBinaryAutomation } from './binary-trader.js';
+  ensureBinaryDayReset, BINARY_DAY_RESET, runBinaryCycle, latestBinaryAutomation,
+  runThrottledBinaryCycle, binaryCycleRouter } from './binary-trader.js';
 import { formatBinarySignalMessage } from './telegram.js';
 import { assessTradeGates } from './binary-analysis.js';
 
@@ -420,4 +421,66 @@ test('automatic cycle settles expired, stores new prediction, awaits Telegram, r
   assert.equal(again.automation.stored.length, 0);
   assert.equal(rows.length, 1);
   assert.equal(sent.length, 1);
+});
+
+test('public cycle trigger runs once per 5-minute window and returns summary only', async () => {
+  const claims = new Set(), runs = [];
+  const pool = {
+    async query() { return [[]]; },
+    async execute(sql, args) {
+      if (sql.startsWith('INSERT IGNORE INTO binary_cycle_claims')) {
+        const key = new Date(args[0]).toISOString();
+        if (claims.has(key)) return [{ affectedRows: 0 }];
+        claims.add(key); return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('FROM binary_signal_resets')) return [[{
+        lagos_date: '2026-12-18', deleted_count: 30, remaining_today_count: 0,
+        reset_at: '2026-12-18 08:00:28.595' }]];
+      if (sql.includes('result IS NOT NULL')) return [[]];
+      if (sql.includes('FROM binary_signals') && sql.includes('result IS NULL')) return [[]];
+      if (sql.startsWith('INSERT INTO binary_automation_runs')) {
+        runs.push(args); return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('FROM binary_automation_runs')) return [[{
+        source: 'trigger', ran_at: new Date().toISOString().replace('T', ' ').replace('Z', ''),
+        stored_count: 0, settled_count: 0, waiting_count: 9,
+        effective_min_confidence: 70,
+        summary: JSON.stringify({ stored: [], waiting: [{ pair: 'BTC/USD', reason: 'NO TRADE — waiting.' }] }) }]];
+      if (sql.includes('ORDER BY created_at DESC')) return [[]];
+      return [{ affectedRows: 1 }];
+    },
+  };
+  const fetcher = async url => {
+    if (String(url).includes('yahoo')) {
+      return { ok: true, json: async () => ({ chart: { result: [{
+        timestamp: flat.map((_, i) => i * 60),
+        indicators: { quote: [{ close: flat, open: flat, high: flat, low: flat, volume: flat.map(() => 1) }] } }] } }) };
+    }
+    const body = candles(flat).map(c => [c.time, c.low, c.high, c.open, c.close, 10]).reverse();
+    return { ok: true, json: async () => body };
+  };
+  const app = express();
+  app.use('/api/binary', binaryCycleRouter({ pool, fetcher }));
+  const first = await request(app).post('/api/binary/cycle').expect(200);
+  assert.equal(first.body.ran, true);
+  assert.equal(first.body.deduped, false);
+  assert.equal(first.body.minConfidence, 70);
+  assert.ok(first.body.stored.every(x => x.confidence >= 70));
+  assert.equal(first.body.stored.length + first.body.waiting.length, 9);
+  assert.ok(first.body.waiting.every(w => /NO TRADE/.test(w.reason)));
+  // Summary only: no user data, history or asset grid leaks publicly.
+  assert.equal(first.body.history, undefined);
+  assert.equal(first.body.assets, undefined);
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0][0], 'trigger');
+  // Extra pings in the same window are deduped, however often they arrive.
+  for (const method of ['get', 'post']) {
+    const again = await request(app)[method]('/api/binary/cycle').expect(200);
+    assert.equal(again.body.ran, false);
+    assert.equal(again.body.deduped, true);
+  }
+  assert.equal(runs.length, 1, 'only one real cycle per window');
+  // Health source includes trigger runs.
+  const latest = await latestBinaryAutomation(pool);
+  assert.equal(latest.source, 'trigger');
 });
