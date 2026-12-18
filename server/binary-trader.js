@@ -89,7 +89,7 @@ const utcDbTime = date => date.toISOString().replace('T', ' ').replace('Z', '');
 const resetView = row => {
   const resetAt = row.reset_at instanceof Date ? row.reset_at.toISOString()
     : String(row.reset_at).replace(' ', 'T') + (String(row.reset_at).endsWith('Z') ? '' : 'Z');
-  return { lagosDate: row.lagos_date, windowStartUtc: BINARY_DAY_RESET.windowStartUtc,
+  return { lagosDate: row.lagos_date instanceof Date ? row.lagos_date.toISOString().slice(0, 10) : String(row.lagos_date).slice(0, 10), windowStartUtc: BINARY_DAY_RESET.windowStartUtc,
     windowEndUtc: BINARY_DAY_RESET.windowEndUtc,
     deletedCount: Number(row.deleted_count) || 0,
     remainingTodayCount: Number(row.remaining_today_count) || 0,
