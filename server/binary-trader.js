@@ -7,8 +7,8 @@
 // trade is placed automatically on either platform.
 import express from 'express';
 import { cached } from './cache.js';
-import { analyze } from './binary-analysis.js';
-export { rsi } from './binary-analysis.js';
+import { analyze, MIN_SIGNAL_CONFIDENCE } from './binary-analysis.js';
+export { rsi, MIN_SIGNAL_CONFIDENCE } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
   { pair: 'BTC/USD', product: 'BTC-USD', kind: 'crypto' },
@@ -153,7 +153,15 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
       return { asset, candles, evaluated: evaluateAsset(asset.pair, candles, asset.kind) };
     }));
     const assets = evaluated.map((result, i) => result.status === 'fulfilled' ? result.value.evaluated
-      : { pair: BINARY_ASSETS[i].pair, kind: BINARY_ASSETS[i].kind, price: null, signal: null, reason: 'Price feed unavailable right now.' });
+      : { pair: BINARY_ASSETS[i].pair, kind: BINARY_ASSETS[i].kind, price: null, signal: null, reason: 'NO TRADE — price feed unavailable right now. Waiting.' });
+    // Defence in depth: analysis already enforces the floor, but nothing
+    // below 75% may be presented, stored or dropped in Telegram as a signal.
+    for (const asset of assets) {
+      if (asset.signal && asset.signal.confidence < MIN_SIGNAL_CONFIDENCE) {
+        asset.reason = `NO TRADE — setup confidence ${asset.signal.confidence}% is below the ${MIN_SIGNAL_CONFIDENCE}% minimum. Waiting for a stronger setup.`;
+        asset.signal = null;
+      }
+    }
     const candlesByPair = new Map(evaluated.filter(r => r.status === 'fulfilled')
       .map(r => [r.value.asset.pair, r.value.candles]));
     await settleExpired(candlesByPair).catch(() => {});
@@ -186,6 +194,7 @@ export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Dat
     const settled = settledRows;
     res.json({
       generatedAt: new Date(now()).toISOString(), expiryMinutes: EXPIRY_MINUTES,
+      minConfidence: MIN_SIGNAL_CONFIDENCE,
       platforms: ['Pocket Option', 'Binomo'], assets,
       history: history.map(h => ({ ...h, reasons: decode(h.reasons) })),
       record: {

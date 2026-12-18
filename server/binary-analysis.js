@@ -13,6 +13,9 @@
 // Overbought price pressing into resistance therefore scores PUT even inside
 // an uptrend. A signal needs a clear net score and enough volatility for a
 // 5-minute expiry to be meaningful; otherwise the answer is no signal.
+// Frankin's floor (2026-12-18): never emit a signal below 75% confidence —
+// weaker setups are NO TRADE / waiting, on the page and in Telegram alike.
+export const MIN_SIGNAL_CONFIDENCE = 75;
 
 const emaSeries = (values, period) => {
   const k = 2 / (period + 1); const out = [];
@@ -203,9 +206,11 @@ export function analyze(candles, kind = 'crypto') {
   const blocked = direction === 'CALL'
     ? near(levels.resistance) && levels.resistance.touches >= 2 && net < 6
     : near(levels.support) && levels.support.touches >= 2 && -net < 6;
-  const signal = volatileEnough && !blocked && Math.abs(net) >= 4 ? {
+  const confidence = Math.min(90, Math.round(55 + Math.abs(net) * 3.5));
+  const signal = volatileEnough && !blocked && Math.abs(net) >= 4
+    && confidence >= MIN_SIGNAL_CONFIDENCE ? {
     direction,
-    confidence: Math.min(90, Math.round(55 + Math.abs(net) * 3.5)),
+    confidence,
     reasons: votes.filter(v => direction === 'CALL' ? v.score > 0 : v.score < 0)
       .sort((a, b) => Math.abs(b.score) - Math.abs(a.score)).map(v => v.reason),
     against: votes.filter(v => direction === 'CALL' ? v.score < 0 : v.score > 0).map(v => v.reason),
@@ -218,8 +223,10 @@ export function analyze(candles, kind = 'crypto') {
     support: levels.support?.price ?? null, resistance: levels.resistance?.price ?? null,
     score: { bullish: Number(bullish.toFixed(1)), bearish: Number(bearish.toFixed(1)), net: Number(net.toFixed(1)) },
     signal,
-    reason: signal ? null : !volatileEnough ? 'Market too quiet for a 5-minute expiry (low ATR).'
-      : blocked ? `Price is at ${direction === 'CALL' ? 'resistance' : 'support'} with no room to move.`
-      : `Evidence is split (bullish ${bullish.toFixed(1)} vs bearish ${bearish.toFixed(1)}) — no signal.`,
+    reason: signal ? null : !volatileEnough ? 'NO TRADE — market too quiet for a 5-minute expiry (low ATR). Waiting.'
+      : blocked ? `NO TRADE — price is at ${direction === 'CALL' ? 'resistance' : 'support'} with no room to move. Waiting.`
+      : Math.abs(net) >= 4
+        ? `NO TRADE — setup confidence ${confidence}% is below the ${MIN_SIGNAL_CONFIDENCE}% minimum. Waiting for a stronger setup.`
+        : `NO TRADE — evidence is split (bullish ${bullish.toFixed(1)} vs bearish ${bearish.toFixed(1)}), below the ${MIN_SIGNAL_CONFIDENCE}% minimum. Waiting.`,
   };
 }
