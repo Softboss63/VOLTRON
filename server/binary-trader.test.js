@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import request from 'supertest';
-import { evaluateAsset, rsi, binaryRouter, performance, MIN_SIGNAL_CONFIDENCE } from './binary-trader.js';
+import { evaluateAsset, rsi, binaryRouter, performance, MIN_SIGNAL_CONFIDENCE,
+  adaptiveQuality, applyAdaptiveGate, TARGET_WIN_RATE } from './binary-trader.js';
 import { formatBinarySignalMessage } from './telegram.js';
 
 const candles = closes => closes.map((close, i) => {
@@ -105,6 +106,10 @@ test('new signal is stored once per window and dropped in Telegram', async () =>
   const first = await request(app).get('/signals').expect(200);
   assert.deepEqual(first.body.platforms, ['Pocket Option', 'Binomo']);
   assert.equal(first.body.minConfidence, 75);
+  assert.equal(first.body.adaptation.targetWinRate, 90);
+  assert.ok(first.body.effectiveMinConfidence >= 75);
+  assert.ok(Array.isArray(first.body.last10Predictions));
+  assert.ok(first.body.last10Predictions.length <= 10);
   assert.equal(first.body.assets.find(a => a.pair === 'BTC/USD').signal.direction, 'CALL');
   assert.ok(first.body.assets.every(a => !a.signal || a.signal.confidence >= 75));
   assert.ok(rows.every(r => r[3] >= 75), 'stored signals respect the floor');
@@ -119,6 +124,48 @@ test('new signal is stored once per window and dropped in Telegram', async () =>
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(rows.length, 1);
   assert.equal(sent.length, 1);
+});
+
+test('adaptive gate tightens below 90% last-10 win rate, relaxes at target, never below 75', () => {
+  const settled = (won, lost, asset = 'BTC/USD', direction = 'CALL') => [
+    ...Array.from({ length: won }, () => ({ asset, direction, result: 'won' })),
+    ...Array.from({ length: lost }, () => ({ asset, direction, result: 'lost' })),
+  ];
+  assert.equal(TARGET_WIN_RATE, 90);
+  // Collecting: too little evidence.
+  let gate = adaptiveQuality(settled(2, 1));
+  assert.equal(gate.mode, 'collecting');
+  assert.equal(gate.effectiveMinConfidence, 75);
+  // At target: relaxed to floor.
+  gate = adaptiveQuality(settled(9, 1));
+  assert.equal(gate.mode, 'relaxed');
+  assert.equal(gate.effectiveMinConfidence, 75);
+  // 80% -> 80% floor; 50% -> 88% cap; penalties for losing asset/direction.
+  gate = adaptiveQuality(settled(8, 2));
+  assert.equal(gate.mode, 'tightened');
+  assert.equal(gate.effectiveMinConfidence, 80);
+  assert.equal(gate.maxAgainst, 2);
+  const bad = adaptiveQuality([
+    ...settled(2, 3, 'ETH/USD', 'PUT'), ...settled(3, 2, 'BTC/USD', 'CALL')]);
+  assert.equal(bad.last10WinRate, 50);
+  assert.equal(bad.effectiveMinConfidence, 88);
+  assert.equal(bad.maxAgainst, 1);
+  assert.equal(bad.assetPenalties['ETH/USD'], 3);
+  // Gate blocks a 77% signal when tightened, and conflict-heavy ones.
+  const asset = { pair: 'BTC/USD', signal: { direction: 'CALL', confidence: 77, against: [] } };
+  applyAdaptiveGate(asset, adaptiveQuality(settled(8, 2)));
+  assert.equal(asset.signal, null);
+  assert.match(asset.reason, /adaptive minimum/);
+  const conflicted = { pair: 'SOL/USD', signal: { direction: 'CALL', confidence: 90, against: ['a', 'b', 'c'] } };
+  applyAdaptiveGate(conflicted, adaptiveQuality(settled(8, 2)));
+  assert.equal(conflicted.signal, null);
+  assert.match(conflicted.reason, /conflicting/);
+  const clean = { pair: 'SOL/USD', signal: { direction: 'CALL', confidence: 85, against: ['a'] } };
+  applyAdaptiveGate(clean, adaptiveQuality(settled(8, 2)));
+  assert.ok(clean.signal);
+  // Recovery relaxes back, floor never below 75 in any state.
+  for (const s of [settled(10, 0), settled(0, 10), settled(5, 5), []])
+    assert.ok(adaptiveQuality(s).effectiveMinConfidence >= 75);
 });
 
 test('telegram binary message carries direction, expiry and risk note', () => {
