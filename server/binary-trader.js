@@ -74,6 +74,13 @@ export async function createBinaryTables(db) {
     waiting_count INT NOT NULL DEFAULT 0, effective_min_confidence INT NOT NULL,
     summary JSON DEFAULT NULL, INDEX ran (ran_at)
   ) ENGINE=InnoDB`);
+  // One claim row per 5-minute window for the public cycle trigger: the
+  // primary key is the abuse guard, so any number of pings in a window
+  // runs at most one real cycle across all serverless instances.
+  await db.query(`CREATE TABLE IF NOT EXISTS binary_cycle_claims (
+    window_start DATETIME(3) NOT NULL PRIMARY KEY,
+    claimed_at DATETIME(3) NOT NULL
+  ) ENGINE=InnoDB`);
 }
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
@@ -251,15 +258,16 @@ export function applyAdaptiveGate(asset, adaptation) {
   return asset;
 }
 
-// Latest automatic (sync) binary cycle, for /api/health verification
-// without a login: when predictions last ran unattended, how many were
-// stored/settled, and why the rest are waiting. No account data.
+// Latest automatic binary cycle (GitHub sync or 5-minute trigger), for
+// /api/health verification without a login: when predictions last ran
+// unattended, how many were stored/settled, and why the rest are
+// waiting. No account data.
 export async function latestBinaryAutomation(db) {
   await createBinaryTables(db);
   const [rows] = await db.execute(
     `SELECT source, ran_at, stored_count, settled_count, waiting_count,
             effective_min_confidence, summary FROM binary_automation_runs
-     WHERE source = 'sync' ORDER BY ran_at DESC LIMIT 1`);
+     WHERE source IN ('sync', 'trigger') ORDER BY ran_at DESC LIMIT 1`);
   const row = rows?.[0];
   if (!row) return null;
   const ranAt = row.ran_at instanceof Date ? row.ran_at.toISOString()
@@ -419,6 +427,69 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     last50: performance(settled, 50),
     disclaimer: 'Educational signals from spot prices, not financial advice. Pocket Option and Binomo OTC prices can differ, binary trades can lose the full stake, and no trade is placed for you.',
   };
+}
+
+// Prompt prediction flow (2026-12-18): the GitHub Actions schedule often
+// fires every 30-60 minutes, so predictions could stall for an hour.
+// This throttled trigger lets Muse's scheduler (or any uptime pinger)
+// call every 5 minutes. It is safe to expose publicly: a database claim
+// row per 5-minute window means at most one real cycle runs per window
+// across all instances, extra pings return the recorded summary, and
+// the response carries only counts and waiting reasons — no user data,
+// no history. The 70% floor and all gates are exactly runBinaryCycle's.
+export async function runThrottledBinaryCycle(pool, { telegram = null,
+  fetcher = fetch, now = Date.now } = {}) {
+  await createBinaryTables(pool);
+  const windowMs = EXPIRY_MINUTES * 60000;
+  const windowStart = new Date(Math.floor(now() / windowMs) * windowMs);
+  const [claim] = await pool.execute(
+    `INSERT IGNORE INTO binary_cycle_claims (window_start, claimed_at)
+     VALUES (?, UTC_TIMESTAMP(3))`, [windowStart]);
+  if (!claim.affectedRows) {
+    const latest = await latestBinaryAutomation(pool).catch(() => null);
+    const fresh = latest && Date.parse(latest.ranAt) >= windowStart.getTime();
+    return { ran: false, deduped: true, windowStart: windowStart.toISOString(),
+      nextWindowAt: new Date(windowStart.getTime() + windowMs).toISOString(),
+      minConfidence: MIN_SIGNAL_CONFIDENCE,
+      effectiveMinConfidence: latest?.effectiveMinConfidence ?? MIN_SIGNAL_CONFIDENCE,
+      stored: fresh ? latest.summary?.stored || [] : [],
+      settledCount: fresh ? latest.settledCount : 0,
+      waiting: fresh ? latest.summary?.waiting || [] : [],
+      note: fresh
+        ? 'A cycle already ran in this 5-minute window; returning its summary.'
+        : 'A cycle is already running in this 5-minute window.' };
+  }
+  try {
+    const result = await runBinaryCycle(pool,
+      { telegram, fetcher, now, source: 'trigger' });
+    return { ran: true, deduped: false, windowStart: windowStart.toISOString(),
+      nextWindowAt: new Date(windowStart.getTime() + windowMs).toISOString(),
+      generatedAt: result.generatedAt, minConfidence: result.minConfidence,
+      effectiveMinConfidence: result.effectiveMinConfidence,
+      adaptationMode: result.adaptation.mode,
+      stored: result.automation.stored,
+      settledCount: result.automation.settledCount,
+      waiting: result.automation.waiting };
+  } catch (error) {
+    // Release the claim so the next ping can retry this window; stored
+    // signals are already deduped per asset/window, so a retry is safe.
+    await pool.execute('DELETE FROM binary_cycle_claims WHERE window_start = ?',
+      [windowStart]).catch(() => {});
+    throw error;
+  }
+}
+
+// Public, abuse-safe trigger: GET or POST, summary only. Mounted before
+// the authenticated binary router in server/index.js.
+export function binaryCycleRouter({ pool, telegram = null, fetcher = fetch, now = Date.now }) {
+  const router = express.Router();
+  const handler = (req, res, next) => runThrottledBinaryCycle(pool,
+    { telegram, fetcher, now })
+    .then(summary => { res.set('Cache-Control', 'no-store'); res.json(summary); })
+    .catch(next);
+  router.get('/cycle', handler);
+  router.post('/cycle', handler);
+  return router;
 }
 
 export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Date.now }) {

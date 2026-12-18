@@ -14,7 +14,7 @@ import { liveSnapshot } from './sporty-live.js';
 import { createLiveEvidence } from './live-evidence.js';
 import { accountingRouter } from './accounting.js';
 import { telegramWebhookRouter, createBot } from './automation.js';
-import { binaryRouter, ensureBinaryDayReset, latestBinaryAutomation } from './binary-trader.js';
+import { binaryRouter, binaryCycleRouter, ensureBinaryDayReset, latestBinaryAutomation } from './binary-trader.js';
 import { authRouter, requireUser } from './auth.js';
 import { bookableLiveMarkets, createSportyBetBooking } from './sportybet.js';
 import { rateLimit } from 'express-rate-limit';
@@ -44,6 +44,9 @@ app.use('/api/auth', authRouter(pool));
 app.use('/api/telegram', telegramWebhookRouter(pool));
 app.use('/api/widgets', widgetRouter(fixtures));
 app.use('/api/accounting', requireUser(pool), accountingRouter(pool, { booking: sportyBet }));
+// Public but claim-throttled (one real cycle per 5-minute window) so a
+// scheduler/pinger can keep predictions flowing promptly; summary only.
+app.use('/api/binary', binaryCycleRouter({ pool, telegram: createBot(pool) }));
 app.use('/api/binary', requireUser(pool), binaryRouter({ pool, telegram: createBot(pool) }));
 const predictionStore = createPredictionStore(pool);
 const daily = createDailyPredictions({ feed, store: predictionStore });
