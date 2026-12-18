@@ -128,3 +128,5 @@ the bridge runs in the web app, not the sync workflow. Without the keys the
 bridge is a graceful no-op and existing behaviour is unchanged. Bridge
 tickets keep the booking rules: no straight home/away, at least 5 games,
 combined odds 3.00+, pre-match only (never mixed with live), one leg per game.
+
+Bridge keys configured in Vercel Production on 2026-12-18; redeploy to load them.
