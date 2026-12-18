@@ -5,6 +5,7 @@ import request from 'supertest';
 import { evaluateAsset, rsi, binaryRouter, performance, MIN_SIGNAL_CONFIDENCE,
   adaptiveQuality, applyAdaptiveGate, TARGET_WIN_RATE } from './binary-trader.js';
 import { formatBinarySignalMessage } from './telegram.js';
+import { assessTradeGates } from './binary-analysis.js';
 
 const candles = closes => closes.map((close, i) => {
   const open = i ? closes[i - 1] : close;
@@ -20,8 +21,13 @@ const walk = (direction, count = 40) => {
   for (let i = 0; i < count; i++) out.push(p += direction * steps[i % 8]);
   return out;
 };
-const climb = walk(1);
-const fall = walk(-1);
+// A trend alone no longer emits: the strong fixtures finish with three
+// confirming closes, which pair with the trend-continuation strategy.
+const extend = (series, direction, steps) => {
+  let p = series.at(-1); return [...series, ...steps.map(x => p += direction * x)];
+};
+const climb = extend(walk(1), 1, [0.05, 0.06, 0.07]);
+const fall = extend(walk(-1), -1, [0.05, 0.06, 0.07]);
 const flat = Array.from({ length: 120 }, () => 100);
 
 test('analysis scores both sides: trend, structure, candles, levels', () => {
@@ -203,4 +209,80 @@ test('last-10 performance scores wins, losses, streak and splits', () => {
   assert.equal(perf.byDirection.CALL.won, 5);
   assert.equal(perf.byAsset['EUR/USD'].lost, 2);
   assert.equal(performance([], 10).winRate, null);
+});
+
+test('gates: pattern without level/strategy match and wick breakout do not emit', () => {
+  // The old engine emitted this climb at 77% on a bullish engulfing at the
+  // top of the move. A reversal pattern away from support counts for nothing.
+  const midMove = evaluateAsset('BTC/USD', candles(walk(1)));
+  assert.equal(midMove.signal, null);
+  assert.equal(midMove.gates.passed, false);
+  assert.match(midMove.reason, /reversal patterns only count at a level/);
+  const midFall = evaluateAsset('ETH/USD', candles(walk(-1)));
+  assert.equal(midFall.signal, null);
+  assert.match(midFall.reason, /bearish engulfing away from validated resistance/);
+  // A wick through heavily touched resistance is not a breakout.
+  const base = walk(1, 0);
+  const series = candles(base);
+  const top = Math.max(...series.map(c => c.high));
+  series.push({ time: 9999, open: base.at(-1), close: top - 0.01,
+    high: top + 0.25, low: base.at(-1) - 0.02, volume: 10 });
+  const wick = evaluateAsset('BTC/USD', series);
+  assert.equal(wick.signal, null);
+  assert.equal(wick.gates.levels.wickThrough, true);
+  assert.match(wick.reason, /wick through resistance.*not a breakout/);
+  assert.match(wick.reason, /room to resistance/);
+});
+
+test('gates: unconfirmed direction waits and says what is missing', () => {
+  const base = walk(1, 0);
+  let p = base.at(-1);
+  const forming = evaluateAsset('BTC/USD', candles([...base, p += 0.02, p += 0.02, p += 0.02]));
+  assert.equal(forming.signal, null);
+  assert.match(forming.reason, /NO TRADE · waiting/);
+  assert.match(forming.reason, /direction confirmation: agreeing market structure/);
+  assert.ok(forming.gates.confirmation.missing.length >= 1);
+  // Unit check: EMA/momentum opposition each block a continuation setup.
+  const ctx = { direction: 'CALL', atr: 1, opposing: null, roomATR: Infinity,
+    behind: { price: 99, touches: 3 }, tightRange: false, wickThrough: false,
+    confirmedBreak: false, atValidatedLevel: false, emaAligned: true,
+    structureAligned: true, confirmingClose: true, macdOpposing: false,
+    momentumOpposing: false, microBreak: true, momentumTurning: true,
+    pattern: { name: 'bullish marubozu (full-body close)', direction: 'CALL', score: 1.5, kind: 'continuation' } };
+  assert.equal(assessTradeGates(ctx).passed, true);
+  assert.match(assessTradeGates({ ...ctx, emaAligned: false }).reason, /EMA alignment/);
+  assert.match(assessTradeGates({ ...ctx, macdOpposing: true }).reason, /MACD to stop opposing/);
+  assert.match(assessTradeGates({ ...ctx, tightRange: true }).reason, /tight range/);
+  assert.match(assessTradeGates({ ...ctx, behind: null }).reason, /no validated support/);
+  // Reversal at a level still needs its own confirmation.
+  const reversal = { ...ctx, atValidatedLevel: true, emaAligned: false, structureAligned: false,
+    pattern: { name: 'bullish engulfing', direction: 'CALL', score: 2, kind: 'reversal' } };
+  assert.match(assessTradeGates(reversal).strategy, /support rejection.*bullish engulfing/);
+  assert.equal(assessTradeGates({ ...reversal, microBreak: false, momentumTurning: false }).passed, false);
+});
+
+test('gates: validated level + confirmation + matched pattern emits; adaptive gate still applies', () => {
+  const strong = evaluateAsset('BTC/USD', candles(climb));
+  assert.equal(strong.gates.passed, true);
+  assert.equal(strong.signal.direction, 'CALL');
+  assert.ok(strong.signal.confidence >= 75);
+  assert.match(strong.signal.strategy, /trend continuation \+ three bullish closes/);
+  assert.match(strong.signal.reasons[0], /^Strategy: /);
+  const down = evaluateAsset('ETH/USD', candles(fall));
+  assert.equal(down.signal.direction, 'PUT');
+  assert.match(down.signal.strategy, /trend continuation \+ three bearish closes/);
+  // Real closes beyond a heavily touched level name the breakout strategy.
+  const base = walk(1, 0);
+  let p = base.at(-1);
+  const breakout = evaluateAsset('BTC/USD', candles([...base, p += 0.15, p += 0.06, p += 0.07]));
+  assert.equal(breakout.gates.levels.confirmedBreak, true);
+  assert.match(breakout.signal.strategy, /confirmed breakout \(above 100\.08, \d+ touches, second close beyond\)/);
+  assert.ok(breakout.signal.confidence >= 75);
+  // The adaptive gate sits on top of all three: a tightened gate still
+  // refuses a 77% gate-passing signal.
+  const settled = [...Array.from({ length: 8 }, () => ({ asset: 'BTC/USD', direction: 'CALL', result: 'won' })),
+    ...Array.from({ length: 2 }, () => ({ asset: 'ETH/USD', direction: 'PUT', result: 'lost' }))];
+  applyAdaptiveGate(strong, adaptiveQuality(settled));
+  assert.equal(strong.signal, null);
+  assert.match(strong.reason, /adaptive minimum/);
 });
