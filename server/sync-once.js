@@ -1,9 +1,15 @@
-// One SportyBet sync, then exit. Run by GitHub Actions every 10 minutes on
-// GitHub's machines (their IP, not Vercel's shared rate-limited ones):
-// live + pre-match boards to TiDB snapshots and Redis, pending ticket
-// status settled into the database. Same public feed, no SportyBet login.
+// One sync, then exit. Run by GitHub Actions every 10 minutes on GitHub's
+// machines (their IP, not Vercel's shared rate-limited ones):
+// 1. Binary Expert Trader cycle — settle expired predictions, generate new
+//    ones under the 75% floor and strategy gates, drop them in Telegram —
+//    so predictions keep coming without anyone keeping the page open.
+//    This runs first and independently: a SportyBet pause or rate limit
+//    must never stop the trader.
+// 2. SportyBet live + pre-match boards to TiDB snapshots and Redis, pending
+//    ticket status settled, then a ticket scan. Same public feed, no
+//    SportyBet login.
 // Env: TIDB_* (or DB_*) required; KV_REST_API_* / UPSTASH_* for Redis;
-// TELEGRAM_BOT_TOKEN optional for settlement notifications.
+// TELEGRAM_BOT_TOKEN optional for ticket and binary notifications.
 import 'dotenv/config';
 // Without APP_URL the Telegram bot treats this as local dev and starts
 // long-polling, fighting the production webhook. Default it here so the
@@ -16,48 +22,72 @@ import { runCycle } from './worker.js';
 import { settlePendingBookings, createBot, runAutomationTick } from './automation.js';
 import { createAccountingOverview } from './accounting.js';
 import { gatedSportyBet, sportyBetPaused } from './sportybet-sync.js';
+import { runBinaryCycle } from './binary-trader.js';
+
+const pool = createDatabasePool();
+const telegram = createBot(pool);
+let failed = false;
+
+// Binary predictions first, whatever SportyBet is doing.
+try {
+  const binary = await runBinaryCycle(pool, { telegram, source: 'sync' });
+  const { stored, settledCount, waiting, effectiveMinConfidence } = binary.automation;
+  console.log('binary trader ok, settled:', settledCount,
+    'new predictions:', stored.length,
+    'waiting:', waiting.length,
+    'minimum confidence:', effectiveMinConfidence + '%');
+  for (const signal of stored)
+    console.log('binary prediction:', signal.pair, signal.direction,
+      signal.confidence + '%', signal.strategy || '',
+      'telegram chats:', signal.telegramSent);
+  for (const item of waiting)
+    console.log('binary waiting:', item.pair, '-', item.reason);
+} catch (error) {
+  failed = true;
+  console.warn('binary trader cycle failed:', error.message);
+}
 
 if (sportyBetPaused()) {
-  console.log('SportyBet calls paused until 05:24 WAT; skipping this run entirely.');
-  process.exit(0);
+  console.log('SportyBet calls paused; skipping SportyBet sync this run (binary trader already ran).');
+  await pool.end().catch(() => {});
+  process.exit(failed ? 1 : 0);
 }
-const pool = createDatabasePool();
 const sportyBet = createSportyBetBooking();
 const snapshots = createBoardSnapshots(pool);
-let failed = false;
+let sportyFailed = false;
 for (const kind of ['live', 'daily']) {
   try {
     const result = await runCycle({ sportyBet, snapshots, kind, dry: false });
     console.log(kind, result.fixtures, 'fixtures',
       result.errors.length ? result.errors.join('; ') : 'ok');
   } catch (error) {
-    failed = true;
+    sportyFailed = true;
     console.warn(kind, 'sync failed:', error.message);
   }
 }
 try {
   const gated = gatedSportyBet(sportyBet, { snapshots });
-  await settlePendingBookings(pool, gated, { limit: 50, telegram: createBot(pool) });
+  await settlePendingBookings(pool, gated, { limit: 50, telegram });
   console.log('ticket status sync ok');
 } catch (error) {
-  failed = true;
+  sportyFailed = true;
   console.warn('ticket status sync failed:', error.message);
 }
 // Fresh fixtures just landed: scan for tickets right now and send any new
 // booking codes to Telegram in the same run. If the boards failed (rate
 // limit), skip the scan entirely — verifying slips would only hammer a
 // SportyBet that just told us to back off.
-if (failed) {
+if (sportyFailed) {
   console.log('ticket scan skipped: board sync failed, backing off until next run');
 } else try {
   const gated = gatedSportyBet(sportyBet, { snapshots });
   const { overview } = createAccountingOverview(pool);
   const result = await runAutomationTick(pool,
-    { booking: gated, overview, telegram: createBot(pool) });
+    { booking: gated, overview, telegram });
   console.log('ticket scan ok, accounts scanned:', result.scanned);
 } catch (error) {
-  failed = true;
+  sportyFailed = true;
   console.warn('ticket scan failed:', error.message);
 }
 await pool.end().catch(() => {});
-process.exit(failed ? 1 : 0);
+process.exit(failed || sportyFailed ? 1 : 0);

@@ -67,6 +67,13 @@ export async function createBinaryTables(db) {
     notified BOOLEAN NOT NULL DEFAULT FALSE,
     UNIQUE (asset, window_start), INDEX created (created_at)
   ) ENGINE=InnoDB`);
+  await db.query(`CREATE TABLE IF NOT EXISTS binary_automation_runs (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    source VARCHAR(24) NOT NULL, ran_at DATETIME(3) NOT NULL,
+    stored_count INT NOT NULL DEFAULT 0, settled_count INT NOT NULL DEFAULT 0,
+    waiting_count INT NOT NULL DEFAULT 0, effective_min_confidence INT NOT NULL,
+    summary JSON DEFAULT NULL, INDEX ran (ran_at)
+  ) ENGINE=InnoDB`);
 }
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
@@ -244,123 +251,181 @@ export function applyAdaptiveGate(asset, adaptation) {
   return asset;
 }
 
-export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Date.now }) {
-  const router = express.Router();
-  const wrap = fn => (req, res, next) => fn(req, res).catch(next);
-  let schemaReady = null, countingReset = null;
-  router.use((req, res, next) => {
-    schemaReady ??= ensureBinaryDayReset(pool, { now })
-      .then(info => { countingReset = info; })
-      .catch(error => console.warn('Binary signals schema unavailable:', error.code || 'internal'));
-    schemaReady.then(() => next(), next);
-  });
-  const countingEpoch = () => countingReset?.resetAtDb || '1970-01-01 00:00:00.000';
+// Latest automatic (sync) binary cycle, for /api/health verification
+// without a login: when predictions last ran unattended, how many were
+// stored/settled, and why the rest are waiting. No account data.
+export async function latestBinaryAutomation(db) {
+  await createBinaryTables(db);
+  const [rows] = await db.execute(
+    `SELECT source, ran_at, stored_count, settled_count, waiting_count,
+            effective_min_confidence, summary FROM binary_automation_runs
+     WHERE source = 'sync' ORDER BY ran_at DESC LIMIT 1`);
+  const row = rows?.[0];
+  if (!row) return null;
+  const ranAt = row.ran_at instanceof Date ? row.ran_at.toISOString()
+    : String(row.ran_at).replace(' ', 'T') + (String(row.ran_at).endsWith('Z') ? '' : 'Z');
+  return { source: row.source, ranAt, storedCount: Number(row.stored_count) || 0,
+    settledCount: Number(row.settled_count) || 0,
+    waitingCount: Number(row.waiting_count) || 0,
+    effectiveMinConfidence: Number(row.effective_min_confidence) || MIN_SIGNAL_CONFIDENCE,
+    summary: decode(row.summary) };
+}
 
-  async function settleExpired(candlesByPair) {
-    const [rows] = await pool.execute(
-      `SELECT id, asset, direction, entry_price, expires_at FROM binary_signals
-       WHERE result IS NULL AND created_at >= ? AND expires_at <= UTC_TIMESTAMP(3)
-       ORDER BY expires_at LIMIT 20`, [countingEpoch()]);
-    for (const row of rows) {
-      const candles = candlesByPair.get(row.asset) || [];
-      // Exit price = close of the candle covering the expiry minute, so a
-      // late page load cannot rewrite the result with a later price.
-      const expiry = new Date(row.expires_at).getTime();
-      const candle = candles.find(c => c.time * 1000 + 60000 >= expiry) || candles.at(-1);
-      const exit = candle?.close;
-      if (!Number.isFinite(exit)) continue;
-      const entry = Number(row.entry_price);
-      const result = exit === entry ? 'draw'
-        : (row.direction === 'CALL') === (exit > entry) ? 'won' : 'lost';
-      await pool.execute(
-        'UPDATE binary_signals SET result=?, exit_price=? WHERE id=? AND result IS NULL',
-        [result, exit, row.id]);
+// One full Binary Expert Trader cycle: fetch candles for every asset,
+// settle expired predictions, apply the 75% floor, the three strategy
+// gates (inside analyze) and the adaptive gate, store at most one new
+// signal per asset per 5-minute window, and drop new signals in Telegram.
+// Callable outside the web app so the free GitHub Actions sync can keep
+// predictions flowing without anyone keeping the trader page open.
+// Telegram delivery is awaited, so a one-shot sync process cannot exit
+// before the message is sent. Nothing here lowers the floor or weakens a
+// gate to force a signal: no qualifying setup means NO TRADE waiting.
+export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
+  now = Date.now, source = 'sync' } = {}) {
+  const countingReset = await ensureBinaryDayReset(pool, { now });
+  const countingEpoch = countingReset?.resetAtDb || '1970-01-01 00:00:00.000';
+
+  const evaluated = await Promise.allSettled(BINARY_ASSETS.map(async asset => {
+    const candles = await cached('binary-candles:' + asset.product,
+      { ttlSeconds: 25, staleSeconds: 300 }, () => asset.kind === 'forex'
+        ? fetchForexCandles(asset.product, fetcher)
+        : fetchCandles(asset.product, fetcher));
+    return { asset, candles, evaluated: evaluateAsset(asset.pair, candles, asset.kind) };
+  }));
+  const assets = evaluated.map((result, i) => result.status === 'fulfilled' ? result.value.evaluated
+    : { pair: BINARY_ASSETS[i].pair, kind: BINARY_ASSETS[i].kind, price: null, signal: null, reason: 'NO TRADE — price feed unavailable right now. Waiting.' });
+  // Defence in depth: analysis already enforces the floor, but nothing
+  // below 75% may be presented, stored or dropped in Telegram as a signal.
+  for (const asset of assets) {
+    if (asset.signal && asset.signal.confidence < MIN_SIGNAL_CONFIDENCE) {
+      asset.reason = `NO TRADE — setup confidence ${asset.signal.confidence}% is below the ${MIN_SIGNAL_CONFIDENCE}% minimum. Waiting for a stronger setup.`;
+      asset.signal = null;
     }
   }
+  const candlesByPair = new Map(evaluated.filter(r => r.status === 'fulfilled')
+    .map(r => [r.value.asset.pair, r.value.candles]));
 
-  async function dropSignal(signal) {
-    if (!telegram) return;
+  // Settle expired predictions first, so last-10 counting and the
+  // adaptive gate progress even when nobody opens the page.
+  let settledCount = 0;
+  const [expired] = await pool.execute(
+    `SELECT id, asset, direction, entry_price, expires_at FROM binary_signals
+     WHERE result IS NULL AND created_at >= ? AND expires_at <= UTC_TIMESTAMP(3)
+     ORDER BY expires_at LIMIT 20`, [countingEpoch]);
+  for (const row of expired) {
+    const candles = candlesByPair.get(row.asset) || [];
+    // Exit price = close of the candle covering the expiry minute, so a
+    // late run cannot rewrite the result with a later price.
+    const expiry = new Date(row.expires_at).getTime();
+    const candle = candles.find(c => c.time * 1000 + 60000 >= expiry) || candles.at(-1);
+    const exit = candle?.close;
+    if (!Number.isFinite(exit)) continue;
+    const entry = Number(row.entry_price);
+    const result = exit === entry ? 'draw'
+      : (row.direction === 'CALL') === (exit > entry) ? 'won' : 'lost';
+    const [updated] = await pool.execute(
+      'UPDATE binary_signals SET result=?, exit_price=? WHERE id=? AND result IS NULL',
+      [result, exit, row.id]);
+    if (updated.affectedRows) settledCount++;
+  }
+
+  const [settledRows] = await pool.execute(
+    `SELECT asset, direction, result, confidence, created_at FROM binary_signals
+     WHERE result IS NOT NULL AND created_at >= ? ORDER BY expires_at DESC LIMIT 50`,
+    [countingEpoch]);
+  const settled = settledRows;
+  const adaptation = adaptiveQuality(settled);
+  for (const asset of assets) applyAdaptiveGate(asset, adaptation);
+
+  const dropSignal = async signal => {
+    if (!telegram) return 0;
     const { formatBinarySignalMessage } = await import('./telegram.js');
     const [chats] = await pool.execute(
       'SELECT DISTINCT telegram_chat_id FROM automation_settings WHERE telegram_chat_id IS NOT NULL LIMIT 100');
+    let sent = 0;
     for (const { telegram_chat_id } of chats) {
-      await telegram.send(telegram_chat_id, formatBinarySignalMessage(signal))
-        .catch(error => console.warn('Binary signal Telegram drop failed:', error.code || 'internal'));
+      try {
+        await telegram.send(telegram_chat_id, formatBinarySignalMessage(signal));
+        sent++;
+      } catch (error) {
+        console.warn('Binary signal Telegram drop failed:', error.code || 'internal');
+      }
+    }
+    return sent;
+  };
+
+  // One signal per asset per 5-minute window; new ones drop in Telegram.
+  const windowStart = new Date(Math.floor(now() / (EXPIRY_MINUTES * 60000)) * EXPIRY_MINUTES * 60000);
+  const stored = [];
+  for (const asset of assets) {
+    if (!asset.signal) continue;
+    const expiresAt = new Date(now() + EXPIRY_MINUTES * 60000);
+    const [insert] = await pool.execute(
+      `INSERT IGNORE INTO binary_signals
+       (asset, direction, entry_price, confidence, reasons, window_start, created_at, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?)`,
+      [asset.pair, asset.signal.direction, asset.price, asset.signal.confidence,
+       JSON.stringify(asset.signal.reasons), windowStart, expiresAt]);
+    asset.signal.expiresAt = expiresAt.toISOString();
+    if (insert.affectedRows) {
+      await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [insert.insertId]);
+      const telegramSent = await dropSignal({ ...asset, expiresAt });
+      stored.push({ pair: asset.pair, direction: asset.signal.direction,
+        confidence: asset.signal.confidence, strategy: asset.signal.strategy || null,
+        expiresAt: expiresAt.toISOString(), telegramSent });
     }
   }
 
+  const [history] = await pool.execute(
+    `SELECT asset, direction, entry_price, exit_price, confidence, reasons,
+            created_at, expires_at, result FROM binary_signals
+     WHERE created_at >= ? ORDER BY created_at DESC LIMIT 20`, [countingEpoch]);
+  const decodedHistory = history.map(h => ({ ...h, reasons: decode(h.reasons) }));
+  const waiting = assets.filter(a => !a.signal)
+    .map(a => ({ pair: a.pair, reason: a.reason || 'NO TRADE — waiting.' }));
+  const summary = { stored, settledCount, waiting,
+    effectiveMinConfidence: adaptation.effectiveMinConfidence,
+    adaptationMode: adaptation.mode };
+  // Record the cycle so production can be verified without a login and
+  // Frankin can see predictions are flowing (or honestly waiting).
+  try {
+    await pool.execute(
+      `INSERT INTO binary_automation_runs
+       (source, ran_at, stored_count, settled_count, waiting_count,
+        effective_min_confidence, summary)
+       VALUES (?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?)`,
+      [source, stored.length, settledCount, waiting.length,
+       adaptation.effectiveMinConfidence, JSON.stringify(summary)]);
+  } catch (error) {
+    console.warn('Binary automation run record failed:', error.code || 'internal');
+  }
+  return {
+    generatedAt: new Date(now()).toISOString(), expiryMinutes: EXPIRY_MINUTES,
+    minConfidence: MIN_SIGNAL_CONFIDENCE,
+    countingReset: countingReset && { lagosDate: countingReset.lagosDate,
+      deletedCount: countingReset.deletedCount, resetAt: countingReset.resetAt },
+    effectiveMinConfidence: adaptation.effectiveMinConfidence,
+    adaptation,
+    automation: { source, ...summary },
+    platforms: ['Pocket Option', 'Binomo'], assets,
+    history: decodedHistory,
+    last10Predictions: decodedHistory.slice(0, 10),
+    record: {
+      settled: settled.length,
+      won: settled.filter(h => h.result === 'won').length,
+      lost: settled.filter(h => h.result === 'lost').length,
+    },
+    last10: performance(settled, 10),
+    last50: performance(settled, 50),
+    disclaimer: 'Educational signals from spot prices, not financial advice. Pocket Option and Binomo OTC prices can differ, binary trades can lose the full stake, and no trade is placed for you.',
+  };
+}
+
+export function binaryRouter({ pool, telegram = null, fetcher = fetch, now = Date.now }) {
+  const router = express.Router();
+  const wrap = fn => (req, res, next) => fn(req, res).catch(next);
   router.get('/signals', wrap(async (req, res) => {
-    const evaluated = await Promise.allSettled(BINARY_ASSETS.map(async asset => {
-      const candles = await cached('binary-candles:' + asset.product,
-        { ttlSeconds: 25, staleSeconds: 300 }, () => asset.kind === 'forex'
-          ? fetchForexCandles(asset.product, fetcher)
-          : fetchCandles(asset.product, fetcher));
-      return { asset, candles, evaluated: evaluateAsset(asset.pair, candles, asset.kind) };
-    }));
-    const assets = evaluated.map((result, i) => result.status === 'fulfilled' ? result.value.evaluated
-      : { pair: BINARY_ASSETS[i].pair, kind: BINARY_ASSETS[i].kind, price: null, signal: null, reason: 'NO TRADE — price feed unavailable right now. Waiting.' });
-    // Defence in depth: analysis already enforces the floor, but nothing
-    // below 75% may be presented, stored or dropped in Telegram as a signal.
-    for (const asset of assets) {
-      if (asset.signal && asset.signal.confidence < MIN_SIGNAL_CONFIDENCE) {
-        asset.reason = `NO TRADE — setup confidence ${asset.signal.confidence}% is below the ${MIN_SIGNAL_CONFIDENCE}% minimum. Waiting for a stronger setup.`;
-        asset.signal = null;
-      }
-    }
-    const candlesByPair = new Map(evaluated.filter(r => r.status === 'fulfilled')
-      .map(r => [r.value.asset.pair, r.value.candles]));
-    await settleExpired(candlesByPair).catch(() => {});
-    const [settledRows] = await pool.execute(
-      `SELECT asset, direction, result, confidence, created_at FROM binary_signals
-       WHERE result IS NOT NULL AND created_at >= ? ORDER BY expires_at DESC LIMIT 50`,
-      [countingEpoch()]);
-    const settled = settledRows;
-    const adaptation = adaptiveQuality(settled);
-    for (const asset of assets) applyAdaptiveGate(asset, adaptation);
-
-    // One signal per asset per 5-minute window; new ones drop in Telegram.
-    const windowStart = new Date(Math.floor(now() / (EXPIRY_MINUTES * 60000)) * EXPIRY_MINUTES * 60000);
-    for (const asset of assets) {
-      if (!asset.signal) continue;
-      const expiresAt = new Date(now() + EXPIRY_MINUTES * 60000);
-      const [insert] = await pool.execute(
-        `INSERT IGNORE INTO binary_signals
-         (asset, direction, entry_price, confidence, reasons, window_start, created_at, expires_at)
-         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?)`,
-        [asset.pair, asset.signal.direction, asset.price, asset.signal.confidence,
-         JSON.stringify(asset.signal.reasons), windowStart, expiresAt]);
-      asset.signal.expiresAt = expiresAt.toISOString();
-      if (insert.affectedRows) {
-        await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [insert.insertId]);
-        void dropSignal({ ...asset, expiresAt });
-      }
-    }
-
-    const [history] = await pool.execute(
-      `SELECT asset, direction, entry_price, exit_price, confidence, reasons,
-              created_at, expires_at, result FROM binary_signals
-       WHERE created_at >= ? ORDER BY created_at DESC LIMIT 20`, [countingEpoch()]);
-    const decodedHistory = history.map(h => ({ ...h, reasons: decode(h.reasons) }));
-    res.json({
-      generatedAt: new Date(now()).toISOString(), expiryMinutes: EXPIRY_MINUTES,
-      minConfidence: MIN_SIGNAL_CONFIDENCE,
-      countingReset: countingReset && { lagosDate: countingReset.lagosDate,
-        deletedCount: countingReset.deletedCount, resetAt: countingReset.resetAt },
-      effectiveMinConfidence: adaptation.effectiveMinConfidence,
-      adaptation,
-      platforms: ['Pocket Option', 'Binomo'], assets,
-      history: decodedHistory,
-      last10Predictions: decodedHistory.slice(0, 10),
-      record: {
-        settled: settled.length,
-        won: settled.filter(h => h.result === 'won').length,
-        lost: settled.filter(h => h.result === 'lost').length,
-      },
-      last10: performance(settled, 10),
-      last50: performance(settled, 50),
-      disclaimer: 'Educational signals from spot prices, not financial advice. Pocket Option and Binomo OTC prices can differ, binary trades can lose the full stake, and no trade is placed for you.',
-    });
+    res.json(await runBinaryCycle(pool, { telegram, fetcher, now, source: 'page' }));
   }));
-
   return router;
 }
