@@ -37,7 +37,7 @@ try {
   for (const signal of stored)
     console.log('binary prediction:', signal.pair, signal.direction,
       Math.round(signal.probability * 100) + '% calibrated', signal.setupName || '',
-      'telegram chats:', signal.telegramSent);
+      signal.shadow ? '(shadow)' : '', 'telegram chats:', signal.telegramSent);
   for (const item of waiting)
     console.log('binary waiting:', item.pair, '-', item.reason);
 } catch (error) {
@@ -49,7 +49,7 @@ if (!sportyBetAutomationEnabled()) {
   // Off until SportyBet grants official access (SPORTYBET_AUTOMATION=on
   // brings it back). Exit 0 unconditionally — even a binary backup hiccup
   // must not fail this job and restart GitHub's routine failure mail; the
-  // trader's primary 5-minute cycle runs independently anyway.
+  // trader's primary minute cycle runs independently anyway.
   console.log('SportyBet automation off (awaiting official access); no SportyBet calls this run. Binary backup cycle above is best-effort only.');
   await pool.end().catch(() => {});
   process.exit(0);

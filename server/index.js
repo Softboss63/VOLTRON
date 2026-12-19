@@ -44,7 +44,7 @@ app.use('/api/auth', authRouter(pool));
 app.use('/api/telegram', telegramWebhookRouter(pool));
 app.use('/api/widgets', widgetRouter(fixtures));
 app.use('/api/accounting', requireUser(pool), accountingRouter(pool, { booking: sportyBet }));
-// Public but claim-throttled (one real cycle per 5-minute window) so a
+// Public but claim-throttled (one real cycle per minute) so a
 // scheduler/pinger can keep predictions flowing promptly; summary only.
 app.use('/api/binary', binaryCycleRouter({ pool, telegram: createBot(pool) }));
 app.use('/api/binary', requireUser(pool), binaryRouter({ pool, telegram: createBot(pool) }));

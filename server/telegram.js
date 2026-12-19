@@ -176,20 +176,28 @@ export function formatKillSwitchMessage(until) {
   ].join('\n');
 }
 
-export function formatBinarySignalMessage({ pair, price, signal, entryAt, expiresAt, delaySeconds }) {
+// A 1-minute signal has to carry its tier and its honest rate in the
+// message itself, because the person reading it has seconds, not a page
+// to check. Below-break-even tiers say so before the reasons, not after.
+export function formatBinarySignalMessage({ pair, price, signal, regime, entryAt, expiresAt, delaySeconds }) {
   const call = signal.direction === 'CALL';
-  const pct = Math.round((signal.probability ?? 0.59) * 100);
+  const pct = Math.round((signal.probability ?? 0.57) * 100);
+  const measured = signal.measured;
+  const regimeLabel = signal.regimeLabel || regime?.label || signal.regime || null;
+  const clock = value => new Date(value).toLocaleTimeString('en-GB',
+    { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
   return [
-    `${call ? '🟢' : '🔴'} <b>Voltron Binary Expert Trader</b>`,
+    `${call ? '🟢' : '🔴'} <b>Voltron Binary Expert Trader · 1 minute</b>`,
     '',
-    `<b>${escapeTelegramHtml(pair)}</b> · <b>${escapeTelegramHtml(signal.direction)}</b> ${call ? '⬆️' : '⬇️'} · ${escapeTelegramHtml(signal.setupName || 'Fade extremes')}`,
-    `Calibrated probability: <b>${pct}%</b> (measured backtest rate on Coinbase spot, not a confidence score; break-even at 80% payout is 55.6%)`,
-    `Entry reference: <b>${escapeTelegramHtml(price)}</b> (Coinbase spot close at the boundary)`,
-    entryAt ? `Entry: <b>${wat(entryAt)} WAT</b> · Expiry: <b>${wat(expiresAt)} WAT</b> (5 minutes)` : `Expiry: <b>5 minutes</b> (${wat(expiresAt)} WAT)`,
-    delaySeconds != null ? `Act now if you're taking it — this went out ${delaySeconds}s into the window, and acting a full minute late cost about five points in the backtest.` : null,
+    `<b>${escapeTelegramHtml(pair)}</b> · <b>${escapeTelegramHtml(signal.direction)}</b> ${call ? '⬆️' : '⬇️'} · <b>Tier ${escapeTelegramHtml(signal.tier ?? '—')} ${escapeTelegramHtml(signal.tierName || '')}</b>`,
+    regimeLabel ? `Regime: <b>${escapeTelegramHtml(regimeLabel)}</b>${signal.regimeDirection ? ` (${escapeTelegramHtml(signal.regimeDirection)})` : ''} — context only, it doesn't gate the signal` : null,
+    `Calibrated probability: <b>${pct}%</b>${measured ? ` (this tier measured ${measured.winRate}% over ${Number(measured.n).toLocaleString('en-US')} backtested trades on Coinbase spot)` : ''}. Break-even at an 80% payout is 55.6%${signal.belowBreakEven ? ' — <b>this tier is below break-even at that payout</b>, so it needs roughly 85%+ payout or the 2-minute expiry to be worth taking' : ''}.`,
+    `Entry reference: <b>${escapeTelegramHtml(price)}</b> (Coinbase spot close at the 5-minute boundary)`,
+    entryAt ? `Entry: <b>${clock(entryAt)} WAT</b> · Expiry: <b>${clock(expiresAt)} WAT</b> (1 minute)` : `Expiry: <b>1 minute</b> (${clock(expiresAt)} WAT)`,
+    delaySeconds != null ? `Act now if you're taking it — this went out ${delaySeconds}s after the boundary, and a 1-minute signal acted on a minute late measured 53.9% instead of 57.6%.` : null,
     '',
     ...(signal.reasons || []).map(r => `• ${escapeTelegramHtml(r)}`),
     '',
-    'Pocket Option / Binomo: open the pair, set 5-minute expiry, and decide for yourself. OTC quotes can differ enough from spot to erase a thin edge, binary trades can lose the full stake, and no trade is placed for you.',
+    'Pocket Option / Binomo: open the pair, set 1-minute expiry (2 minutes measured better for every tier, if your payout there is similar), and decide for yourself. OTC quotes can differ enough from spot to erase a 1-minute edge, binary trades can lose the full stake, and no trade is placed for you.',
   ].filter(Boolean).join('\n');
 }
