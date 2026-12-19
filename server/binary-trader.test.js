@@ -2,307 +2,274 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
 import request from 'supertest';
-import { evaluateAsset, rsi, binaryRouter, performance, MIN_SIGNAL_CONFIDENCE,
-  adaptiveQuality, applyAdaptiveGate, TARGET_WIN_RATE,
-  ensureBinaryDayReset, BINARY_DAY_RESET, runBinaryCycle, latestBinaryAutomation,
-  runThrottledBinaryCycle, binaryCycleRouter } from './binary-trader.js';
+import { evaluateAsset, binaryRouter, performance, ensureBinaryDayReset,
+  BINARY_DAY_RESET, runBinaryCycle, runThrottledBinaryCycle, binaryCycleRouter,
+  cycleTarget, fetchCandles, readBinaryState, BINARY_ASSETS } from './binary-trader.js';
+import { analyzeFade, settleExact, limitPerWindow, FADE_EXTREMES, BREAK_EVEN,
+  expectancyPerUnit } from './binary-analysis.js';
 import { formatBinarySignalMessage } from './telegram.js';
-import { assessTradeGates } from './binary-analysis.js';
 
-const candles = closes => closes.map((close, i) => {
-  const open = i ? closes[i - 1] : close;
-  return { time: i * 60, open, close, volume: 10,
-    high: Math.max(open, close) + 0.02, low: Math.min(open, close) - 0.02 };
-});
-// Gentle, steady climb: trend up, positive momentum, RSI strong but not extreme.
-const walk = (direction, count = 40) => {
-  let p = 100; const out = [];
-  const base = [0.05, -0.06, 0.04, -0.03, 0.06, -0.05, 0.02, -0.03];
-  for (let i = 0; i < 80; i++) out.push(p += base[i % 8]);
-  const steps = [0.09, -0.04, 0.08, 0.03, -0.03, 0.10, -0.02, 0.07];
-  for (let i = 0; i < count; i++) out.push(p += direction * steps[i % 8]);
-  return out;
+const B = 1800000000; // a 5-minute boundary, epoch seconds
+// 180 closed 1-minute candles ending at the boundary: quiet, then a sharp
+// move so RSI goes extreme while ATR14 expands past ATR60.
+function series(dir = -1, steps = 12, mag = 0.5, boundary = B) {
+  let p = 100; const closes = [];
+  for (let i = 0; i < 180 - steps; i++) closes.push(p += (i % 2 ? 0.02 : -0.02));
+  for (let i = 0; i < steps; i++) closes.push(p += dir * mag);
+  return closes.map((close, i) => {
+    const open = i ? closes[i - 1] : close;
+    return { time: boundary - 60 - (179 - i) * 60, open, close, volume: 10,
+      high: Math.max(open, close) + 0.01, low: Math.min(open, close) - 0.01 };
+  });
+}
+const quiet = () => series(0, 0, 0);
+const steadyFall = () => {
+  let p = 100; const closes = [];
+  for (let i = 0; i < 180; i++) closes.push(p -= 0.1);
+  return closes.map((close, i) => { const open = i ? closes[i - 1] : close + 0.1;
+    return { time: B - 60 - (179 - i) * 60, open, close, volume: 10,
+      high: open + 0.01, low: close - 0.01 }; });
 };
-// A trend alone no longer emits: the strong fixtures finish with three
-// confirming closes, which pair with the trend-continuation strategy.
-const extend = (series, direction, steps) => {
-  let p = series.at(-1); return [...series, ...steps.map(x => p += direction * x)];
-};
-const climb = extend(walk(1), 1, [0.05, 0.06, 0.07]);
-const fall = extend(walk(-1), -1, [0.05, 0.06, 0.07]);
-const flat = Array.from({ length: 120 }, () => 100);
 
-test('analysis scores both sides: trend, structure, candles, levels', () => {
-  const up = evaluateAsset('BTC/USD', candles(climb));
-  assert.equal(up.signal?.direction, 'CALL');
-  assert.ok(up.signal.reasons.length >= 3);
-  assert.ok(up.score.bullish > up.score.bearish);
-  const down = evaluateAsset('ETH/USD', candles(fall));
-  assert.equal(down.signal?.direction, 'PUT');
-  assert.ok(down.score.bearish > down.score.bullish);
-  assert.equal(evaluateAsset('SOL/USD', candles(flat)).signal, null);
-  assert.equal(evaluateAsset('XRP/USD', candles([1, 2, 3])).signal, null);
-  assert.ok(rsi(climb) > 50);
-  assert.ok('support' in up && 'resistance' in up && 'pattern' in up);
+test('fade extremes: oversold CALL, overbought PUT, calibrated 59%, nothing else', () => {
+  const call = analyzeFade(series(-1), B);
+  assert.equal(call.signal.direction, 'CALL');
+  assert.ok(call.rsi <= 25 && call.volRatio > 1.2);
+  assert.equal(call.signal.probability, 0.59);
+  assert.equal(call.signal.confidence, 59, 'legacy column carries the measured rate, not 70-90');
+  assert.equal(call.price, series(-1).at(-1).close, 'entry is the boundary candle close');
+  const put = analyzeFade(series(1), B);
+  assert.equal(put.signal.direction, 'PUT');
+  assert.ok(put.rsi >= 75);
+  // The old engine bought this climb; the rebuild fades it.
+  assert.match(put.signal.reasons.join(' '), /59\.6% over 1,669/);
+  assert.equal(analyzeFade(quiet(), B).signal, null);
+  assert.match(analyzeFade(quiet(), B).reason, /isn't extreme/);
+  const steady = analyzeFade(steadyFall(), B);
+  assert.equal(steady.signal, null, 'extreme RSI without expanding volatility was not the proven rule');
+  assert.match(steady.reason, /volatility isn't expanding/);
+  assert.ok(FADE_EXTREMES.calibratedProbability > BREAK_EVEN);
+  assert.equal(Number((BREAK_EVEN * 100).toFixed(1)), 55.6);
+  assert.ok(expectancyPerUnit() > 0);
 });
 
-test('no signal below 70% confidence: weaker setups are NO TRADE', () => {
-  assert.equal(MIN_SIGNAL_CONFIDENCE, 70);
-  // 20-step climb scores 68%: below the revised 70% floor, NO TRADE.
-  const weak = evaluateAsset('BTC/USD', candles(walk(1, 20)));
-  assert.equal(weak.signal, null);
-  assert.match(weak.reason, /NO TRADE/);
-  assert.match(weak.reason, /below the 70% minimum/);
-  const weakDown = evaluateAsset('ETH/USD', candles(walk(-1, 20)));
-  assert.equal(weakDown.signal, null);
-  assert.match(weakDown.reason, /NO TRADE/);
-  // 71% now clears the floor, but the strategy gates still apply: this
-  // setup has no pattern paired with a strategy, so it stays NO TRADE
-  // and no longer cites the confidence minimum.
-  const gated = evaluateAsset('BTC/USD', candles(walk(1, 25)));
-  assert.equal(gated.signal, null);
-  assert.match(gated.reason, /no directional candlestick pattern/);
-  assert.doesNotMatch(gated.reason, /below the 70% minimum/);
-  // Strong setups still fire, at or above the floor, both directions.
-  for (const [pair, series] of [['BTC/USD', climb], ['ETH/USD', fall]]) {
-    const strong = evaluateAsset(pair, candles(series));
-    assert.ok(strong.signal, pair);
-    assert.ok(strong.signal.confidence >= 70, `${pair} ${strong.signal.confidence}`);
-  }
-  assert.match(evaluateAsset('SOL/USD', candles(flat)).reason, /NO TRADE/);
+test('staleness, gaps, degenerate candles and forming candles never signal', () => {
+  // Saturday gold, in spirit: the newest candle closed 11 hours ago.
+  const stale = series(-1).map(c => ({ ...c, time: c.time - 11 * 3600 }));
+  assert.match(analyzeFade(stale, B).reason, /Stale data never signals/);
+  // Forming candle present, boundary candle missing: still nothing.
+  const forming = [...series(-1).slice(0, -1),
+    { time: B, open: 94, close: 93, high: 94, low: 93, volume: 1 }];
+  assert.equal(analyzeFade(forming, B).signal, null);
+  // Outage stretched the window.
+  const gappy = series(-1).map((c, i) => i < 90 ? { ...c, time: c.time - 3600 } : c);
+  assert.match(analyzeFade(gappy, B).reason, /gaps/);
+  // Yahoo EUR/GBP/AUD shape.
+  const flat = series(-1).map(c => ({ ...c, open: c.close, high: c.close, low: c.close }));
+  assert.match(analyzeFade(flat, B).reason, /degenerate/);
+  assert.equal(analyzeFade(series(-1), B + 60).signal, null, 'boundaries only');
+  assert.deepEqual(BINARY_ASSETS.map(a => a.pair), ['BTC/USD', 'ETH/USD', 'SOL/USD', 'XRP/USD']);
 });
 
-test('overbought rejection scores bearish even inside an uptrend', () => {
-  // Strong climb, then a sharp rejection candle at the top.
-  const closes = [...walk(1)];
-  const series = candles(closes);
-  const top = closes.at(-1);
-  series.push({ time: 9999, open: top, close: top - 0.25, high: top + 0.3, low: top - 0.27, volume: 20 });
-  const result = evaluateAsset('BTC/USD', series);
-  assert.ok(result.score.bearish > 0, JSON.stringify(result.score));
-  assert.ok(!result.signal || result.signal.against.length > 0);
+test('correlation limit keeps the two most extreme and labels the rest', () => {
+  const assets = [
+    { pair: 'BTC/USD', rsi: 1, signal: { direction: 'CALL', extremity: 49 } },
+    { pair: 'ETH/USD', rsi: 20, signal: { direction: 'CALL', extremity: 30 } },
+    { pair: 'SOL/USD', rsi: 5, signal: { direction: 'CALL', extremity: 45 } },
+    { pair: 'XRP/USD', rsi: 24, signal: { direction: 'CALL', extremity: 26 } },
+  ];
+  limitPerWindow(assets);
+  assert.deepEqual(assets.filter(a => a.signal).map(a => a.pair), ['BTC/USD', 'SOL/USD']);
+  assert.match(assets[1].reason, /16 in a row/);
 });
 
-test('new signal is stored once per window and dropped in Telegram', async () => {
-  const rows = [], sent = [];
+test('settlement uses the exact expiry candle or stays pending', () => {
+  const expiry = (B + 300) * 1000;
+  const candles = [{ time: B + 240, close: 95 }, { time: B + 300, close: 90 }];
+  assert.deepEqual(settleExact(candles, { direction: 'CALL', entryPrice: 94, expiresAtMs: expiry }),
+    { exit: 95, result: 'won' });
+  assert.equal(settleExact([{ time: B + 300, close: 90 }, { time: B - 60, close: 94 }],
+    { direction: 'CALL', entryPrice: 94, expiresAtMs: expiry }), null,
+    'no covering-candle or latest-candle fabrication');
+  // DECIMAL(24,8) rounding must not invent a win from an identical price.
+  assert.equal(settleExact([{ time: B + 240, close: 3677.89990234375 }],
+    { direction: 'CALL', entryPrice: '3677.89990234', expiresAtMs: expiry }).result, 'draw');
+});
+
+test('cycle target: early ping waits for its boundary, mid-window signals nothing', () => {
+  const boundary = B * 1000;
+  assert.equal(cycleTarget(boundary - 49000), boundary, 'the :x4:11 scheduler ping');
+  assert.equal(cycleTarget(boundary + 30000), boundary);
+  assert.equal(cycleTarget(boundary + 100000), null);
+  assert.equal(cycleTarget(boundary + 299000), boundary + 300000);
+});
+
+test('candles are fetched with an explicit range, never the stale default', async () => {
+  let url;
+  const candles = await fetchCandles('BTC-USD', async u => {
+    url = String(u);
+    return { ok: true, json: async () => [[B - 60, 93, 95, 94, 94.5, 10], [B - 120, 94, 96, 95, 94, 9]] };
+  }, B * 1000 + 3000);
+  assert.match(url, /start=.*&end=/);
+  assert.deepEqual(candles.map(c => c.time), [B - 120, B - 60]);
+  assert.equal(candles[1].close, 94.5);
+});
+
+// In-memory pool that records every write, so "the page doesn't write" and
+// "one signal per asset per boundary" are assertions, not hopes.
+function fakePool({ pending = [], history = [], settled = [], runs = [] } = {}) {
+  const state = { signals: [], runs, claims: new Set(), writes: [], settledUpdates: [] };
   const pool = {
+    state,
     async query() { return [[]]; },
-    async execute(sql, args) {
-      if (sql.includes('result IS NOT NULL')) return [[
-        { asset: 'BTC/USD', direction: 'CALL', result: 'won' },
-        { asset: 'ETH/USD', direction: 'PUT', result: 'lost' },
-      ]];
-      if (sql.includes('FROM binary_signals') && sql.includes('result IS NULL')) return [[]];
-      if (sql.startsWith('INSERT IGNORE INTO binary_signals')) {
-        if (rows.some(r => r[0] === args[0])) return [{ affectedRows: 0, insertId: 0 }];
-        rows.push(args); return [{ affectedRows: 1, insertId: rows.length }];
+    async execute(sql, args = []) {
+      if (/^\s*(INSERT|UPDATE|DELETE)/.test(sql)) state.writes.push(sql.slice(0, 60));
+      if (sql.includes('FROM binary_signal_resets'))
+        return [[{ lagos_date: '2026-12-18', deleted_count: 0, remaining_today_count: 0, reset_at: '2026-12-18 07:55:00.000' }]];
+      if (sql.includes('INSERT IGNORE INTO binary_cycle_claims')) {
+        const key = args[0].toISOString();
+        if (state.claims.has(key)) return [{ affectedRows: 0 }];
+        state.claims.add(key); return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('DELETE FROM binary_cycle_claims')) return [{ affectedRows: 1 }];
+      if (sql.includes("result IS NULL AND setup IS NOT NULL")) return [pending];
+      if (sql.startsWith('UPDATE binary_signals SET result')) {
+        state.settledUpdates.push(args); return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('INSERT IGNORE INTO binary_signals')) {
+        if (state.signals.some(r => r[0] === args[0] && +r[5] === +args[5]))
+          return [{ affectedRows: 0, insertId: 0 }];
+        state.signals.push(args); return [{ affectedRows: 1, insertId: state.signals.length }];
       }
       if (sql.includes('telegram_chat_id')) return [[{ telegram_chat_id: 42 }]];
       if (sql.includes('notified=0')) return [[]];
-      if (sql.includes('ORDER BY created_at DESC')) return [rows.map(r => ({
-        asset: r[0], direction: r[1], entry_price: r[2], exit_price: null,
-        confidence: r[3], reasons: r[4], created_at: new Date(), expires_at: r[6], result: null }))];
+      if (sql.includes('UPDATE binary_signals SET notified')) return [{ affectedRows: 1 }];
+      if (sql.includes('INSERT INTO binary_automation_runs')) {
+        state.runs.unshift({ source: args[0], ran_at: new Date(B * 1000 + 5000),
+          stored_count: args[1], settled_count: args[2], waiting_count: args[3], summary: args[5] });
+        return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('FROM binary_automation_runs')) return [state.runs.slice(0, 1)];
+      if (sql.includes('setup IS NOT NULL AND result IS NOT NULL')) return [settled];
+      if (sql.includes('FROM binary_signals WHERE setup IS NOT NULL')) return [history];
       return [{ affectedRows: 1 }];
     },
   };
-  const coinbase = async url => {
-    if (String(url).includes('yahoo')) {
-      const closes = flat;
-      return { ok: true, json: async () => ({ chart: { result: [{
-        timestamp: closes.map((_, i) => i * 60),
-        indicators: { quote: [{ close: closes, open: closes, high: closes, low: closes, volume: closes.map(() => 1) }] } }] } }) };
-    }
-    const closes = url.includes('BTC') ? climb : flat;
-    const body = candles(closes).map(c => [c.time, c.low, c.high, c.open, c.close, 10]).reverse();
-    return { ok: true, json: async () => body };
-  };
+  return pool;
+}
+const coinbase = map => async url => {
+  const product = String(url).match(/products\/([A-Z-]+)\//)[1];
+  const candles = map[product] || quiet();
+  return { ok: true, json: async () =>
+    candles.map(c => [c.time, c.low, c.high, c.open, c.close, c.volume]).reverse() };
+};
+
+test('cycle waits for the boundary, settles exactly, stores at most two, sends Telegram', async () => {
+  let clock = B * 1000 - 49000; // scheduler ping at :x4:11
+  const slept = [];
+  const expiryCandle = { time: B - 60, open: 94, close: 94, high: 95, low: 93, volume: 1 };
+  const pool = fakePool({ pending: [
+    { id: 7, asset: 'BTC/USD', direction: 'CALL', entry_price: '93', expires_at: new Date(B * 1000) },
+    { id: 8, asset: 'SOL/USD', direction: 'PUT', entry_price: '100', expires_at: new Date((B - 20000) * 1000) },
+  ] });
+  // BTC's boundary candle (close 94) also settles the previous trade;
+  // SOL's expiry candle is absent, so that trade must stay pending.
+  const fetcher = coinbase({ 'BTC-USD': series(-1), 'ETH-USD': series(-1, 12, 0.4),
+    'SOL-USD': series(-1, 12, 0.3), 'XRP-USD': quiet() });
+  const sent = [];
+  const result = await runBinaryCycle(pool, { fetcher, now: () => clock,
+    sleep: async ms => { slept.push(ms); clock += ms; },
+    telegram: { send: async (id, text) => sent.push(text) }, source: 'trigger' });
+  assert.ok(slept[0] >= 49000, 'waited for the boundary instead of signalling early');
+  assert.equal(result.boundaryAt, new Date(B * 1000).toISOString());
+  assert.equal(result.settledCount, 1);
+  assert.deepEqual(pool.state.settledUpdates[0].slice(0, 1), ['won']);
+  assert.ok(result.stored.length <= 2 && result.stored.length >= 1, JSON.stringify(result.stored));
+  for (const s of result.stored) {
+    assert.equal(s.entryAt, new Date(B * 1000).toISOString());
+    assert.equal(s.expiresAt, new Date((B + 300) * 1000).toISOString());
+    assert.equal(s.probability, 0.59);
+    assert.ok(s.entryDelaySeconds <= 10);
+  }
+  assert.equal(sent.length, result.stored.length);
+  assert.match(sent[0], /Fade extremes/);
+  assert.match(sent[0], /Calibrated probability: <b>59%<\/b>/);
+  assert.match(sent[0], /Entry: <b>.*\d{2}:\d{2} WAT<\/b> · Expiry:/);
+  assert.doesNotMatch(sent[0], /% confidence/);
+});
+
+test('a cycle that arrives mid-window settles but never signals', async () => {
+  const pool = fakePool();
+  const result = await runBinaryCycle(pool, { fetcher: coinbase({ 'BTC-USD': series(-1) }),
+    now: () => B * 1000 + 100000, sleep: async () => {}, source: 'sync' });
+  assert.equal(result.stored.length, 0);
+  assert.match(result.waiting[0].reason, /mid-window/);
+});
+
+test('throttled trigger dedupes by boundary across early and late pings', async () => {
+  let clock = B * 1000 - 49000;
+  const pool = fakePool();
+  const opts = { fetcher: coinbase({ 'BTC-USD': series(-1) }), now: () => clock,
+    sleep: async ms => { clock += ms; }, telegram: { send: async () => {} } };
+  const first = await runThrottledBinaryCycle(pool, opts);
+  assert.equal(first.ran, true);
+  clock = B * 1000 + 30000;
+  const second = await runThrottledBinaryCycle(pool, opts);
+  assert.equal(second.ran, false);
+  assert.equal(second.deduped, true);
+  assert.equal(second.boundaryAt, first.boundaryAt);
   const app = express();
-  app.use(binaryRouter({ pool, fetcher: coinbase,
-    telegram: { send: async (chatId, text) => sent.push({ chatId, text }) } }));
-  const first = await request(app).get('/signals').expect(200);
-  assert.deepEqual(first.body.platforms, ['Pocket Option', 'Binomo']);
-  assert.equal(first.body.minConfidence, 70);
-  assert.equal(first.body.adaptation.targetWinRate, 90);
-  assert.ok(first.body.effectiveMinConfidence >= 70);
-  assert.ok(Array.isArray(first.body.last10Predictions));
-  assert.ok(first.body.last10Predictions.length <= 10);
-  assert.equal(first.body.assets.find(a => a.pair === 'BTC/USD').signal.direction, 'CALL');
-  assert.ok(first.body.assets.every(a => !a.signal || a.signal.confidence >= 70));
-  assert.ok(rows.every(r => r[3] >= 70), 'stored signals respect the floor');
-  assert.match(first.body.disclaimer, /not financial advice/);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].chatId, 42);
-  assert.match(sent[0].text, /Binary Expert Trader/);
-  assert.match(sent[0].text, /BTC\/USD.*CALL/);
-  // Same 5-minute window: no duplicate signal, no second Telegram drop.
-  await request(app).get('/signals').expect(200);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(rows.length, 1);
-  assert.equal(sent.length, 1);
+  app.use('/api/binary', binaryCycleRouter({ pool, ...opts }));
+  const res = await request(app).get('/api/binary/cycle').expect(200);
+  assert.equal(res.body.setup, 'rsi-fade-expanding-vol');
+  assert.ok(!('history' in res.body), 'summary only, no user data');
 });
 
-test('adaptive gate tightens below 90% last-10 win rate, relaxes at target, never below 70', () => {
-  const settled = (won, lost, asset = 'BTC/USD', direction = 'CALL') => [
-    ...Array.from({ length: won }, () => ({ asset, direction, result: 'won' })),
-    ...Array.from({ length: lost }, () => ({ asset, direction, result: 'lost' })),
-  ];
-  assert.equal(TARGET_WIN_RATE, 90);
-  // Collecting: too little evidence.
-  let gate = adaptiveQuality(settled(2, 1));
-  assert.equal(gate.mode, 'collecting');
-  assert.equal(gate.effectiveMinConfidence, 70);
-  // At target: relaxed to floor.
-  gate = adaptiveQuality(settled(9, 1));
-  assert.equal(gate.mode, 'relaxed');
-  assert.equal(gate.effectiveMinConfidence, 70);
-  // 80% -> 75% floor; 50% -> 88% cap; penalties for losing asset/direction.
-  gate = adaptiveQuality(settled(8, 2));
-  assert.equal(gate.mode, 'tightened');
-  assert.equal(gate.effectiveMinConfidence, 75);
-  assert.equal(gate.maxAgainst, 2);
-  const bad = adaptiveQuality([
-    ...settled(2, 3, 'ETH/USD', 'PUT'), ...settled(3, 2, 'BTC/USD', 'CALL')]);
-  assert.equal(bad.last10WinRate, 50);
-  assert.equal(bad.effectiveMinConfidence, 88);
-  assert.equal(bad.maxAgainst, 1);
-  assert.equal(bad.assetPenalties['ETH/USD'], 3);
-  // Gate blocks a 72% signal when tightened to 75, and conflict-heavy ones.
-  const asset = { pair: 'BTC/USD', signal: { direction: 'CALL', confidence: 72, against: [] } };
-  applyAdaptiveGate(asset, adaptiveQuality(settled(8, 2)));
-  assert.equal(asset.signal, null);
-  assert.match(asset.reason, /adaptive minimum/);
-  const conflicted = { pair: 'SOL/USD', signal: { direction: 'CALL', confidence: 90, against: ['a', 'b', 'c'] } };
-  applyAdaptiveGate(conflicted, adaptiveQuality(settled(8, 2)));
-  assert.equal(conflicted.signal, null);
-  assert.match(conflicted.reason, /conflicting/);
-  const clean = { pair: 'SOL/USD', signal: { direction: 'CALL', confidence: 85, against: ['a'] } };
-  applyAdaptiveGate(clean, adaptiveQuality(settled(8, 2)));
-  assert.ok(clean.signal);
-  // Recovery relaxes back, floor never below 70 in any state.
-  for (const s of [settled(10, 0), settled(0, 10), settled(5, 5), []])
-    assert.ok(adaptiveQuality(s).effectiveMinConfidence >= 70);
-});
-
-test('telegram binary message carries direction, expiry and risk note', () => {
-  const text = formatBinarySignalMessage({
-    pair: 'BTC/USD', price: 45684.65,
-    signal: { direction: 'PUT', confidence: 100,
-      reasons: ['EMA 9 < 21 < 50 downtrend stack', 'RSI 40 & falling'] },
-    expiresAt: new Date('2026-12-17T17:00:00Z'),
-  });
-  assert.match(text, /BTC\/USD.*PUT/);
-  assert.match(text, /5 minutes/);
-  assert.match(text, /lose the full stake/);
-  // Regression 2026-12-18: raw "<" in EMA reasons made Telegram reject
-  // every PUT drop with 400 can't-parse-entities (telegramSent: 0).
-  assert.match(text, /EMA 9 &lt; 21 &lt; 50 downtrend stack/);
-  assert.match(text, /RSI 40 &amp; falling/);
-  assert.doesNotMatch(text, /EMA 9 </);
-});
-
-test('last-10 performance scores wins, losses, streak and splits', () => {
+test('page polls read only, and show live record plus backtest honesty', async () => {
   const settled = [
-    { asset: 'BTC/USD', direction: 'CALL', result: 'won' },
-    { asset: 'BTC/USD', direction: 'CALL', result: 'won' },
-    { asset: 'EUR/USD', direction: 'PUT', result: 'lost' },
-    { asset: 'ETH/USD', direction: 'CALL', result: 'won' },
-    { asset: 'EUR/USD', direction: 'PUT', result: 'lost' },
-    { asset: 'XAU/USD', direction: 'PUT', result: 'won' },
-    { asset: 'BTC/USD', direction: 'PUT', result: 'lost' },
-    { asset: 'ETH/USD', direction: 'CALL', result: 'won' },
-    { asset: 'SOL/USD', direction: 'CALL', result: 'won' },
-    { asset: 'XRP/USD', direction: 'PUT', result: 'lost' },
-    { asset: 'BTC/USD', direction: 'CALL', result: 'lost' }, // 11th, excluded
+    { asset: 'BTC/USD', direction: 'CALL', result: 'won', setup: 'rsi-fade-expanding-vol' },
+    { asset: 'BTC/USD', direction: 'PUT', result: 'lost', setup: 'rsi-fade-expanding-vol' },
+    { asset: 'SOL/USD', direction: 'CALL', result: 'won', setup: 'rsi-fade-expanding-vol' },
   ];
-  const perf = performance(settled, 10);
-  assert.equal(perf.trades, 10);
-  assert.equal(perf.won, 6); assert.equal(perf.lost, 4);
-  assert.equal(perf.winRate, 60);
-  assert.equal(perf.streak, 2);
-  assert.equal(perf.units, 0.8);
-  assert.deepEqual(perf.sequence, ['L','W','W','L','W','L','W','L','W','W']);
-  assert.equal(perf.byDirection.CALL.won, 5);
-  assert.equal(perf.byAsset['EUR/USD'].lost, 2);
-  assert.equal(performance([], 10).winRate, null);
+  const pool = fakePool({ settled, runs: [{ source: 'trigger', ran_at: new Date(B * 1000),
+    stored_count: 0, settled_count: 1, waiting_count: 4,
+    summary: JSON.stringify({ boundaryAt: new Date(B * 1000).toISOString(), stored: [], waiting: [],
+      assets: [{ pair: 'BTC/USD', kind: 'crypto', price: 100, rsi: 52, volRatio: 1, signal: null, reason: 'NO TRADE — RSI 52' }] }) }] });
+  const app = express();
+  app.use(binaryRouter({ pool, now: () => B * 1000 + 60000 }));
+  for (let i = 0; i < 3; i++) {
+    const res = await request(app).get('/signals').expect(200);
+    assert.equal(res.body.setup.calibratedProbability, 0.59);
+    assert.equal(res.body.live.overall.n, 3);
+    assert.equal(res.body.live.byAsset['BTC/USD'].n, 2);
+    assert.match(res.body.honesty.target8020, /80\.0% on 15 trades/);
+    assert.match(res.body.honesty.otc, /unknown/);
+    assert.ok(!('adaptation' in res.body), 'last-10 adaptive gate is gone');
+    assert.ok(!('minConfidence' in res.body));
+  }
+  assert.deepEqual(pool.state.writes, [], 'polls must not write signals, runs or settlements');
+  const state = await readBinaryState(pool, { now: () => B * 1000 });
+  assert.equal(state.droppedAssets.length, 5);
 });
 
-test('gates: pattern without level/strategy match and wick breakout do not emit', () => {
-  // The old engine emitted this climb at 77% on a bullish engulfing at the
-  // top of the move. A reversal pattern away from support counts for nothing.
-  const midMove = evaluateAsset('BTC/USD', candles(walk(1)));
-  assert.equal(midMove.signal, null);
-  assert.equal(midMove.gates.passed, false);
-  assert.match(midMove.reason, /reversal patterns only count at a level/);
-  const midFall = evaluateAsset('ETH/USD', candles(walk(-1)));
-  assert.equal(midFall.signal, null);
-  assert.match(midFall.reason, /bearish engulfing away from validated resistance/);
-  // A wick through heavily touched resistance is not a breakout.
-  const base = walk(1, 0);
-  const series = candles(base);
-  const top = Math.max(...series.map(c => c.high));
-  series.push({ time: 9999, open: base.at(-1), close: top - 0.01,
-    high: top + 0.25, low: base.at(-1) - 0.02, volume: 10 });
-  const wick = evaluateAsset('BTC/USD', series);
-  assert.equal(wick.signal, null);
-  assert.equal(wick.gates.levels.wickThrough, true);
-  assert.match(wick.reason, /wick through resistance.*not a breakout/);
-  assert.match(wick.reason, /room to resistance/);
+test('telegram message escapes dynamic text and carries calibrated numbers', () => {
+  const text = formatBinarySignalMessage({ pair: 'BTC/USD', price: 94,
+    signal: { direction: 'PUT', setupName: 'Fade extremes', probability: 0.59,
+      reasons: ['RSI 99 >= 75 & ATR14/ATR60 = 3.3 (> 1.2) <b>no</b>'] },
+    entryAt: new Date(B * 1000), expiresAt: new Date((B + 300) * 1000), delaySeconds: 4 });
+  assert.doesNotMatch(text, /<b>no<\/b>/);
+  assert.match(text, /&gt;/);
+  assert.match(text, /59%/);
 });
 
-test('gates: unconfirmed direction waits and says what is missing', () => {
-  const base = walk(1, 0);
-  let p = base.at(-1);
-  const forming = evaluateAsset('BTC/USD', candles([...base, p += 0.02, p += 0.02, p += 0.02]));
-  assert.equal(forming.signal, null);
-  assert.match(forming.reason, /NO TRADE · waiting/);
-  assert.match(forming.reason, /direction confirmation: agreeing market structure/);
-  assert.ok(forming.gates.confirmation.missing.length >= 1);
-  // Unit check: EMA/momentum opposition each block a continuation setup.
-  const ctx = { direction: 'CALL', atr: 1, opposing: null, roomATR: Infinity,
-    behind: { price: 99, touches: 3 }, tightRange: false, wickThrough: false,
-    confirmedBreak: false, atValidatedLevel: false, emaAligned: true,
-    structureAligned: true, confirmingClose: true, macdOpposing: false,
-    momentumOpposing: false, microBreak: true, momentumTurning: true,
-    pattern: { name: 'bullish marubozu (full-body close)', direction: 'CALL', score: 1.5, kind: 'continuation' } };
-  assert.equal(assessTradeGates(ctx).passed, true);
-  assert.match(assessTradeGates({ ...ctx, emaAligned: false }).reason, /EMA alignment/);
-  assert.match(assessTradeGates({ ...ctx, macdOpposing: true }).reason, /MACD to stop opposing/);
-  assert.match(assessTradeGates({ ...ctx, tightRange: true }).reason, /tight range/);
-  assert.match(assessTradeGates({ ...ctx, behind: null }).reason, /no validated support/);
-  // Reversal at a level still needs its own confirmation.
-  const reversal = { ...ctx, atValidatedLevel: true, emaAligned: false, structureAligned: false,
-    pattern: { name: 'bullish engulfing', direction: 'CALL', score: 2, kind: 'reversal' } };
-  assert.match(assessTradeGates(reversal).strategy, /support rejection.*bullish engulfing/);
-  assert.equal(assessTradeGates({ ...reversal, microBreak: false, momentumTurning: false }).passed, false);
+test('last-10 performance is display maths only', () => {
+  const perf = performance([
+    { asset: 'BTC/USD', direction: 'CALL', result: 'won' },
+    { asset: 'ETH/USD', direction: 'PUT', result: 'lost' },
+  ], 10);
+  assert.equal(perf.winRate, 50);
+  assert.equal(evaluateAsset('BTC/USD', quiet(), B).signal, null);
 });
-
-test('gates: validated level + confirmation + matched pattern emits; adaptive gate still applies', () => {
-  const strong = evaluateAsset('BTC/USD', candles(climb));
-  assert.equal(strong.gates.passed, true);
-  assert.equal(strong.signal.direction, 'CALL');
-  assert.ok(strong.signal.confidence >= 70);
-  assert.match(strong.signal.strategy, /trend continuation \+ three bullish closes/);
-  assert.match(strong.signal.reasons[0], /^Strategy: /);
-  const down = evaluateAsset('ETH/USD', candles(fall));
-  assert.equal(down.signal.direction, 'PUT');
-  assert.match(down.signal.strategy, /trend continuation \+ three bearish closes/);
-  // Real closes beyond a heavily touched level name the breakout strategy.
-  const base = walk(1, 0);
-  let p = base.at(-1);
-  const breakout = evaluateAsset('BTC/USD', candles([...base, p += 0.15, p += 0.06, p += 0.07]));
-  assert.equal(breakout.gates.levels.confirmedBreak, true);
-  assert.match(breakout.signal.strategy, /confirmed breakout \(above 100\.08, \d+ touches, second close beyond\)/);
-  assert.ok(breakout.signal.confidence >= 70);
-  // The adaptive gate sits on top of all three: at a 70% last-10 win
-  // rate the floor tightens to 80%, refusing this 77% gate-passing signal.
-  const settled = [...Array.from({ length: 7 }, () => ({ asset: 'BTC/USD', direction: 'CALL', result: 'won' })),
-    ...Array.from({ length: 3 }, () => ({ asset: 'ETH/USD', direction: 'PUT', result: 'lost' }))];
-  applyAdaptiveGate(strong, adaptiveQuality(settled));
-  assert.equal(strong.signal, null);
-  assert.match(strong.reason, /adaptive minimum/);
-});
-
 
 test('2026-12-18 Lagos reset deletes only that day, once, and starts counting afresh', async () => {
   assert.equal(BINARY_DAY_RESET.windowStartUtc, '2026-12-17 23:00:00.000');
@@ -357,186 +324,3 @@ test('2026-12-18 Lagos reset deletes only that day, once, and starts counting af
 });
 
 
-test('automatic cycle settles expired, stores new prediction, awaits Telegram, records run', async () => {
-  const rows = [], sent = [], updates = [], runs = [];
-  const expiredAt = new Date(Date.now() - 60000);
-  const pool = {
-    async query() { return [[]]; },
-    async execute(sql, args) {
-      if (sql.includes('FROM binary_signal_resets')) return [[{
-        lagos_date: '2026-12-18', deleted_count: 30, remaining_today_count: 0,
-        reset_at: '2026-12-18 08:00:28.595' }]];
-      if (sql.includes('result IS NOT NULL')) return [[
-        { asset: 'BTC/USD', direction: 'CALL', result: 'won' }]];
-      if (sql.includes('FROM binary_signals') && sql.includes('result IS NULL'))
-        return [[{ id: 7, asset: 'BTC/USD', direction: 'CALL',
-          entry_price: 100, expires_at: expiredAt }]];
-      if (sql.startsWith('UPDATE binary_signals SET result=')) {
-        updates.push(args); return [{ affectedRows: 1 }];
-      }
-      if (sql.startsWith('INSERT IGNORE INTO binary_signals')) {
-        if (rows.some(r => r[0] === args[0])) return [{ affectedRows: 0, insertId: 0 }];
-        rows.push(args); return [{ affectedRows: 1, insertId: rows.length }];
-      }
-      if (sql.includes('telegram_chat_id')) return [[{ telegram_chat_id: 42 }]];
-      if (sql.startsWith('INSERT INTO binary_automation_runs')) {
-        runs.push(args); return [{ affectedRows: 1 }];
-      }
-      if (sql.includes('FROM binary_automation_runs')) return [[{
-        source: 'sync', ran_at: '2026-12-18 08:10:00.000', stored_count: 1,
-        settled_count: 1, waiting_count: 8, effective_min_confidence: 70,
-        summary: JSON.stringify({ stored: [{ pair: 'BTC/USD' }] }) }]];
-      if (sql.includes('notified=0')) return [[]];
-      if (sql.includes('ORDER BY created_at DESC')) return [rows.map(r => ({
-        asset: r[0], direction: r[1], entry_price: r[2], exit_price: null,
-        confidence: r[3], reasons: r[4], created_at: new Date(), expires_at: r[6], result: null }))];
-      return [{ affectedRows: 1 }];
-    },
-  };
-  const fetcher = async url => {
-    if (String(url).includes('yahoo')) {
-      return { ok: true, json: async () => ({ chart: { result: [{
-        timestamp: flat.map((_, i) => i * 60),
-        indicators: { quote: [{ close: flat, open: flat, high: flat, low: flat, volume: flat.map(() => 1) }] } }] } }) };
-    }
-    const closes = url.includes('BTC') ? climb : flat;
-    const body = candles(closes).map(c => [c.time, c.low, c.high, c.open, c.close, 10]).reverse();
-    return { ok: true, json: async () => body };
-  };
-  const telegram = { send: async (chatId, text) => sent.push({ chatId, text }) };
-  const result = await runBinaryCycle(pool, { telegram, fetcher, source: 'sync' });
-  // Expired prediction settled on the automatic path (exit above entry = won).
-  assert.equal(result.automation.settledCount, 1);
-  assert.equal(updates[0][0], 'won');
-  // New qualifying prediction stored once, Telegram already sent on return
-  // (awaited, so a one-shot sync cannot exit before delivery).
-  assert.equal(result.automation.stored.length, 1);
-  assert.equal(result.automation.stored[0].pair, 'BTC/USD');
-  assert.ok(result.automation.stored[0].confidence >= 70);
-  assert.equal(sent.length, 1);
-  assert.equal(result.automation.stored[0].telegramSent, 1);
-  // Non-qualifying assets are honestly waiting with reasons, not forced.
-  assert.ok(result.automation.waiting.length >= 1);
-  assert.ok(result.automation.waiting.every(w => /NO TRADE/.test(w.reason)));
-  // Run recorded for health verification.
-  assert.equal(runs.length, 1);
-  assert.equal(runs[0][0], 'sync');
-  const latest = await latestBinaryAutomation(pool);
-  assert.equal(latest.storedCount, 1);
-  assert.equal(latest.summary.stored[0].pair, 'BTC/USD');
-  // Same window again: no duplicate prediction, no second Telegram drop.
-  const again = await runBinaryCycle(pool, { telegram, fetcher, source: 'sync' });
-  assert.equal(again.automation.stored.length, 0);
-  assert.equal(rows.length, 1);
-  assert.equal(sent.length, 1);
-});
-
-test('public cycle trigger runs once per 5-minute window and returns summary only', async () => {
-  const claims = new Set(), runs = [];
-  const pool = {
-    async query() { return [[]]; },
-    async execute(sql, args) {
-      if (sql.startsWith('INSERT IGNORE INTO binary_cycle_claims')) {
-        const key = new Date(args[0]).toISOString();
-        if (claims.has(key)) return [{ affectedRows: 0 }];
-        claims.add(key); return [{ affectedRows: 1 }];
-      }
-      if (sql.includes('FROM binary_signal_resets')) return [[{
-        lagos_date: '2026-12-18', deleted_count: 30, remaining_today_count: 0,
-        reset_at: '2026-12-18 08:00:28.595' }]];
-      if (sql.includes('result IS NOT NULL')) return [[]];
-      if (sql.includes('FROM binary_signals') && sql.includes('result IS NULL')) return [[]];
-      if (sql.startsWith('INSERT INTO binary_automation_runs')) {
-        runs.push(args); return [{ affectedRows: 1 }];
-      }
-      if (sql.includes('FROM binary_automation_runs')) return [[{
-        source: 'trigger', ran_at: new Date().toISOString().replace('T', ' ').replace('Z', ''),
-        stored_count: 0, settled_count: 0, waiting_count: 9,
-        effective_min_confidence: 70,
-        summary: JSON.stringify({ stored: [], waiting: [{ pair: 'BTC/USD', reason: 'NO TRADE — waiting.' }] }) }]];
-      if (sql.includes('notified=0')) return [[]];
-      if (sql.includes('ORDER BY created_at DESC')) return [[]];
-      return [{ affectedRows: 1 }];
-    },
-  };
-  const fetcher = async url => {
-    if (String(url).includes('yahoo')) {
-      return { ok: true, json: async () => ({ chart: { result: [{
-        timestamp: flat.map((_, i) => i * 60),
-        indicators: { quote: [{ close: flat, open: flat, high: flat, low: flat, volume: flat.map(() => 1) }] } }] } }) };
-    }
-    const body = candles(flat).map(c => [c.time, c.low, c.high, c.open, c.close, 10]).reverse();
-    return { ok: true, json: async () => body };
-  };
-  const app = express();
-  app.use('/api/binary', binaryCycleRouter({ pool, fetcher }));
-  const first = await request(app).post('/api/binary/cycle').expect(200);
-  assert.equal(first.body.ran, true);
-  assert.equal(first.body.deduped, false);
-  assert.equal(first.body.minConfidence, 70);
-  assert.ok(first.body.stored.every(x => x.confidence >= 70));
-  assert.equal(first.body.stored.length + first.body.waiting.length, 9);
-  assert.ok(first.body.waiting.every(w => /NO TRADE/.test(w.reason)));
-  // Summary only: no user data, history or asset grid leaks publicly.
-  assert.equal(first.body.history, undefined);
-  assert.equal(first.body.assets, undefined);
-  assert.equal(runs.length, 1);
-  assert.equal(runs[0][0], 'trigger');
-  // Extra pings in the same window are deduped, however often they arrive.
-  for (const method of ['get', 'post']) {
-    const again = await request(app)[method]('/api/binary/cycle').expect(200);
-    assert.equal(again.body.ran, false);
-    assert.equal(again.body.deduped, true);
-  }
-  assert.equal(runs.length, 1, 'only one real cycle per window');
-  // Health source includes trigger runs.
-  const latest = await latestBinaryAutomation(pool);
-  assert.equal(latest.source, 'trigger');
-});
-
-
-test('failed Telegram drop surfaces error and does not mark notified', async () => {
-  const rows = [], notifiedUpdates = [];
-  const pool = {
-    async query() { return [[]]; },
-    async execute(sql, args) {
-      if (sql.includes('FROM binary_signal_resets')) return [[{
-        lagos_date: '2026-12-18', deleted_count: 30, remaining_today_count: 0,
-        reset_at: '2026-12-18 08:00:28.595' }]];
-      if (sql.includes('result IS NOT NULL')) return [[]];
-      if (sql.includes('notified=0')) return [[]];
-      if (sql.includes('FROM binary_signals') && sql.includes('result IS NULL')) return [[]];
-      if (sql.startsWith('INSERT IGNORE INTO binary_signals')) {
-        if (rows.some(r => r[0] === args[0])) return [{ affectedRows: 0, insertId: 0 }];
-        rows.push(args); return [{ affectedRows: 1, insertId: rows.length }];
-      }
-      if (sql.includes('telegram_chat_id')) return [[{ telegram_chat_id: 42 }]];
-      if (sql.startsWith('UPDATE binary_signals SET notified=1')) {
-        notifiedUpdates.push(args); return [{ affectedRows: 1 }];
-      }
-      if (sql.includes('notified=0')) return [[]];
-      if (sql.includes('ORDER BY created_at DESC')) return [[]];
-      return [{ affectedRows: 1 }];
-    },
-  };
-  const fetcher = async url => {
-    if (String(url).includes('yahoo')) {
-      return { ok: true, json: async () => ({ chart: { result: [{
-        timestamp: flat.map((_, i) => i * 60),
-        indicators: { quote: [{ close: flat, open: flat, high: flat, low: flat, volume: flat.map(() => 1) }] } }] } }) };
-    }
-    const closes = url.includes('BTC') ? climb : flat;
-    const body = candles(closes).map(c => [c.time, c.low, c.high, c.open, c.close, 10]).reverse();
-    return { ok: true, json: async () => body };
-  };
-  const telegram = { send: async () => {
-    throw Object.assign(new Error("Bad Request: can't parse entities"), { code: 400 });
-  } };
-  const result = await runBinaryCycle(pool, { telegram, fetcher, source: 'trigger' });
-  assert.equal(result.automation.stored.length, 1);
-  assert.equal(result.automation.stored[0].telegramSent, 0);
-  assert.equal(result.automation.stored[0].telegramAttempted, 1);
-  assert.equal(result.automation.stored[0].telegramErrors[0].code, 400);
-  assert.match(result.automation.stored[0].telegramErrors[0].message, /parse entities/);
-  assert.equal(notifiedUpdates.length, 0, 'failed drop must stay unnotified for retry');
-});

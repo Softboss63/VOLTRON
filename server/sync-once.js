@@ -1,7 +1,7 @@
 // One sync, then exit. Run by GitHub Actions every 10 minutes on GitHub's
 // machines (their IP, not Vercel's shared rate-limited ones):
-// 1. Binary Expert Trader cycle — settle expired predictions, generate new
-//    ones under the 70% floor and strategy gates, drop them in Telegram —
+// 1. Binary Expert Trader cycle — settle expired predictions, generate fade-extremes
+//    signals if a boundary is near, drop them in Telegram —
 //    so predictions keep coming without anyone keeping the page open.
 //    This runs first and independently: a SportyBet pause or rate limit
 //    must never stop the trader.
@@ -31,14 +31,12 @@ let failed = false;
 // Binary predictions first, whatever SportyBet is doing.
 try {
   const binary = await runBinaryCycle(pool, { telegram, source: 'sync' });
-  const { stored, settledCount, waiting, effectiveMinConfidence } = binary.automation;
-  console.log('binary trader ok, settled:', settledCount,
-    'new predictions:', stored.length,
-    'waiting:', waiting.length,
-    'minimum confidence:', effectiveMinConfidence + '%');
+  const { stored, settledCount, waiting, boundaryAt } = binary.automation;
+  console.log('binary trader ok, boundary:', boundaryAt, 'settled:', settledCount,
+    'new predictions:', stored.length, 'waiting:', waiting.length);
   for (const signal of stored)
     console.log('binary prediction:', signal.pair, signal.direction,
-      signal.confidence + '%', signal.strategy || '',
+      Math.round(signal.probability * 100) + '% calibrated', signal.setupName || '',
       'telegram chats:', signal.telegramSent);
   for (const item of waiting)
     console.log('binary waiting:', item.pair, '-', item.reason);

@@ -3,6 +3,10 @@ import './binary-trader.css';
 
 const wat = value => new Intl.DateTimeFormat('en-GB',
   { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+const num = value => value == null ? '—'
+  : Number(value).toLocaleString('en-US', { maximumFractionDigits: 6 });
+const record = t => !t || !t.n ? 'no settled trades yet'
+  : `${t.won}W-${t.lost}L${t.draws ? `-${t.draws}D` : ''} · ${t.winRate}% of ${t.n} decisive · ${t.units > 0 ? '+' : ''}${t.units} units at 80% payout`;
 
 export default function BinaryTrader() {
   const [data, setData] = useState(null);
@@ -19,116 +23,99 @@ export default function BinaryTrader() {
 
   useEffect(() => {
     load();
-    const timer = setInterval(load, 30000);
+    const timer = setInterval(load, 20000);
     return () => clearInterval(timer);
   }, [load]);
 
+  const setup = data?.setup;
   return <section className="binary-trader">
     <header className="match-header">
       <div>
         <h1>Binary Expert Trader</h1>
-        <p>Crypto and forex 5-minute CALL / PUT signals for Pocket Option and Binomo, computed from live spot prices. Only signals at {data?.effectiveMinConfidence ?? data?.minConfidence ?? 70}% confidence or higher are shown (base floor {data?.minConfidence ?? 70}%, tightened automatically while the last-10 win rate is below the 90% target) — anything weaker is NO TRADE, here and in the Voltron Telegram bot.</p>
+        <p>One backtested setup, <strong>Fade extremes</strong>: when 1-minute RSI(14) closes at or below 25 it signals CALL, at or above 75 it signals PUT, only while volatility is expanding (ATR14/ATR60 &gt; 1.2), only at 5-minute candle boundaries, and at most the two most extreme assets per window. The probability shown is the measured rate — <strong>59%</strong> — not a confidence score. Break-even at an 80% payout is 55.6%.</p>
       </div>
       <div className="match-header-status">
-        <span role="status">{data ? `Updated ${wat(data.generatedAt)} WAT` : 'Loading signals…'}</span>
+        <span role="status">{data
+          ? `Next boundary ${wat(data.nextBoundaryAt)} WAT${data.lastCycle?.boundaryAt ? ` · last cycle ${wat(data.lastCycle.boundaryAt)}` : ''}`
+          : 'Loading signals…'}</span>
         <button className="outline-button" onClick={load}>Refresh</button>
       </div>
     </header>
     {error && <p role="alert">{error}</p>}
     {data && <>
-      <section aria-label="Last 10 predictions and win lose ratio" className="binary-card">
-        <div className="binary-line">
-          <strong>Last 10 predictions</strong>
-          <span className="binary-direction">
-            {data.last10?.won ?? 0}W · {data.last10?.lost ?? 0}L
-            {data.last10?.winRate != null ? ` · ${data.last10.winRate}% win ratio` : ' · no settled ratio yet'}
-            {' '}/ 90% target
-          </span>
-        </div>
-        {data.last10?.sequence?.length > 0 && <p className="binary-sequence" aria-label="Last 10 results, oldest first">
-          {data.last10.sequence.map((r, i) =>
-            <span key={i} className={`binary-chip ${r === 'W' ? 'won' : r === 'L' ? 'lost' : 'draw'}`}>{r}</span>)}
-        </p>}
-        {data.adaptation && <p className="accounting-hint">
-          <strong>Adaptive gate: {data.adaptation.mode}</strong> — minimum confidence now {data.adaptation.effectiveMinConfidence}% (floor {data.adaptation.baseMinConfidence}%). {data.adaptation.reason}
-          {' '}This tightens quality when results slip; it cannot guarantee 90%.
-        </p>}
-        {data.countingReset && <p className="accounting-hint">
-          Counting restarted afresh on {data.countingReset.lagosDate}: that day's earlier predictions were deleted and only predictions after the reset are counted here.
-        </p>}
-        {(data.last10Predictions || data.history.slice(0, 10)).length ? <ul className="binary-history">
-          {(data.last10Predictions || data.history.slice(0, 10)).map((h, i) => <li key={i}>
-            <span><strong>{h.asset}</strong> {h.direction} · {h.confidence}% · {wat(h.created_at)} WAT</span>
-            <span className={h.result ? `binary-result ${h.result}` : 'binary-waiting'}>
-              {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result || `expires ${wat(h.expires_at)}`}
-            </span>
-          </li>)}
-        </ul> : <p className="accounting-hint">No predictions yet. The last 10 will be listed here with WIN/LOSE outcomes and the win ratio.</p>}
-      </section>
       <div className="binary-grid">
         {data.assets.map(asset => <article key={asset.pair}
           className={`binary-card ${asset.signal ? asset.signal.direction.toLowerCase() : ''}`}>
           <div className="binary-line">
             <strong>{asset.pair}</strong> <span className="binary-waiting">{asset.kind}</span>
             {asset.signal
-              ? <span className="binary-direction">{asset.signal.direction} {asset.signal.direction === 'CALL' ? '⬆' : '⬇'} · {asset.signal.confidence}%</span>
+              ? <span className="binary-direction">{asset.signal.direction} {asset.signal.direction === 'CALL' ? '⬆' : '⬇'} · {Math.round(asset.signal.probability * 100)}%</span>
               : <span className="binary-waiting">NO TRADE · waiting</span>}
           </div>
-          <p className="binary-price">{asset.price == null ? '—' : asset.price.toLocaleString('en-US', { maximumFractionDigits: 6 })}</p>
+          <p className="binary-price">{num(asset.price)}</p>
           <p className="accounting-hint">
-            Trend {asset.trend || '—'} · RSI {asset.rsi ?? '—'} · Stochastic {asset.stochastic ?? '—'} · 5-min momentum {asset.momentum == null ? '—' : `${asset.momentum > 0 ? '+' : ''}${asset.momentum}%`}
+            RSI {asset.rsi ?? '—'} · ATR14/ATR60 {asset.volRatio ?? '—'}
+            {asset.candleCloseAt ? ` · candle closed ${wat(asset.candleCloseAt)} WAT` : ''}
           </p>
-          {asset.score && <p className="accounting-hint">
-            Bullish {asset.score.bullish} vs bearish {asset.score.bearish}
-            {asset.pattern ? ` · ${asset.pattern}` : ''}
-            {asset.support ? ` · support ${asset.support.toLocaleString('en-US', { maximumFractionDigits: 6 })}` : ''}
-            {asset.resistance ? ` · resistance ${asset.resistance.toLocaleString('en-US', { maximumFractionDigits: 6 })}` : ''}
-          </p>}
           {asset.signal ? <>
-            {asset.signal.strategy && <p className="accounting-hint"><strong>Strategy:</strong> {asset.signal.strategy} — validated level, confirmed direction and a matched candle pattern.</p>}
-            <ul className="binary-reasons">{asset.signal.reasons.filter(r => !r.startsWith('Strategy: ')).map(r => <li key={r}>{r}</li>)}</ul>
-            {asset.signal.against?.length > 0 && <p className="accounting-hint">Against it: {asset.signal.against.join('; ')}.</p>}
-            <p className="accounting-hint">Expiry {data.expiryMinutes} minutes{asset.signal.expiresAt ? ` · until ${wat(asset.signal.expiresAt)} WAT` : ''}. Open the pair on Pocket Option or Binomo and decide for yourself.</p>
+            <p className="accounting-hint"><strong>{asset.signal.setupName}</strong> — calibrated probability {Math.round(asset.signal.probability * 100)}%, the rate this setup actually won in 120 days of backtest.</p>
+            <ul className="binary-reasons">{asset.signal.reasons.map(r => <li key={r}>{r}</li>)}</ul>
+            <p className="accounting-hint">
+              {asset.signal.entryAt ? `Entry ${wat(asset.signal.entryAt)} WAT · ` : ''}
+              expiry {asset.signal.expiresAt ? `${wat(asset.signal.expiresAt)} WAT` : '5 minutes'}.
+              Acting a full minute late cost about five points in the backtest, so a stale signal isn't the same trade.
+            </p>
           </> : <p className="accounting-hint">{asset.reason}</p>}
         </article>)}
       </div>
 
-      <h2>Last 10 trades</h2>
-      {data.last10?.trades ? <>
-        <p className="binary-sequence" aria-label={`Last ${data.last10.trades} results, oldest first`}>
-          {data.last10.sequence.map((r, i) =>
-            <span key={i} className={`binary-chip ${r === 'W' ? 'won' : r === 'L' ? 'lost' : 'draw'}`}>{r}</span>)}
-        </p>
-        <p className="accounting-hint">
-          {data.last10.won} won · {data.last10.lost} lost{data.last10.draws ? ` · ${data.last10.draws} draw` : ''}
-          {' '}· <strong>{data.last10.winRate}% win rate</strong> · {data.last10.grade}
-          {' '}· {data.last10.units > 0 ? '+' : ''}{data.last10.units} units at an 80% payout, flat stake
-          {data.last10.streak ? ` · current streak ${data.last10.streak > 0 ? `${data.last10.streak} wins` : `${-data.last10.streak} losses`}` : ''}
-        </p>
-        <p className="accounting-hint">
-          {Object.entries(data.last10.byDirection).map(([d, v]) => `${d}: ${v.won}W-${v.lost}L`).join(' · ')}
-          {' — '}
-          {Object.entries(data.last10.byAsset).map(([a, v]) => `${a}: ${v.won}W-${v.lost}L`).join(' · ')}
-        </p>
-        {data.last50?.trades > 10 && <p className="accounting-hint">
-          Last {data.last50.trades}: {data.last50.winRate}% win rate, {data.last50.units > 0 ? '+' : ''}{data.last50.units} units.
+      <section aria-label="Real record" className="binary-card">
+        <div className="binary-line">
+          <strong>Real record — live</strong>
+          <span className="binary-direction">{record(data.live?.overall)}</span>
+        </div>
+        <p className="accounting-hint">{data.live?.note}</p>
+        {Object.keys(data.live?.byAsset || {}).length > 0 && <p className="accounting-hint">
+          By asset: {Object.entries(data.live.byAsset).map(([a, t]) => `${a} ${record(t)}`).join(' · ')}
         </p>}
-      </> : <p className="accounting-hint">No settled trades yet. Every signal is tracked to expiry and scored here — win rate, streak, CALL vs PUT, and per-pair record over the last 10.</p>}
+        {Object.keys(data.live?.byDirection || {}).length > 0 && <p className="accounting-hint">
+          By direction: {Object.entries(data.live.byDirection).map(([a, t]) => `${a} ${record(t)}`).join(' · ')}
+        </p>}
+        <div className="binary-line">
+          <strong>Last 10 settled</strong>
+          <span className="binary-waiting">display only — it doesn't steer the engine</span>
+        </div>
+        {data.last10?.sequence?.length > 0
+          ? <p className="binary-sequence" aria-label="Last 10 results, oldest first">
+              {data.last10.sequence.map((r, i) =>
+                <span key={i} className={`binary-chip ${r === 'W' ? 'won' : r === 'L' ? 'lost' : 'draw'}`}>{r}</span>)}
+            </p>
+          : <p className="accounting-hint">Nothing settled under the new engine yet. At a true 59%, ten trades will often show 30% or 90% by chance, so no gate tightens or relaxes on this panel any more.</p>}
+      </section>
 
-      <h2>Signal history</h2>
-      <p className="accounting-hint">
-        Settled record: {data.record.won} won · {data.record.lost} lost
-        {data.record.settled ? ` (${Math.round(data.record.won / data.record.settled * 100)}% of ${data.record.settled})` : ' — no settled signals yet'}.
-        Results are checked against the spot price at expiry.
-      </p>
+      <section aria-label="Backtest evidence" className="binary-card">
+        <strong>What the backtest actually found</strong>
+        <ul className="binary-reasons">
+          <li>This setup, capped at two per window: <strong>59.6%</strong> (994W-675L, 15 draws) over 120 days of Coinbase spot, about 14 signals a day. Uncapped it won 59.2% in a 60-day holdout nobody had seen when the rule was chosen, and 59.3% in the main 60 days.</li>
+          <li>The old engine won <strong>46.1%</strong> over 8,464 signals in the same replay. It fired after the move was over — median RSI 68 in the trade direction — and its 85–90% “confidence” band won 47.7%, which is why confidence is gone.</li>
+          <li><strong>About the 80/20 target:</strong> {data.honesty?.target8020}</li>
+          <li><strong>About OTC:</strong> {data.honesty?.otc}</li>
+          <li>Expectancy, not a confidence floor, decides whether this setup may signal: 59% measured against 55.6% break-even at an 80% payout is +{setup?.expectancyPerUnit} units per unit staked on spot, before any OTC haircut.</li>
+        </ul>
+        <p className="accounting-hint">
+          Forex is out for now. {data.droppedAssets?.map(d => `${d.pair}: ${d.reason}`).join(' ')}
+        </p>
+      </section>
+
+      <h2>Signal history (new engine)</h2>
       {data.history.length ? <ul className="binary-history">
         {data.history.map((h, i) => <li key={i}>
-          <span><strong>{h.asset}</strong> {h.direction} · {h.confidence}% · {wat(h.created_at)} WAT</span>
+          <span><strong>{h.asset}</strong> {h.direction} · RSI {h.rsi ?? '—'} · {Math.round(Number(h.calibrated_probability || 0.59) * 100)}% · entry {wat(h.window_start)} WAT{h.entry_delay_seconds != null ? ` (+${h.entry_delay_seconds}s)` : ''}</span>
           <span className={h.result ? `binary-result ${h.result}` : 'binary-waiting'}>
-            {h.result || `expires ${wat(h.expires_at)}`}
+            {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result || `expires ${wat(h.expires_at)} WAT`}
           </span>
-        </li>)}
-      </ul> : <p className="accounting-hint">No signals yet. One fires only at {data.minConfidence ?? 70}% confidence or higher — then it lands here and in Telegram. Older entries below that floor are history, not actionable signals.</p>}
+        </li>)}</ul>
+        : <p className="accounting-hint">No signals yet under the new engine. It only fires at a 5-minute boundary when RSI is genuinely extreme with expanding volatility — some hours will be silent, and that's the setup working as tested. Qualifying signals land here and in Telegram.</p>}
       <p className="accounting-warning">{data.disclaimer}</p>
     </>}
   </section>;

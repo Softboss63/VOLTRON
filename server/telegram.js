@@ -176,17 +176,20 @@ export function formatKillSwitchMessage(until) {
   ].join('\n');
 }
 
-export function formatBinarySignalMessage({ pair, price, signal, expiresAt }) {
+export function formatBinarySignalMessage({ pair, price, signal, entryAt, expiresAt, delaySeconds }) {
   const call = signal.direction === 'CALL';
+  const pct = Math.round((signal.probability ?? 0.59) * 100);
   return [
     `${call ? '🟢' : '🔴'} <b>Voltron Binary Expert Trader</b>`,
     '',
-    `<b>${escapeTelegramHtml(pair)}</b> · <b>${escapeTelegramHtml(signal.direction)}</b> ${call ? '⬆️' : '⬇️'} · ${signal.confidence}% confidence`,
-    `Entry reference: <b>${escapeTelegramHtml(price)}</b> (spot)`,
-    `Expiry: <b>5 minutes</b> (${wat(expiresAt)} WAT)`,
+    `<b>${escapeTelegramHtml(pair)}</b> · <b>${escapeTelegramHtml(signal.direction)}</b> ${call ? '⬆️' : '⬇️'} · ${escapeTelegramHtml(signal.setupName || 'Fade extremes')}`,
+    `Calibrated probability: <b>${pct}%</b> (measured backtest rate on Coinbase spot, not a confidence score; break-even at 80% payout is 55.6%)`,
+    `Entry reference: <b>${escapeTelegramHtml(price)}</b> (Coinbase spot close at the boundary)`,
+    entryAt ? `Entry: <b>${wat(entryAt)} WAT</b> · Expiry: <b>${wat(expiresAt)} WAT</b> (5 minutes)` : `Expiry: <b>5 minutes</b> (${wat(expiresAt)} WAT)`,
+    delaySeconds != null ? `Act now if you're taking it — this went out ${delaySeconds}s into the window, and acting a full minute late cost about five points in the backtest.` : null,
     '',
-    ...signal.reasons.map(r => `• ${escapeTelegramHtml(r)}`),
+    ...(signal.reasons || []).map(r => `• ${escapeTelegramHtml(r)}`),
     '',
-    'Pocket Option / Binomo: open the pair, set 5-minute expiry, and decide for yourself. OTC prices can differ from spot, binary trades can lose the full stake, and no trade is placed for you.',
-  ].join('\n');
+    'Pocket Option / Binomo: open the pair, set 5-minute expiry, and decide for yourself. OTC quotes can differ enough from spot to erase a thin edge, binary trades can lose the full stake, and no trade is placed for you.',
+  ].filter(Boolean).join('\n');
 }
