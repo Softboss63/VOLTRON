@@ -61,7 +61,7 @@ test('bridge legs exclude straight wins and live games, de-vig pairs', () => {
 
 test('bridge ticket needs 5+ games, 3.00+ combined, one leg per game, no code', () => {
   const leg = i => ({ fixtureId: 'f' + i, kind: 'prematch', odds: 1.4, probability: 70 - i,
-    home: 'H', away: 'A', label: 'Over 2.5', kickoff: new Date().toISOString() });
+    home: 'H', away: 'A', label: 'Over 2.5', kickoff: new Date(Date.now() + 3600000).toISOString() });
   assert.equal(buildBridgeTicket([1, 2, 3, 4].map(leg)), null);
   const ticket = buildBridgeTicket([1, 2, 3, 4, 5, 6, 5].map(leg));
   assert.ok(ticket.legs.length >= 5);
@@ -80,4 +80,39 @@ test('bridge is a graceful no-op without keys and caches selections', async () =
   const after = calls;
   assert.equal(await bridgeSelections({ fetcher, key: 'test' }), null);
   assert.equal(calls, after); // failure cached, quota protected
+});
+
+test('bridge ticket is today-first: January legs never pad a Saturday ticket', () => {
+  const now = Date.parse('2026-12-19T06:53:00Z'); // Saturday 07:53 WAT
+  const leg = (id, kickoff, probability, odds = 1.35) => ({ fixtureId: id, kind: 'prematch',
+    odds, probability, home: 'H' + id, away: 'A' + id, label: 'Over 2.5', kickoff });
+  const legs = [
+    // The exact failure Frankin saw: stronger January legs beat Saturday ones.
+    leg('jan1', '2027-01-03T20:00:00Z', 72), leg('jan2', '2027-01-02T13:00:00Z', 71),
+    leg('jan3', '2027-01-02T17:30:00Z', 70),
+    leg('sat1', '2026-12-19T15:00:00Z', 69), leg('sat2', '2026-12-19T15:15:00Z', 68),
+    leg('sat3', '2026-12-19T17:30:00Z', 67), leg('sat4', '2026-12-19T20:00:00Z', 66),
+    leg('sat5', '2026-12-19T12:30:00Z', 65),
+    leg('started', '2026-12-19T06:00:00Z', 90), // already kicked off: excluded
+  ];
+  const ticket = buildBridgeTicket(legs, { now });
+  assert.equal(ticket.todayLegs, 5);
+  assert.match(ticket.window, /Today/);
+  assert.ok(ticket.legs.every(l => l.kickoff.startsWith('2026-12-19')));
+  assert.ok(ticket.combinedOdds >= 3);
+});
+
+test('bridge ticket falls back to 48 hours, labelled, when today cannot clear the rules', () => {
+  const now = Date.parse('2026-12-19T06:53:00Z');
+  const leg = (id, kickoff, probability) => ({ fixtureId: id, kind: 'prematch', odds: 1.35,
+    probability, home: 'H', away: 'A', label: 'Over 2.5', kickoff });
+  const ticket = buildBridgeTicket([
+    leg('sat1', '2026-12-19T15:00:00Z', 69), leg('sat2', '2026-12-19T17:30:00Z', 68),
+    leg('sun1', '2026-12-20T14:00:00Z', 67), leg('sun2', '2026-12-20T16:30:00Z', 66),
+    leg('sun3', '2026-12-20T20:00:00Z', 65), leg('jan1', '2027-01-02T13:00:00Z', 99),
+  ], { now });
+  assert.equal(ticket.todayLegs, 2);
+  assert.match(ticket.window, /48 hours/);
+  assert.match(ticket.note, /today-only ticket could not/i);
+  assert.ok(!ticket.legs.some(l => l.fixtureId === 'jan1'));
 });

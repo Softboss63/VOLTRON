@@ -128,7 +128,7 @@ again the moment it succeeds.
 | Env var | Source | Free limits | How Voltron uses it |
 | --- | --- | --- | --- |
 | `FOOTBALL_DATA_TOKEN` | https://www.football-data.org/client/register | 12 competitions, 10 calls/min, delayed scores, no odds | Current fixtures when the SportyBet board is stale (>30 min) or missing, cached 15 min, labelled as bridge/delayed |
-| `ODDS_API_KEY` | https://the-odds-api.com/ | 500 credits/month; 1 credit per market per region | Spreads+totals for Premier League, La Liga, Serie A and NBA (8 credits a refresh), 12-hour cache = at most ~2 refreshes/day |
+| `ODDS_API_KEY` | https://the-odds-api.com/ | 500 credits/month; 1 credit per market per region | Spreads+totals for Premier League, La Liga, Serie A, Bundesliga, Championship and NBA (6 leagues x 2 markets = 12 credits a refresh), 20-hour cache = ~1.2 refreshes/day, ~14.4 credits/day, ~432/month inside the 500 free quota |
 
 Add both in Vercel (project Settings -> Environment Variables, Production)
 and redeploy, or wait for the next deploy. GitHub secrets are not needed:
@@ -136,6 +136,10 @@ the bridge runs in the web app, not the sync workflow. Without the keys the
 bridge is a graceful no-op and existing behaviour is unchanged. Bridge
 tickets keep the booking rules: no straight home/away, at least 5 games,
 combined odds 3.00+, pre-match only (never mixed with live), one leg per game.
+Tickets are built today-first (Africa/Lagos): a today-only ticket is tried
+first, then today + 48 hours, then 7 days, each labelled with its window, so
+fixtures weeks away never pad a ticket when nearer games qualify. Cached
+legs are re-ticketed on every read, so legs that have kicked off drop out.
 
 Bridge keys configured in Vercel Production on 2026-12-18; redeploy to load them.
 Note: football-data.org v4 treats `dateTo` as exclusive, so the bridge

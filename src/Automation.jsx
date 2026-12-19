@@ -359,7 +359,7 @@ function BridgeSelections() {
     {!data.configured.selections
       ? <p className="accounting-hint">Not configured yet. Add a free <code>ODDS_API_KEY</code> (The Odds API) and <code>FOOTBALL_DATA_TOKEN</code> (football-data.org) in Vercel, and Voltron will show current fixtures plus spreads/totals selections here while official SportyBet access is pursued.</p>
       : !ticket
-        ? <p className="accounting-hint">No ticket clears the rules right now (at least 5 games, combined odds 3.00+, no straight home/away). The bridge refreshes at most twice a day to stay inside the free quota.</p>
+        ? <p className="accounting-hint">No ticket clears the rules right now (at least 5 games, combined odds 3.00+, no straight home/away). The bridge refreshes about once a day to stay inside the free quota, and builds today-first tickets.</p>
         : <>
           <p className="accounting-hint">{data.selections.source} · updated {dateTime(data.selections.fetchedAt)}. {ticket.note}</p>
           <ul className="auto-staking-attempts">
@@ -369,7 +369,7 @@ function BridgeSelections() {
               <span className="auto-history-stake">{leg.odds.toFixed(2)}</span>
             </li>)}
           </ul>
-          <p><strong>Combined odds {ticket.combinedOdds.toFixed(2)}</strong> · {ticket.legs.length} games, all pre-match. Enter these manually in SportyBet; its odds will differ slightly.</p>
+          <p><strong>Combined odds {ticket.combinedOdds.toFixed(2)}</strong> · {ticket.legs.length} games, all pre-match · {ticket.window}. Enter these manually in SportyBet; its odds will differ slightly.</p>
         </>}
   </div>;
 }
