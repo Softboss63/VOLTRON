@@ -62,3 +62,14 @@
 .binary-confirmation.confirmed { color: #14705e; }
 .binary-confirmation.partial { color: #8a5416; }
 .binary-confirmation.unconfirmed, .binary-confirmation.no-data { color: #9e3d34; }
+
+/* Franklin's tier indicators: deep green Strong, light green-yellow
+   Standard, yellow Frequent. Fill comes from the API indicator so web,
+   history and Telegram cannot drift; text label + confidence always ride
+   along, so colour is never the only signal. */
+.binary-tier-badge { display:inline-flex; align-items:center; gap:6px; border:1.5px solid; border-radius:999px; padding:5px 12px; font-weight:800; font-size:13px; line-height:1.2; white-space:nowrap; }
+.binary-tier-legend { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
+.binary-signal-tier { margin:10px 0 0; }
+.binary-chip.tier-chip { width:38px; height:38px; border-width:2px; gap:1px; }
+.binary-chip.tier-chip small { font-size:10px; font-weight:800; opacity:.85; }
+.binary-history .binary-tier-badge { margin:0 4px; padding:3px 9px; font-size:12px; }

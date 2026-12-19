@@ -36,6 +36,7 @@ export const FADE_1M_TIERS = Object.freeze([
     tier: 1, id: 'fade-1m-t1', name: 'Strong',
     rsiLabel: 'RSI ≤25 CALL / ≥75 PUT',
     calibratedProbability: 0.57,
+    indicator: Object.freeze({ colorName: 'deep green', fill: '#14532d', text: '#ffffff', border: '#166534', emoji: '🟢' }),
     measured: Object.freeze({ winRate: 57.6, n: 2116, ci: '55.1–60.1%',
       train: 57.8, holdout: 57.5 }),
     addedPerDay: 18, cumulativePerDay: 18, cappedCumulativePerDay: 14,
@@ -45,6 +46,7 @@ export const FADE_1M_TIERS = Object.freeze([
     tier: 2, id: 'fade-1m-t2', name: 'Standard',
     rsiLabel: 'RSI 26–30 CALL / 70–74 PUT',
     calibratedProbability: 0.54,
+    indicator: Object.freeze({ colorName: 'light green-yellow', fill: '#bef264', text: '#1a2e05', border: '#84cc16', emoji: '🟢🟡' }),
     measured: Object.freeze({ winRate: 54.8, n: 2000, ci: '51.8–57.7%',
       train: 54.2, holdout: 55.4 }),
     addedPerDay: 17, cumulativePerDay: 35, cappedCumulativePerDay: 27,
@@ -54,6 +56,7 @@ export const FADE_1M_TIERS = Object.freeze([
     tier: 3, id: 'fade-1m-t3', name: 'Frequent',
     rsiLabel: 'RSI 31–35 CALL / 65–69 PUT',
     calibratedProbability: 0.54,
+    indicator: Object.freeze({ colorName: 'yellow', fill: '#fde047', text: '#422006', border: '#eab308', emoji: '🟡' }),
     measured: Object.freeze({ winRate: 54.4, n: 3110, ci: '52.3–56.5%',
       train: 55.6, holdout: 53.2 }),
     addedPerDay: 26, cumulativePerDay: 61, cappedCumulativePerDay: 46,
@@ -92,6 +95,7 @@ export const BREAK_EVEN = 1 / (1 + ASSUMED_PAYOUT); // 0.5556
 export const expectancyPerUnit = (p = FADE_1M_TIERS[0].calibratedProbability) =>
   Number((p * ASSUMED_PAYOUT - (1 - p)).toFixed(3));
 export const tierView = t => ({ ...t,
+  confidencePercent: t.measured.winRate,
   breakEven: Number((BREAK_EVEN * 100).toFixed(1)),
   belowBreakEven: t.measured.winRate < BREAK_EVEN * 100,
   expectancyPerUnit: expectancyPerUnit(t.calibratedProbability) });
@@ -269,6 +273,8 @@ export function analyzeFade(candles, boundarySec) {
     setupName: `Fade 1-minute · Tier ${tier.tier} ${tier.name}`,
     tier: tier.tier,
     tierName: tier.name,
+    indicator: tier.indicator,
+    confidencePercent: tier.measured.winRate,
     regime: regime.id,
     regimeLabel: regime.label,
     regimeDirection: regime.direction,
@@ -281,7 +287,7 @@ export function analyzeFade(candles, boundarySec) {
       `Tier ${tier.tier} ${tier.name} (${tier.rsiLabel}): RSI(14) ${strength}, so price has ${direction === 'CALL' ? 'fallen' : 'run'} too far too fast into the 5-minute close`,
       `Regime: ${regime.label} (efficiency ratio ${regime.er60}, EMA21−EMA50 ${regime.emaSeparation}·ATR60)${against ? ' — this fades the trend extension, which is what most of these signals do' : ' — context only; the regime never gates the signal, because gating on it didn\'t improve holdout'}`,
       `Volatility expanding: ATR(14)/ATR(60) = ${volRatio} (> 1.2), the condition the backtest required`,
-      `Measured rate for the signals this tier adds: ${tier.measured.winRate}% over ${tier.measured.n.toLocaleString('en-US')} backtested trades on Coinbase spot (shown as ${Math.round(tier.calibratedProbability * 100)}%). Break-even at an 80% payout is 55.6%${view.belowBreakEven ? ', so this tier is BELOW break-even at that payout — it needs roughly 85%+ payout, or the 2-minute expiry, to be worth taking' : ''}`,
+      `Measured rate for the signals this tier adds: ${tier.measured.winRate}% over ${tier.measured.n.toLocaleString('en-US')} backtested trades on Coinbase spot (shown as ${tier.measured.winRate}% confidence for this tier). Break-even at an 80% payout is 55.6%${view.belowBreakEven ? ', so this tier is BELOW break-even at that payout — it needs roughly 85%+ payout, or the 2-minute expiry, to be worth taking' : ''}`,
     ],
   }, reason: null };
 }

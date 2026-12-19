@@ -207,3 +207,14 @@ settled win rates by state. A promising post-hoc hypothesis — Tier 1
 ungated plus confirmed Tiers 2–3, 57.6% at 29.4/day — stays a hypothesis
 until forward data tests it. Full study:
 `~/workspace/voltron-trader-rebuild/subminute-confirmation.md`.
+
+## Tier colour indicators (2026-12-19)
+
+All tiers come in while the main switch is on, with Frequent still
+separately toggleable. Strong has a deep green fill, Standard a light
+green-yellow fill, and Frequent a yellow fill. Signal cards, tier cards,
+last-10 chips, history, and Telegram carry the same indicator plus the
+tier name and exact measured confidence (57.6%, 54.8%, 54.4%), so colour
+is never the only cue and Standard/Frequent don't collapse into one rounded
+54%. Sub-minute confirmation remains shadow A/B and doesn't adjust
+confidence until forward data supports an adjustment.

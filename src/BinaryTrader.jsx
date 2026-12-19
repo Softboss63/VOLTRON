@@ -18,6 +18,10 @@ const countdown = ms => {
 const subCandle = (c, label) => c
   ? `${label} ${c.direction === 'up' ? '🟢' : c.direction === 'down' ? '🔴' : '⚪'} ${c.direction} ${c.bodyBps > 0 ? '+' : ''}${c.bodyBps}bps · body ${Math.round(c.bodyShare * 100)}% of range · close ${Math.round(c.closePosition * 100)}% · ${c.trades} trades`
   : `${label} no trades`;
+const tierStyle = indicator => indicator ? { background: indicator.fill, color: indicator.text, borderColor: indicator.border } : undefined;
+const TierBadge = ({ tier, tierName, indicator, confidencePercent }) => tier ? <span className={`binary-tier-badge tier-${tier}`} style={tierStyle(indicator)} title={`${indicator?.colorName || ''} indicator`}>
+  <span aria-hidden="true">{indicator?.emoji}</span> Tier {tier} {tierName}{confidencePercent != null ? ` · ${confidencePercent}% confidence` : ''}
+</span> : null;
 const regimeArrow = regime => regime?.direction === 'up' ? '↗'
   : regime?.direction === 'down' ? '↘' : '→';
 
@@ -99,6 +103,10 @@ export default function BinaryTrader() {
             <p className="accounting-hint">
               Read this before switching on: Tier 1 measured 57.6% on spot, and the tiers that add frequency measured 54.8% and 54.4% — both <strong>below the 55.6% break-even at an 80% payout</strong>. At that payout the extra signals lose slowly. They need roughly 85%+ payout, or the 2-minute expiry, to be worth taking.
             </p>
+            <div className="binary-tier-legend" aria-label="Tier colour indicators">
+              {tiers.map(t => <TierBadge key={t.id} tier={t.tier} tierName={t.name} indicator={t.indicator} confidencePercent={t.confidencePercent} />)}
+              <span className="accounting-hint">All tiers come in while the trader is on (Frequent can still be turned off below). Colour shows strength, the label and measured confidence say it in words.</span>
+            </div>
           </div>
           <button type="button" className="binary-power" aria-pressed={settings.enabled}
             disabled={saving} onClick={() => save({ enabled: !settings.enabled })}>
@@ -122,13 +130,14 @@ export default function BinaryTrader() {
 
       <div className="binary-grid">
         {data.assets.map(asset => <article key={asset.pair}
-          className={`binary-card ${asset.signal ? asset.signal.direction.toLowerCase() : ''}`}>
+          className={`binary-card ${asset.signal ? `${asset.signal.direction.toLowerCase()} tier-card-${asset.signal.tier}` : ''}`} style={asset.signal?.indicator ? { borderColor: asset.signal.indicator.border, boxShadow: `inset 0 6px 0 ${asset.signal.indicator.fill}` } : undefined}>
           <div className="binary-line">
             <strong>{asset.pair}</strong>
             {asset.signal
-              ? <span className="binary-direction">{asset.signal.direction} {asset.signal.direction === 'CALL' ? '⬆' : '⬇'} · Tier {asset.signal.tier} · {Math.round(asset.signal.probability * 100)}%</span>
+              ? <span className="binary-direction">{asset.signal.direction} {asset.signal.direction === 'CALL' ? '⬆' : '⬇'}</span>
               : <span className="binary-waiting">NO TRADE</span>}
           </div>
+          {asset.signal && <p className="binary-signal-tier"><TierBadge tier={asset.signal.tier} tierName={asset.signal.tierName} indicator={asset.signal.indicator} confidencePercent={asset.signal.confidencePercent} /></p>}
           <p className="binary-regime">
             {asset.regime
               ? <><span className={`binary-regime-badge ${asset.regime.kind}`}>{regimeArrow(asset.regime)} {asset.regime.label}</span>
@@ -173,14 +182,14 @@ export default function BinaryTrader() {
         </div>
         <p className="accounting-hint">Each row shows the signals that tier <em>adds</em>, because a blended rate would hide the decision you're actually making. Daily totals are after the two-per-window correlation cap, best tier first; signals cluster in volatile stretches, so quiet evenings and sudden bursts are both normal.</p>
         <div className="binary-tiers">
-          {tiers.map(tier => <article key={tier.id} className="binary-tier">
+          {tiers.map(tier => <article key={tier.id} className={`binary-tier tier-card-${tier.tier}`} style={{ borderColor: tier.indicator?.border, boxShadow: `inset 0 6px 0 ${tier.indicator?.fill}` }}>
             <div className="binary-line">
-              <strong>Tier {tier.tier} · {tier.name}</strong>
+              <TierBadge tier={tier.tier} tierName={tier.name} indicator={tier.indicator} confidencePercent={tier.confidencePercent} />
               <span className={tier.belowBreakEven ? 'binary-below' : 'binary-above'}>
                 {tier.belowBreakEven ? 'below break-even' : 'above break-even'}
               </span>
             </div>
-            <p className="binary-tier-rate">{tier.measured.winRate}% <small>measured · n={tier.measured.n.toLocaleString('en-US')} · shown as {Math.round(tier.calibratedProbability * 100)}%</small></p>
+            <p className="binary-tier-rate">{tier.measured.winRate}% <small>measured · n={tier.measured.n.toLocaleString('en-US')} · confidence {tier.confidencePercent}%</small></p>
             <p className="accounting-hint">
               {tier.rsiLabel}, ATR14/ATR60 &gt; 1.2. Adds about {tier.addedPerDay}/day
               ({tier.cumulativePerDay}/day uncapped, ~{tier.cappedCumulativePerDay}/day capped).
@@ -216,8 +225,8 @@ export default function BinaryTrader() {
         </div>
         {data.last10?.sequence?.length > 0
           ? <p className="binary-sequence" aria-label="Last 10 results, oldest first">
-              {data.last10.sequence.map((r, i) =>
-                <span key={i} className={`binary-chip ${r === 'W' ? 'won' : r === 'L' ? 'lost' : 'draw'}`}>{r}</span>)}
+              {(data.last10.entries || data.last10.sequence.map(result => ({ result }))).map((e, i) =>
+                <span key={i} className={`binary-chip tier-chip ${e.result === 'W' ? 'won' : e.result === 'L' ? 'lost' : 'draw'}`} style={tierStyle(e.indicator)} title={e.tier ? `${e.asset} ${e.direction} · Tier ${e.tier} ${e.tierName} · ${e.confidencePercent}% confidence` : e.result}>{e.result}{e.tier ? <small>{e.tier}</small> : null}</span>)}
             </p>
           : <p className="accounting-hint">Nothing settled under the 1-minute tiers yet. At a true 57%, ten trades will often show 30% or 90% by chance, so no gate tightens or relaxes on this panel.</p>}
       </section>
@@ -245,10 +254,10 @@ export default function BinaryTrader() {
       {data.history.length ? <ul className="binary-history">
         {data.history.map((h, i) => <li key={i}>
           <span>
-            <strong>{h.asset}</strong> {h.direction} · {h.setupLabel}
+            <strong>{h.asset}</strong> {h.direction} <TierBadge tier={h.tier} tierName={h.tierName} indicator={h.indicator} confidencePercent={h.confidencePercent} />{h.tier ? '' : ` · ${h.setupLabel}`}
             {h.shadow ? <span className="binary-shadow">shadow</span> : ''}{h.confirmation ? <span className={`binary-confirmation ${h.confirmation}`}>{h.confirmation}</span> : ''}
             {h.regime ? ` · ${h.regime}${h.regime_direction ? ` (${h.regime_direction})` : ''}` : ''}
-            {' '}· RSI {h.rsi ?? '—'} · {Math.round(Number(h.calibrated_probability || 0) * 100)}% · entry {watShort(h.window_start)} WAT{h.entry_delay_seconds != null ? ` (+${h.entry_delay_seconds}s)` : ''}
+            {' '}· RSI {h.rsi ?? '—'} · entry {watShort(h.window_start)} WAT{h.entry_delay_seconds != null ? ` (+${h.entry_delay_seconds}s)` : ''}
           </span>
           <span className={h.result ? `binary-result ${h.result}` : 'binary-waiting'}>
             {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result || `expires ${wat(h.expires_at)} WAT`}

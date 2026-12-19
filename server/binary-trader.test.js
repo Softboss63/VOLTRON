@@ -533,3 +533,21 @@ test('15s/30s candles come from real trades, exact windows, no lookahead', async
   assert.match(url, /products\/BTC-USD\/trades\?limit=1000/);
   assert.equal(fetched[0].price, 101.5);
 });
+
+test('tier indicators: deep green, light green-yellow, yellow, with exact measured confidence', () => {
+  assert.deepEqual(FADE_1M_TIERS.map(t => [t.name, t.indicator.colorName, t.indicator.fill, t.measured.winRate]),
+    [['Strong','deep green','#14532d',57.6],['Standard','light green-yellow','#bef264',54.8],['Frequent','yellow','#fde047',54.4]]);
+  for (const [fixture, tier, pct] of [[tier1(),1,57.6],[tier2(),2,54.8],[tier3(),3,54.4]]) {
+    const s = analyzeFade(fixture, B).signal;
+    assert.equal(s.tier, tier); assert.equal(s.confidencePercent, pct);
+    assert.equal(s.indicator.fill, FADE_1M_TIERS[tier-1].indicator.fill);
+    const text = formatBinarySignalMessage({ pair:'BTC/USD', price:94, signal:s,
+      entryAt:new Date(B*1000), expiresAt:new Date((B+60)*1000), delaySeconds:2 });
+    assert.ok(text.includes(s.indicator.emoji));
+    assert.match(text, new RegExp(`Tier ${tier} ${s.tierName}.*${String(pct).replace('.','\\.')}% confidence`));
+  }
+  const perf = performance([{asset:'BTC/USD',direction:'CALL',result:'won',setup:'fade-1m-t2'}],10);
+  assert.equal(perf.entries[0].indicator.colorName, 'light green-yellow');
+  assert.equal(perf.entries[0].confidencePercent, 54.8);
+  assert.equal(DEFAULT_BINARY_SETTINGS.frequentTier, true, 'all tiers in by default once on');
+});
