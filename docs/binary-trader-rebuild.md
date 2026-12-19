@@ -1,5 +1,11 @@
 # Binary Expert Trader — the 2026-12-19 rebuild
 
+> Superseded the same day by the 1-minute tiered trader in
+> `docs/binary-trader-1m-tiered.md`. This document stays as the record of
+> why the confluence engine went and where the fade rule came from; the
+> 5-minute fade it describes keeps its history rows, excluded from the
+> 1-minute live stats.
+
 The trader now runs one backtested setup instead of a confluence scorer.
 This document records why, the exact rule, and what the numbers can and
 can't promise.

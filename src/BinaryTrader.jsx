@@ -1,77 +1,189 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import './binary-trader.css';
 
 const wat = value => new Intl.DateTimeFormat('en-GB',
-  { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+  { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour12: false }).format(new Date(value));
+const watShort = value => new Intl.DateTimeFormat('en-GB',
+  { timeZone: 'Africa/Lagos', day: '2-digit', month: 'short', hour: '2-digit',
+    minute: '2-digit', hour12: false }).format(new Date(value));
 const num = value => value == null ? '—'
   : Number(value).toLocaleString('en-US', { maximumFractionDigits: 6 });
-const record = t => !t || !t.n ? 'no settled trades yet'
+const record = t => !t || !t.n ? 'nothing settled yet'
   : `${t.won}W-${t.lost}L${t.draws ? `-${t.draws}D` : ''} · ${t.winRate}% of ${t.n} decisive · ${t.units > 0 ? '+' : ''}${t.units} units at 80% payout`;
+const countdown = ms => {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+};
+const regimeArrow = regime => regime?.direction === 'up' ? '↗'
+  : regime?.direction === 'down' ? '↘' : '→';
 
 export default function BinaryTrader() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const savingRef = useRef(false);
 
   const load = useCallback(async () => {
     try {
       const response = await fetch('/api/binary/signals', { credentials: 'same-origin' });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Signals unavailable');
-      setData(body); setError('');
+      // A poll that lands mid-save must not flicker the switch back.
+      setData(previous => savingRef.current && previous
+        ? { ...body, settings: previous.settings } : body);
+      setError('');
     } catch (e) { setError(e.message); }
   }, []);
 
   useEffect(() => {
     load();
-    const timer = setInterval(load, 20000);
-    return () => clearInterval(timer);
+    const timer = setInterval(load, 10000);
+    const clock = setInterval(() => setNow(Date.now()), 1000);
+    return () => { clearInterval(timer); clearInterval(clock); };
   }, [load]);
 
-  const setup = data?.setup;
+  const save = async patch => {
+    savingRef.current = true; setSaving(true); setSaveError('');
+    try {
+      const response = await fetch('/api/binary/settings', {
+        method: 'PUT', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || 'The switch didn\'t save.');
+      setData(previous => previous ? { ...previous, settings: body.settings } : previous);
+    } catch (e) { setSaveError(e.message); }
+    finally { savingRef.current = false; setSaving(false); }
+  };
+
+  const settings = data?.settings || { enabled: false, frequentTier: true };
+  const tiers = data?.tiers || [];
+  const frequent = tiers[2];
+  const nextBoundary = data ? new Date(data.nextBoundaryAt).getTime() : null;
+  // The server's next boundary can age between polls; roll it forward so
+  // the countdown never sits at 0:00 looking broken.
+  const boundary = nextBoundary == null ? null
+    : nextBoundary + Math.max(0, Math.ceil((now + 1 - nextBoundary) / 300000)) * 300000;
+
   return <section className="binary-trader">
     <header className="match-header">
       <div>
         <h1>Binary Expert Trader</h1>
-        <p>One backtested setup, <strong>Fade extremes</strong>: when 1-minute RSI(14) closes at or below 25 it signals CALL, at or above 75 it signals PUT, only while volatility is expanding (ATR14/ATR60 &gt; 1.2), only at 5-minute candle boundaries, and at most the two most extreme assets per window. The probability shown is the measured rate — <strong>59%</strong> — not a confidence score. Break-even at an 80% payout is 55.6%.</p>
+        <p>1-minute signals in three honest tiers, taken only at 5-minute candle boundaries — that's where the backtest found the edge, and evaluating every minute dilutes it below break-even. Each asset shows its live regime, but the regime never decides the trade: trend pullbacks and range swings both measured as coin flips, so most signals here fade a trend that has pushed too far. The cycle runs every minute to settle trades and refresh regimes.</p>
       </div>
       <div className="match-header-status">
         <span role="status">{data
-          ? `Next boundary ${wat(data.nextBoundaryAt)} WAT${data.lastCycle?.boundaryAt ? ` · last cycle ${wat(data.lastCycle.boundaryAt)}` : ''}`
+          ? `Next signal boundary ${wat(boundary)} WAT · in ${countdown(boundary - now)}${data.lastCycle?.minuteAt ? ` · last minute cycle ${wat(data.lastCycle.minuteAt)}` : ''}`
           : 'Loading signals…'}</span>
         <button className="outline-button" onClick={load}>Refresh</button>
       </div>
     </header>
     {error && <p role="alert">{error}</p>}
     {data && <>
+      <section aria-label="Trader switch" className={`binary-switch ${settings.enabled ? 'is-on' : 'is-off'}`}>
+        <div className="binary-switch-main">
+          <div>
+            <strong className="binary-switch-state">
+              Trader is {settings.enabled ? 'ON' : 'OFF'}
+            </strong>
+            <p className="accounting-hint">{settings.enabled
+              ? 'Tier 1 and Tier 2 signals go to your linked Telegram the moment a boundary produces one, plus Tier 3 while the Frequent tier below stays on. No trade is placed for you — you decide on each signal, and you have seconds, not minutes.'
+              : 'Off is the default, and it means exactly this: no Telegram, ever, until you turn it on. The engine still shadow-logs what it would have signalled, because that forward record is the only way to learn whether Coinbase spot rates survive your platform\'s OTC quotes.'}</p>
+            <p className="accounting-hint">
+              Read this before switching on: Tier 1 measured 57.6% on spot, and the tiers that add frequency measured 54.8% and 54.4% — both <strong>below the 55.6% break-even at an 80% payout</strong>. At that payout the extra signals lose slowly. They need roughly 85%+ payout, or the 2-minute expiry, to be worth taking.
+            </p>
+          </div>
+          <button type="button" className="binary-power" aria-pressed={settings.enabled}
+            disabled={saving} onClick={() => save({ enabled: !settings.enabled })}>
+            {saving ? 'Saving…' : settings.enabled ? 'Turn OFF' : 'Turn ON'}
+          </button>
+        </div>
+        <div className="binary-switch-row">
+          <div>
+            <strong>Frequent tier (Tier 3)</strong>
+            <p className="accounting-hint">
+              {frequent ? `RSI 31–35 / 65–69. The signals it adds measured ${frequent.measured.winRate}% over ${frequent.measured.n.toLocaleString('en-US')} trades — below break-even at 80% payout — and take the total from about ${tiers[1]?.cappedCumulativePerDay} to ${frequent.cappedCumulativePerDay} signals a day after the two-per-window cap. It starts on because you asked for frequency; it only means anything once the trader itself is on.` : ''}
+            </p>
+          </div>
+          <button type="button" className="binary-toggle" aria-pressed={settings.frequentTier}
+            disabled={saving} onClick={() => save({ frequentTier: !settings.frequentTier })}>
+            {settings.frequentTier ? 'Frequent: ON' : 'Frequent: OFF'}
+          </button>
+        </div>
+        {saveError && <p role="alert" className="accounting-warning">{saveError}</p>}
+      </section>
+
       <div className="binary-grid">
         {data.assets.map(asset => <article key={asset.pair}
           className={`binary-card ${asset.signal ? asset.signal.direction.toLowerCase() : ''}`}>
           <div className="binary-line">
-            <strong>{asset.pair}</strong> <span className="binary-waiting">{asset.kind}</span>
+            <strong>{asset.pair}</strong>
             {asset.signal
-              ? <span className="binary-direction">{asset.signal.direction} {asset.signal.direction === 'CALL' ? '⬆' : '⬇'} · {Math.round(asset.signal.probability * 100)}%</span>
-              : <span className="binary-waiting">NO TRADE · waiting</span>}
+              ? <span className="binary-direction">{asset.signal.direction} {asset.signal.direction === 'CALL' ? '⬆' : '⬇'} · Tier {asset.signal.tier} · {Math.round(asset.signal.probability * 100)}%</span>
+              : <span className="binary-waiting">NO TRADE</span>}
           </div>
+          <p className="binary-regime">
+            {asset.regime
+              ? <><span className={`binary-regime-badge ${asset.regime.kind}`}>{regimeArrow(asset.regime)} {asset.regime.label}</span>
+                  <span className="binary-waiting">direction {asset.regime.direction}</span></>
+              : <span className="binary-waiting">Regime unknown — no clean closed candles</span>}
+          </p>
           <p className="binary-price">{num(asset.price)}</p>
           <p className="accounting-hint">
             RSI {asset.rsi ?? '—'} · ATR14/ATR60 {asset.volRatio ?? '—'}
+            {asset.regime ? ` · efficiency ${asset.regime.er60} · EMA21−50 ${asset.regime.emaSeparation}·ATR60` : ''}
             {asset.candleCloseAt ? ` · candle closed ${wat(asset.candleCloseAt)} WAT` : ''}
           </p>
           {asset.signal ? <>
-            <p className="accounting-hint"><strong>{asset.signal.setupName}</strong> — calibrated probability {Math.round(asset.signal.probability * 100)}%, the rate this setup actually won in 120 days of backtest.</p>
+            <p className="accounting-hint">
+              <strong>{asset.signal.setupName}</strong>
+              {asset.signal.shadow ? ' · shadow — nobody had the trader on for this tier, so it went nowhere' : ''}
+              {asset.signal.belowBreakEven ? ' · this tier is below break-even at 80% payout' : ''}
+            </p>
             <ul className="binary-reasons">{asset.signal.reasons.map(r => <li key={r}>{r}</li>)}</ul>
             <p className="accounting-hint">
               {asset.signal.entryAt ? `Entry ${wat(asset.signal.entryAt)} WAT · ` : ''}
-              expiry {asset.signal.expiresAt ? `${wat(asset.signal.expiresAt)} WAT` : '5 minutes'}.
-              Acting a full minute late cost about five points in the backtest, so a stale signal isn't the same trade.
+              expiry {asset.signal.expiresAt
+                ? `${wat(asset.signal.expiresAt)} WAT (${new Date(asset.signal.expiresAt) > now ? `${countdown(new Date(asset.signal.expiresAt) - now)} left` : 'expired, settlement lands on the next minute cycle'})`
+                : '1 minute'}.
             </p>
           </> : <p className="accounting-hint">{asset.reason}</p>}
         </article>)}
       </div>
 
+      <section aria-label="Signal tiers" className="binary-card">
+        <div className="binary-line">
+          <strong>The tiers, and what each one costs</strong>
+          <span className="binary-waiting">break-even {data.breakEven}% at {Math.round(data.assumedPayout * 100)}% payout</span>
+        </div>
+        <p className="accounting-hint">Each row shows the signals that tier <em>adds</em>, because a blended rate would hide the decision you're actually making. Daily totals are after the two-per-window correlation cap, best tier first; signals cluster in volatile stretches, so quiet evenings and sudden bursts are both normal.</p>
+        <div className="binary-tiers">
+          {tiers.map(tier => <article key={tier.id} className="binary-tier">
+            <div className="binary-line">
+              <strong>Tier {tier.tier} · {tier.name}</strong>
+              <span className={tier.belowBreakEven ? 'binary-below' : 'binary-above'}>
+                {tier.belowBreakEven ? 'below break-even' : 'above break-even'}
+              </span>
+            </div>
+            <p className="binary-tier-rate">{tier.measured.winRate}% <small>measured · n={tier.measured.n.toLocaleString('en-US')} · shown as {Math.round(tier.calibratedProbability * 100)}%</small></p>
+            <p className="accounting-hint">
+              {tier.rsiLabel}, ATR14/ATR60 &gt; 1.2. Adds about {tier.addedPerDay}/day
+              ({tier.cumulativePerDay}/day uncapped, ~{tier.cappedCumulativePerDay}/day capped).
+              Train {tier.measured.train}% · holdout {tier.measured.holdout}% · 95% interval {tier.measured.ci}.
+              At 2-minute expiry this tier measured {tier.twoMinuteWinRate}%.
+            </p>
+            <p className="accounting-hint"><strong>Live so far:</strong> {record(tier.live)}</p>
+          </article>)}
+        </div>
+      </section>
+
       <section aria-label="Real record" className="binary-card">
         <div className="binary-line">
-          <strong>Real record — live</strong>
+          <strong>Real record — 1-minute tiers, live</strong>
           <span className="binary-direction">{record(data.live?.overall)}</span>
         </div>
         <p className="accounting-hint">{data.live?.note}</p>
@@ -80,6 +192,9 @@ export default function BinaryTrader() {
         </p>}
         {Object.keys(data.live?.byDirection || {}).length > 0 && <p className="accounting-hint">
           By direction: {Object.entries(data.live.byDirection).map(([a, t]) => `${a} ${record(t)}`).join(' · ')}
+        </p>}
+        {data.live?.previous5m?.n > 0 && <p className="accounting-hint">
+          Previous 5-minute fade, kept separate so its stronger rule can't flatter this record: {record(data.live.previous5m)}.
         </p>}
         <div className="binary-line">
           <strong>Last 10 settled</strong>
@@ -90,32 +205,42 @@ export default function BinaryTrader() {
               {data.last10.sequence.map((r, i) =>
                 <span key={i} className={`binary-chip ${r === 'W' ? 'won' : r === 'L' ? 'lost' : 'draw'}`}>{r}</span>)}
             </p>
-          : <p className="accounting-hint">Nothing settled under the new engine yet. At a true 59%, ten trades will often show 30% or 90% by chance, so no gate tightens or relaxes on this panel any more.</p>}
+          : <p className="accounting-hint">Nothing settled under the 1-minute tiers yet. At a true 57%, ten trades will often show 30% or 90% by chance, so no gate tightens or relaxes on this panel.</p>}
       </section>
 
       <section aria-label="Backtest evidence" className="binary-card">
-        <strong>What the backtest actually found</strong>
+        <strong>Why there are no trend-pullback or range-swing signals</strong>
         <ul className="binary-reasons">
-          <li>This setup, capped at two per window: <strong>59.6%</strong> (994W-675L, 15 draws) over 120 days of Coinbase spot, about 14 signals a day. Uncapped it won 59.2% in a 60-day holdout nobody had seen when the rule was chosen, and 59.3% in the main 60 days.</li>
-          <li>The old engine won <strong>46.1%</strong> over 8,464 signals in the same replay. It fired after the move was over — median RSI 68 in the trade direction — and its 85–90% “confidence” band won 47.7%, which is why confidence is gone.</li>
+          <li><strong>Trend pullbacks:</strong> {data.honesty?.trendPullback}</li>
+          <li><strong>Range swings:</strong> {data.honesty?.rangeSwing}</li>
+          <li><strong>The combination:</strong> {data.honesty?.combined}</li>
+          <li><strong>Why boundaries only:</strong> {data.honesty?.boundary}</li>
+          <li><strong>What these signals mostly are:</strong> {data.honesty?.trendExtension}</li>
+          <li><strong>Frequency, honestly:</strong> {data.honesty?.frequency}</li>
+          <li><strong>The OTC warning:</strong> {data.honesty?.otc}</li>
+          <li><strong>Two minutes is better:</strong> {data.honesty?.twoMinute}</li>
           <li><strong>About the 80/20 target:</strong> {data.honesty?.target8020}</li>
-          <li><strong>About OTC:</strong> {data.honesty?.otc}</li>
-          <li>Expectancy, not a confidence floor, decides whether this setup may signal: 59% measured against 55.6% break-even at an 80% payout is +{setup?.expectancyPerUnit} units per unit staked on spot, before any OTC haircut.</li>
+          <li>{data.honesty?.oldEngine}</li>
         </ul>
         <p className="accounting-hint">
-          Forex is out for now. {data.droppedAssets?.map(d => `${d.pair}: ${d.reason}`).join(' ')}
+          The regime label is the backtest's combined classifier: trend needs a 60-minute efficiency ratio of at least 0.25 with EMA21 separated from EMA50 by 0.3·ATR60 in the same direction, swing/range needs efficiency at most 0.15 with the EMAs close together, and everything else is transitional. Forex stays out. {data.droppedAssets?.map(d => `${d.pair}: ${d.reason}`).join(' ')}
         </p>
       </section>
 
-      <h2>Signal history (new engine)</h2>
+      <h2>Signal history</h2>
       {data.history.length ? <ul className="binary-history">
         {data.history.map((h, i) => <li key={i}>
-          <span><strong>{h.asset}</strong> {h.direction} · RSI {h.rsi ?? '—'} · {Math.round(Number(h.calibrated_probability || 0.59) * 100)}% · entry {wat(h.window_start)} WAT{h.entry_delay_seconds != null ? ` (+${h.entry_delay_seconds}s)` : ''}</span>
+          <span>
+            <strong>{h.asset}</strong> {h.direction} · {h.setupLabel}
+            {h.shadow ? <span className="binary-shadow">shadow</span> : ''}
+            {h.regime ? ` · ${h.regime}${h.regime_direction ? ` (${h.regime_direction})` : ''}` : ''}
+            {' '}· RSI {h.rsi ?? '—'} · {Math.round(Number(h.calibrated_probability || 0) * 100)}% · entry {watShort(h.window_start)} WAT{h.entry_delay_seconds != null ? ` (+${h.entry_delay_seconds}s)` : ''}
+          </span>
           <span className={h.result ? `binary-result ${h.result}` : 'binary-waiting'}>
             {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result || `expires ${wat(h.expires_at)} WAT`}
           </span>
         </li>)}</ul>
-        : <p className="accounting-hint">No signals yet under the new engine. It only fires at a 5-minute boundary when RSI is genuinely extreme with expanding volatility — some hours will be silent, and that's the setup working as tested. Qualifying signals land here and in Telegram.</p>}
+        : <p className="accounting-hint">No signals yet. The engine only fires at a 5-minute boundary when RSI is genuinely stretched with expanding volatility, so some hours will be silent. Shadow signals land here too, labelled, whether or not anyone has the trader on.</p>}
       <p className="accounting-warning">{data.disclaimer}</p>
     </>}
   </section>;

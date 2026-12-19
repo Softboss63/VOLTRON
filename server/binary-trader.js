@@ -1,28 +1,40 @@
-// Binary Expert Trader, rebuilt 2026-12-19 (docs/binary-trader-rebuild.md).
-// One backtested setup — fade extremes — on closed Coinbase 1-minute
-// candles, entered at 5-minute boundaries and settled against the exact
-// candle that closes at expiry. Crypto only: Yahoo's EUR/GBP/AUD candles
-// were degenerate (open=high=low=close, so they could never signal), and
-// five days of USD/JPY and COMEX gold proved nothing either way, so forex
-// stays out until there's a real feed and a real test. Signals are
-// educational market analysis, not financial advice; OTC prices inside
-// Pocket Option / Binomo can differ from Coinbase spot, and no trade is
-// placed automatically anywhere.
+// Binary Expert Trader: 1-minute tiered fade, regime labels, and a
+// per-user on/off switch (2026-12-19, docs/binary-trader-1m-tiered.md).
+// The backtest rejected the requested regime-switching system outright —
+// trend pullbacks 50.3%/49.9%, range fades 49.7%/54.1%, the combination
+// 50.0%/52.1%, a loose every-minute version 592 signals a day at about
+// 51% — so the regime classifier ships as a display label and the only
+// signals are the tiered fade at 5-minute boundaries, where the edge
+// actually lives. Signals are educational market analysis, not financial
+// advice; OTC prices inside Pocket Option / Binomo can differ from
+// Coinbase spot by more than a 1-minute edge, and no trade is placed
+// automatically anywhere, on or off.
 //
-// Timing, because a minute of delay costs about five points of win rate:
-// the scheduler pings around :x4/:x9, so the cycle waits for the boundary
-// itself, then fetches candles with an explicit start/end range. That
-// detail matters — Coinbase's default candles response runs minutes
-// behind and even revises closes (probed 2026-12-19 09:15 UTC: default
-// newest candle 09:12 with a provisional close, explicit range already
-// had the final 09:14 candle). If the boundary candle still hasn't
-// appeared within the emission cutoff, the window is skipped rather than
-// signalled late. Page polls only read; the deduped cycle is the only
-// writer.
+// The switch matters, so its semantics are blunt. Every account starts
+// OFF, and nothing here ever turns anyone on. The engine always
+// shadow-logs what it would have signalled, because forward evidence is
+// the only way to learn whether spot rates survive an OTC quote, but
+// Telegram goes only to accounts that turned the trader on and linked a
+// chat — Tier 3 only to those who also left the Frequent tier on. A
+// signal nobody was eligible to receive is stored with shadow=1 and
+// labelled that way in history.
+//
+// Timing, because a 1-minute trade acted on a minute late isn't the trade
+// that was backtested (Tier 1 falls from 57.6% to 53.9%): the scheduler
+// now pings every minute. Each minute claims itself exactly once, settles
+// what's due against the exact expiry candle, and refreshes the regime
+// snapshot. Only the ping that lands around a 5-minute boundary may
+// signal — one arriving up to 53s early waits for the boundary, one up to
+// 15s late still serves it, and anything later skips that boundary
+// entirely rather than signalling stale. Candles always come with an
+// explicit start/end range, because Coinbase's default response runs
+// minutes behind and even revises closes (probed 2026-12-19). Page polls
+// only read; the deduped cycle is the only writer of signals.
 import express from 'express';
-import { analyzeFade, limitPerWindow, settleExact, FADE_EXTREMES,
-  BREAK_EVEN, ASSUMED_PAYOUT, expectancyPerUnit } from './binary-analysis.js';
-export { rsi, FADE_EXTREMES } from './binary-analysis.js';
+import { analyzeFade, snapshotAsset, limitPerWindow, settleExact,
+  FADE_1M_TIERS, FADE_1M_SETUP_IDS, PREVIOUS_5M, REGIME_EVIDENCE,
+  BREAK_EVEN, ASSUMED_PAYOUT, tierView } from './binary-analysis.js';
+export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
   { pair: 'BTC/USD', product: 'BTC-USD', kind: 'crypto' },
@@ -37,22 +49,40 @@ export const DROPPED_ASSETS = Object.freeze([
   { pair: 'USD/JPY', reason: 'Only ~5 days of indicative Yahoo history; the setup is unproven there and the market closes at weekends.' },
   { pair: 'XAU/USD', reason: 'That was COMEX gold futures (GC=F), not spot, with its own hours — it once scored 85% on a Saturday from Friday\u2019s close.' },
 ]);
-export const EXPIRY_MINUTES = 5;
-export const BOUNDARY_MS = EXPIRY_MINUTES * 60000;
-// A cycle may start up to 2.5 minutes before its boundary (the scheduler
-// pings ~50s early; GitHub's backup is sloppier) and waits for it. One
-// that arrives just after a boundary still serves it, but nothing is
-// emitted more than 60s in: the backtest's one-minute-late rate is ~54%,
-// below break-even, so a late signal isn't a favour.
-export const EARLY_MS = 150000;
-export const EMISSION_CUTOFF_MS = 60000;
+export const EXPIRY_MINUTES = 1;
+export const EXPIRY_MS = EXPIRY_MINUTES * 60000;
+export const BOUNDARY_MS = 5 * 60000;   // signals only at 5-minute closes
+export const MINUTE_MS = 60000;
+// A ping up to 53s before a boundary waits for it (plus 2s for the close
+// to publish, so the longest wait is 55s — comfortably inside the
+// function's budget even with fetches after it). A ping up to 15s after
+// the boundary still serves it. Those two windows span 68 seconds, which
+// is the point: a scheduler firing every 60 seconds can't slip between
+// them, whatever phase its clock happens to sit at. The 15s cutoff is
+// prudence rather than measurement — 1-minute OHLC can't measure a
+// ten-second delay — but a full minute late demonstrably kills the edge,
+// so the line belongs close to the boundary.
+export const EARLY_MS = 53000;
+export const EMISSION_CUTOFF_MS = 15000;
 
-export function cycleTarget(nowMs) {
+// What this ping is for. `target` is the boundary it may signal, or null
+// for the other minutes, which settle and refresh regimes only. The claim
+// key is the boundary for a boundary ping (so an early ping and the next
+// minute's ping can't double-run it) and the ping's own minute otherwise,
+// which gives exactly one cycle per minute however often anyone calls.
+export function cyclePlan(nowMs) {
   const floor = Math.floor(nowMs / BOUNDARY_MS) * BOUNDARY_MS;
-  if (nowMs - floor <= EMISSION_CUTOFF_MS) return floor;
-  if (floor + BOUNDARY_MS - nowMs <= EARLY_MS) return floor + BOUNDARY_MS;
-  return null; // mid-window: settle what's due, signal nothing
+  const next = floor + BOUNDARY_MS;
+  if (nowMs - floor <= EMISSION_CUTOFF_MS)
+    return { kind: 'boundary', target: floor, claimKey: floor, nextBoundary: next };
+  if (next - nowMs <= EARLY_MS)
+    return { kind: 'boundary', target: next, claimKey: next, nextBoundary: next };
+  const minute = Math.floor(nowMs / MINUTE_MS) * MINUTE_MS;
+  return { kind: nowMs - floor < MINUTE_MS ? 'missed-boundary' : 'mid-minute',
+    target: null, claimKey: minute, nextBoundary: next,
+    missedBoundary: nowMs - floor < MINUTE_MS ? floor : null };
 }
+export const cycleTarget = nowMs => cyclePlan(nowMs).target;
 
 export function evaluateAsset(pair, candles, boundarySec) {
   return { pair, kind: 'crypto', ...analyzeFade(candles, boundarySec) };
@@ -76,7 +106,20 @@ export async function fetchCandles(product, fetcher = fetch, nowMs = Date.now())
     .sort((a, b) => a.time - b.time);
 }
 
-export async function createBinaryTables(db) {
+const tablesReady = new WeakMap();
+export function createBinaryTables(db) {
+  // Once per pool per process. The cycle runs every minute now, and
+  // re-attempting eight ALTERs each time just to watch them fail as
+  // duplicates would be the busiest thing the trader does.
+  if (!tablesReady.has(db)) {
+    const work = createBinaryTablesOnce(db)
+      .catch(error => { tablesReady.delete(db); throw error; });
+    tablesReady.set(db, work);
+  }
+  return tablesReady.get(db);
+}
+
+async function createBinaryTablesOnce(db) {
   await db.query(`CREATE TABLE IF NOT EXISTS binary_signals (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
     asset VARCHAR(16) NOT NULL, direction ENUM('CALL','PUT') NOT NULL,
@@ -88,16 +131,22 @@ export async function createBinaryTables(db) {
     notified BOOLEAN NOT NULL DEFAULT FALSE,
     UNIQUE (asset, window_start), INDEX created (created_at)
   ) ENGINE=InnoDB`);
-  // Rebuild columns: which setup fired, the calibrated probability shown
-  // at the time, and how many seconds into the window the signal actually
-  // went out. Legacy rows keep setup NULL, which is how every live stat
-  // below excludes the old engine without deleting its history.
+  // Rebuild columns, then the 1-minute ones: which setup and tier fired,
+  // the regime label at the time, the calibrated probability shown, how
+  // many seconds into the window the signal went out, and whether anyone
+  // was eligible to receive it (shadow). Legacy rows keep setup NULL,
+  // which is how every live stat excludes the old engine without deleting
+  // its history, and the previous 5-minute fade keeps its own setup id.
   for (const column of [
     'setup VARCHAR(40) DEFAULT NULL',
     'calibrated_probability DECIMAL(5,4) DEFAULT NULL',
     'entry_delay_seconds INT DEFAULT NULL',
     'rsi INT DEFAULT NULL',
     'vol_ratio DECIMAL(8,3) DEFAULT NULL',
+    'tier INT DEFAULT NULL',
+    'regime VARCHAR(24) DEFAULT NULL',
+    'regime_direction VARCHAR(10) DEFAULT NULL',
+    'shadow BOOLEAN NOT NULL DEFAULT FALSE',
   ]) {
     try { await db.query(`ALTER TABLE binary_signals ADD COLUMN ${column}`); }
     catch (error) { if (!/duplicate|exists/i.test(error.message || '')) throw error; }
@@ -113,9 +162,83 @@ export async function createBinaryTables(db) {
     window_start DATETIME(3) NOT NULL PRIMARY KEY,
     claimed_at DATETIME(3) NOT NULL
   ) ENGINE=InnoDB`);
+  // The on/off switch, one row per account. Enabled defaults FALSE in the
+  // schema as well as in the read model, so no code path — a migration, a
+  // stray upsert, a fresh account — can start sending anyone signals they
+  // didn't ask for. The Frequent tier defaults ON, because Franklin asked
+  // for frequency and the toggle shows its below-break-even rate in plain
+  // sight; it only means anything once the main switch is on.
+  await db.query(`CREATE TABLE IF NOT EXISTS binary_trader_settings (
+    account_id CHAR(36) PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    frequent_tier BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at DATETIME(3) NOT NULL,
+    FOREIGN KEY (account_id) REFERENCES auth_users(id) ON DELETE CASCADE
+  ) ENGINE=InnoDB`);
 }
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
+
+// --- Per-user settings ---------------------------------------------------
+// No row means the defaults, and reading never creates one: page polls
+// stay read-only, and "off" doesn't need a row to be true.
+export const DEFAULT_BINARY_SETTINGS = Object.freeze({ enabled: false, frequentTier: true });
+
+export async function binarySettings(pool, accountId) {
+  if (!accountId) return { ...DEFAULT_BINARY_SETTINGS };
+  await createBinaryTables(pool);
+  const [rows] = await pool.execute(
+    'SELECT enabled, frequent_tier FROM binary_trader_settings WHERE account_id = ? LIMIT 1',
+    [accountId]);
+  const row = rows?.[0];
+  return row ? { enabled: Boolean(Number(row.enabled)),
+      frequentTier: Boolean(Number(row.frequent_tier)) }
+    : { ...DEFAULT_BINARY_SETTINGS };
+}
+
+export async function saveBinarySettings(pool, accountId, patch) {
+  for (const key of ['enabled', 'frequentTier'])
+    if (key in patch && typeof patch[key] !== 'boolean') {
+      const error = new Error(`${key} must be true or false.`); error.status = 400; throw error;
+    }
+  if (!('enabled' in patch) && !('frequentTier' in patch)) {
+    const error = new Error('Send enabled and/or frequentTier.'); error.status = 400; throw error;
+  }
+  const next = { ...await binarySettings(pool, accountId), ...patch };
+  await pool.execute(
+    `INSERT INTO binary_trader_settings (account_id, enabled, frequent_tier, updated_at)
+     VALUES (?, ?, ?, UTC_TIMESTAMP(3))
+     ON DUPLICATE KEY UPDATE enabled=VALUES(enabled),
+       frequent_tier=VALUES(frequent_tier), updated_at=UTC_TIMESTAMP(3)`,
+    [accountId, next.enabled ? 1 : 0, next.frequentTier ? 1 : 0]);
+  return next;
+}
+
+// Who may receive a signal right now: trader on, Telegram linked, and —
+// for Tier 3 — the Frequent toggle still on. This query is the whole
+// safety story, so it's one place, it's joined on the account, and the
+// tests drive it in every combination. A chat linked to two accounts
+// gets one copy.
+export async function binaryRecipients(pool, tier) {
+  const [rows] = await pool.execute(
+    `SELECT s.frequent_tier, a.telegram_chat_id
+     FROM binary_trader_settings s
+     JOIN automation_settings a ON a.account_id = s.account_id
+     WHERE s.enabled = 1 AND a.telegram_chat_id IS NOT NULL
+     LIMIT 100`);
+  const chats = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (tier === 3 && !Number(row.frequent_tier)) continue;
+    chats.set(String(row.telegram_chat_id), row.telegram_chat_id);
+  }
+  return [...chats.values()];
+}
+
+export async function enabledBinaryUsers(pool) {
+  const [rows] = await pool.execute(
+    'SELECT COUNT(*) AS n FROM binary_trader_settings WHERE enabled = 1');
+  return Number(rows?.[0]?.n) || 0;
+}
 
 // One-off counting reset requested by Frankin on 2026-12-18: delete that
 // Lagos day's predictions and start the last-10/adaptation count afresh.
@@ -249,19 +372,26 @@ export async function latestBinaryAutomation(db) {
 
 const sleepReal = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// One cycle: wait for the boundary if the ping came early, fetch fresh
-// candles, settle anything due against its exact expiry candle, evaluate
-// the fade-extremes rule, keep at most two correlated signals, store and
-// send them. The last-10 record is display only now — it doesn't steer
-// anything, because ten trades can't tell an edge from noise.
+const watTime = ms => new Intl.DateTimeFormat('en-GB',
+  { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour12: false }).format(new Date(ms)) + ' WAT';
+
+// One minute's cycle. Settlement and the regime snapshot happen every
+// minute; signals only happen at a boundary the ping reached in time, and
+// Telegram only happens for accounts that turned the trader on. The
+// last-10 record stays display only — ten trades can't tell an edge from
+// noise, so it doesn't steer anything.
 export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
-  now = Date.now, sleep = sleepReal, source = 'sync', targetMs } = {}) {
+  now = Date.now, sleep = sleepReal, source = 'sync', plan } = {}) {
   await ensureBinaryDayReset(pool, { now });
-  const target = targetMs !== undefined ? targetMs : cycleTarget(now());
+  plan ||= cyclePlan(now());
+  const { target } = plan;
   if (target != null && now() < target + 2000)
     await sleep(target + 2000 - now()); // just past the close
 
-  // Fetch, then give a lagging asset a few more tries inside the cutoff.
+  // Fetch, then give a lagging asset a few more tries — but only inside
+  // the 15s emission cutoff. A boundary candle that publishes at +20s
+  // produces a regime label, not a signal.
   const candlesByPair = new Map();
   const feedErrors = new Map();
   const fetchAsset = async asset => {
@@ -271,17 +401,19 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   await Promise.all(BINARY_ASSETS.map(fetchAsset));
   if (target != null) {
     const need = target / 1000 - 60;
-    while (now() - target < EMISSION_CUTOFF_MS - 10000
+    while (now() - target < EMISSION_CUTOFF_MS - 4000
         && BINARY_ASSETS.some(a => !(candlesByPair.get(a.pair) || []).some(c => c.time === need))) {
-      await sleep(5000);
+      await sleep(2000);
       await Promise.all(BINARY_ASSETS
         .filter(a => !(candlesByPair.get(a.pair) || []).some(c => c.time === need))
         .map(fetchAsset));
     }
   }
 
-  // Settlement first, exact candle or pending. New-engine rows only:
-  // legacy rows had arbitrary expiries and can't be graded honestly.
+  // Settlement first, exact candle or pending. Rows with a setup only:
+  // legacy rows had arbitrary expiries and can't be graded honestly. A
+  // 1-minute trade whose expiry candle hasn't published yet simply waits
+  // for the next minute's cycle.
   let settledCount = 0;
   const [expired] = await pool.execute(
     `SELECT id, asset, direction, entry_price, expires_at FROM binary_signals
@@ -298,34 +430,44 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     if (updated.affectedRows) settledCount++;
   }
 
+  const enabledUsers = await enabledBinaryUsers(pool).catch(() => 0);
+  const lateBy = target != null ? now() - target : null;
+  const signalling = target != null && lateBy <= EMISSION_CUTOFF_MS;
+  const nextBoundary = signalling || plan.kind === 'boundary'
+    ? target + BOUNDARY_MS : plan.nextBoundary;
   let assets;
-  if (target == null) {
-    assets = BINARY_ASSETS.map(a => ({ pair: a.pair, kind: a.kind, price: null,
-      rsi: null, volRatio: null, signal: null,
-      reason: 'NO TRADE — mid-window. Signals are only taken at 5-minute candle boundaries, on the candle that closes there.' }));
-  } else if (now() - target > EMISSION_CUTOFF_MS) {
-    assets = BINARY_ASSETS.map(a => ({ pair: a.pair, kind: a.kind, price: null,
-      rsi: null, volRatio: null, signal: null,
-      reason: `NO TRADE — this cycle reached the boundary ${Math.round((now() - target) / 1000)}s late, past the ${EMISSION_CUTOFF_MS / 1000}s cutoff. A minute of delay costs about five points of win rate, so the window is skipped.` }));
-  } else {
+  if (signalling) {
     assets = limitPerWindow(BINARY_ASSETS.map(a => feedErrors.has(a.pair) && !candlesByPair.has(a.pair)
-      ? { pair: a.pair, kind: a.kind, price: null, rsi: null, volRatio: null, signal: null,
+      ? { pair: a.pair, kind: a.kind, price: null, rsi: null, volRatio: null, regime: null, signal: null,
           reason: 'NO TRADE — price feed unavailable right now. Waiting.' }
       : evaluateAsset(a.pair, candlesByPair.get(a.pair) || [], target / 1000)));
+  } else {
+    // Every other minute still earns its keep: a fresh regime per asset,
+    // with the reason saying plainly why no signal can come from it.
+    const why = plan.kind === 'missed-boundary'
+      ? `NO TRADE — this ping arrived ${Math.round((now() - plan.missedBoundary) / 1000)}s after the ${watTime(plan.missedBoundary)} boundary, past the ${EMISSION_CUTOFF_MS / 1000}s cutoff, so that boundary gets no signal at all. A 1-minute trade entered late isn't the trade that was backtested. Next signal boundary ${watTime(plan.nextBoundary)}.`
+      : target != null
+        ? `NO TRADE — the boundary candle only became readable ${Math.round(lateBy / 1000)}s after ${watTime(target)}, past the ${EMISSION_CUTOFF_MS / 1000}s cutoff, so the boundary is skipped rather than signalled stale. Next signal boundary ${watTime(nextBoundary)}.`
+        : `NO TRADE — mid-minute cycle, so this is settlement and regime only. Signals fire only at 5-minute candle boundaries, because evaluating every minute dilutes the rule below break-even. Next signal boundary ${watTime(plan.nextBoundary)}.`;
+    assets = BINARY_ASSETS.map(a => {
+      if (feedErrors.has(a.pair) && !candlesByPair.has(a.pair))
+        return { pair: a.pair, kind: a.kind, price: null, rsi: null, volRatio: null,
+          regime: null, signal: null, reason: 'NO TRADE — price feed unavailable right now. Waiting.' };
+      const snapshot = snapshotAsset(candlesByPair.get(a.pair) || [], Math.floor(now() / 1000));
+      return { pair: a.pair, kind: a.kind, ...snapshot,
+        reason: snapshot.regime ? why : snapshot.reason };
+    });
   }
 
-  const dropSignal = async signal => {
-    if (!telegram) return { sent: 0, attempted: 0,
+  const sendTo = async (payload, chats) => {
+    if (!chats.length) return { sent: 0, attempted: 0, errors: [] };
+    if (!telegram) return { sent: 0, attempted: chats.length,
       errors: [{ code: 'not_configured', message: 'Telegram bot is not configured in this environment.' }] };
     const { formatBinarySignalMessage } = await import('./telegram.js');
-    const [chats] = await pool.execute(
-      'SELECT DISTINCT telegram_chat_id FROM automation_settings WHERE telegram_chat_id IS NOT NULL LIMIT 100');
-    if (!chats.length) return { sent: 0, attempted: 0,
-      errors: [{ code: 'no_linked_chats', message: 'No Telegram chat is linked to any Voltron account.' }] };
     let sent = 0; const errors = [];
-    for (const { telegram_chat_id } of chats) {
+    for (const chatId of chats) {
       try {
-        await telegram.send(telegram_chat_id, formatBinarySignalMessage(signal));
+        await telegram.send(chatId, formatBinarySignalMessage(payload));
         sent++;
       } catch (error) {
         const entry = { code: error.code ?? 'internal',
@@ -336,30 +478,49 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     }
     return { sent, attempted: chats.length, errors };
   };
+  const recipientsByTier = new Map();
+  const recipients = async tier => {
+    if (!recipientsByTier.has(tier))
+      recipientsByTier.set(tier, await binaryRecipients(pool, tier).catch(() => []));
+    return recipientsByTier.get(tier);
+  };
 
   const stored = [];
-  if (target != null) {
-    const entryAt = new Date(target), expiresAt = new Date(target + BOUNDARY_MS);
+  if (signalling) {
+    const entryAt = new Date(target), expiresAt = new Date(target + EXPIRY_MS);
     for (const asset of assets) {
       if (!asset.signal) continue;
+      // The switch is checked at emission, per tier. Nobody eligible
+      // means the signal is shadow-logged for evidence and Telegram is
+      // never touched — that's the default state of the whole system.
+      const chats = await recipients(asset.signal.tier);
+      const shadow = chats.length === 0;
       const delay = Math.max(0, Math.round((now() - target) / 1000));
       const [insert] = await pool.execute(
         `INSERT IGNORE INTO binary_signals
          (asset, direction, entry_price, confidence, reasons, window_start, created_at,
-          expires_at, setup, calibrated_probability, entry_delay_seconds, rsi, vol_ratio)
-         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?)`,
+          expires_at, setup, calibrated_probability, entry_delay_seconds, rsi, vol_ratio,
+          tier, regime, regime_direction, shadow)
+         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [asset.pair, asset.signal.direction, asset.price, asset.signal.confidence,
          JSON.stringify(asset.signal.reasons), entryAt, expiresAt,
-         asset.signal.setup, asset.signal.probability, delay, asset.rsi, asset.volRatio]);
+         asset.signal.setup, asset.signal.probability, delay, asset.rsi, asset.volRatio,
+         asset.signal.tier, asset.signal.regime, asset.signal.regimeDirection, shadow ? 1 : 0]);
       asset.signal.entryAt = entryAt.toISOString();
       asset.signal.expiresAt = expiresAt.toISOString();
+      asset.signal.shadow = shadow;
       if (insert.affectedRows) {
-        const delivery = await dropSignal({ ...asset, entryAt, expiresAt, delaySeconds: delay });
+        const delivery = shadow ? { sent: 0, attempted: 0, errors: [] }
+          : await sendTo({ ...asset, entryAt, expiresAt, delaySeconds: delay }, chats);
         if (delivery.sent > 0)
           await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [insert.insertId]);
         stored.push({ pair: asset.pair, direction: asset.signal.direction,
           setup: asset.signal.setup, setupName: asset.signal.setupName,
-          probability: asset.signal.probability, rsi: asset.rsi, volRatio: asset.volRatio,
+          tier: asset.signal.tier, tierName: asset.signal.tierName,
+          regime: asset.signal.regime, regimeLabel: asset.signal.regimeLabel,
+          shadow, probability: asset.signal.probability,
+          measured: asset.signal.measured, belowBreakEven: asset.signal.belowBreakEven,
+          rsi: asset.rsi, volRatio: asset.volRatio,
           entryAt: entryAt.toISOString(), expiresAt: expiresAt.toISOString(),
           entryDelaySeconds: delay, telegramSent: delivery.sent,
           telegramAttempted: delivery.attempted, telegramErrors: delivery.errors });
@@ -367,29 +528,43 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     }
   }
 
-  // Retry a failed Telegram drop only while acting on it still resembles
-  // the backtested trade: inside the first minute of the window.
+  // A failed Telegram drop gets retried only while it still resembles the
+  // backtested trade — inside the same 15s cutoff — and only after
+  // re-checking the switch, so turning the trader off stops retries too.
+  // In practice a 1-minute signal gets one immediate second attempt and
+  // never a cross-minute one; by the next cycle it's history.
   const telegramRetries = [];
   try {
     const [pending] = await pool.execute(
       `SELECT id, asset, direction, entry_price, confidence, reasons, window_start,
-              expires_at, setup, calibrated_probability
+              expires_at, setup, calibrated_probability, tier, regime, regime_direction
        FROM binary_signals
-       WHERE notified=0 AND setup IS NOT NULL
-         AND window_start > UTC_TIMESTAMP(3) - INTERVAL 60 SECOND
+       WHERE notified=0 AND shadow=0 AND setup IN (${FADE_1M_SETUP_IDS.map(() => '?').join(',')})
+         AND window_start > UTC_TIMESTAMP(3) - INTERVAL 15 SECOND
          AND window_start <= UTC_TIMESTAMP(3)
-       ORDER BY window_start DESC LIMIT 5`);
+       ORDER BY window_start DESC LIMIT 5`, [...FADE_1M_SETUP_IDS]);
     for (const row of Array.isArray(pending) ? pending : []) {
-      if (stored.some(item => item.pair === row.asset)) continue;
-      const delivery = await dropSignal({ pair: row.asset, price: row.entry_price,
+      const age = now() - new Date(row.window_start).getTime();
+      if (age < 0 || age > EMISSION_CUTOFF_MS) continue; // stale: never sent
+      if (stored.some(item => item.pair === row.asset && (item.shadow || item.telegramSent > 0)))
+        continue;
+      const tier = FADE_1M_TIERS.find(t => t.id === row.setup) || FADE_1M_TIERS[0];
+      const chats = await binaryRecipients(pool, tier.tier).catch(() => []);
+      if (!chats.length) continue; // switched off since emission
+      const delivery = await sendTo({ pair: row.asset, price: row.entry_price,
+        regime: row.regime ? { id: row.regime, direction: row.regime_direction } : null,
         signal: { direction: row.direction, confidence: row.confidence,
-          setupName: FADE_EXTREMES.name,
-          probability: Number(row.calibrated_probability) || FADE_EXTREMES.calibratedProbability,
+          setup: tier.id, setupName: `Fade 1-minute · Tier ${tier.tier} ${tier.name}`,
+          tier: tier.tier, tierName: tier.name, regime: row.regime,
+          regimeDirection: row.regime_direction, measured: tier.measured,
+          belowBreakEven: tierView(tier).belowBreakEven,
+          probability: Number(row.calibrated_probability) || tier.calibratedProbability,
           reasons: decode(row.reasons) || [] },
-        entryAt: row.window_start, expiresAt: row.expires_at });
+        entryAt: row.window_start, expiresAt: row.expires_at,
+        delaySeconds: Math.round(age / 1000) }, chats);
       if (delivery.sent > 0)
         await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [row.id]);
-      telegramRetries.push({ pair: row.asset, direction: row.direction,
+      telegramRetries.push({ pair: row.asset, direction: row.direction, tier: tier.tier,
         telegramSent: delivery.sent, telegramAttempted: delivery.attempted,
         telegramErrors: delivery.errors });
     }
@@ -399,9 +574,15 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
 
   const waiting = assets.filter(a => !a.signal)
     .map(a => ({ pair: a.pair, reason: a.reason || 'NO TRADE — waiting.' }));
-  const summary = { stored, settledCount, waiting, telegramRetries,
+  const summary = { kind: plan.kind, minuteAt: new Date(plan.claimKey).toISOString(),
+    stored, settledCount, waiting, telegramRetries, enabledUsers,
+    expiryMinutes: EXPIRY_MINUTES,
     boundaryAt: target == null ? null : new Date(target).toISOString(),
-    setup: FADE_EXTREMES.id, assets };
+    nextBoundaryAt: new Date(nextBoundary).toISOString(),
+    regimes: assets.map(a => ({ pair: a.pair, price: a.price ?? null,
+      rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
+      regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null })),
+    setups: [...FADE_1M_SETUP_IDS], assets };
   try {
     await pool.execute(
       `INSERT INTO binary_automation_runs
@@ -409,31 +590,46 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
         effective_min_confidence, summary)
        VALUES (?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?)`,
       [source, stored.length, settledCount, waiting.length,
-       Math.round(FADE_EXTREMES.calibratedProbability * 100), JSON.stringify(summary)]);
+       Math.round(FADE_1M_TIERS[0].calibratedProbability * 100), JSON.stringify(summary)]);
+    // A run a minute adds up; the hourly cycle tidies claims and run
+    // summaries older than two weeks. Signals are never pruned.
+    if (plan.claimKey % 3600000 === 0) {
+      await pool.execute(
+        'DELETE FROM binary_automation_runs WHERE ran_at < UTC_TIMESTAMP(3) - INTERVAL 14 DAY');
+      await pool.execute(
+        'DELETE FROM binary_cycle_claims WHERE claimed_at < UTC_TIMESTAMP(3) - INTERVAL 14 DAY');
+    }
   } catch (error) {
     console.warn('Binary automation run record failed:', error.code || 'internal');
   }
   return { generatedAt: new Date(now()).toISOString(), automation: { source, ...summary },
-    assets, stored, settledCount, waiting, boundaryAt: summary.boundaryAt };
+    assets, stored, settledCount, waiting, boundaryAt: summary.boundaryAt,
+    nextBoundaryAt: summary.nextBoundaryAt, enabledUsers, regimes: summary.regimes };
 }
 
 // The page's read model. Reads only — no fetches, no signal writes, no
-// settlement. The old page ran a full unthrottled cycle on every 30-second
-// poll, which meant the first transient flicker in a window became the
-// stored signal. Now the deduped cycle writes and the page shows its work.
-export async function readBinaryState(pool, { now = Date.now } = {}) {
+// settlement, and no settings row created for someone who never touched
+// the switch. The deduped minute cycle writes; the page shows its work.
+export async function readBinaryState(pool, { now = Date.now, accountId = null } = {}) {
   await createBinaryTables(pool);
+  const settings = await binarySettings(pool, accountId);
   const latest = await latestBinaryAutomation(pool).catch(() => null);
   const [history] = await pool.execute(
     `SELECT asset, direction, entry_price, exit_price, confidence, reasons,
             window_start, created_at, expires_at, result, setup,
-            calibrated_probability, entry_delay_seconds, rsi, vol_ratio
+            calibrated_probability, entry_delay_seconds, rsi, vol_ratio,
+            tier, regime, regime_direction, shadow
      FROM binary_signals WHERE setup IS NOT NULL
      ORDER BY window_start DESC LIMIT 30`);
   const [settledRows] = await pool.execute(
-    `SELECT asset, direction, result, setup FROM binary_signals
+    `SELECT asset, direction, result, setup, shadow FROM binary_signals
      WHERE setup IS NOT NULL AND result IS NOT NULL ORDER BY expires_at DESC`);
-  const settled = Array.isArray(settledRows) ? settledRows : [];
+  const all = Array.isArray(settledRows) ? settledRows : [];
+  // Live stats judge the 1-minute tiers only. The previous 5-minute fade
+  // keeps a separate tally, because blending a 59% 5-minute rule into a
+  // 1-minute record would flatter exactly the number Franklin needs raw.
+  const settled = all.filter(r => FADE_1M_SETUP_IDS.includes(r.setup));
+  const previous = all.filter(r => r.setup === PREVIOUS_5M.id);
   const tally = rows => {
     const won = rows.filter(r => r.result === 'won').length;
     const lost = rows.filter(r => r.result === 'lost').length;
@@ -444,62 +640,92 @@ export async function readBinaryState(pool, { now = Date.now } = {}) {
   };
   const group = key => Object.fromEntries(
     [...new Set(settled.map(r => r[key]))].map(v => [v, tally(settled.filter(r => r[key] === v))]));
+  const tiers = FADE_1M_TIERS.map(t => ({ ...tierView(t),
+    live: tally(settled.filter(r => r.setup === t.id)) }));
   const nextBoundary = Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS;
+  const tierOf = setup => FADE_1M_TIERS.find(t => t.id === setup) || null;
   return {
     generatedAt: new Date(now()).toISOString(),
     expiryMinutes: EXPIRY_MINUTES,
-    setup: { ...FADE_EXTREMES, breakEven: Number((BREAK_EVEN * 100).toFixed(1)),
-      assumedPayout: ASSUMED_PAYOUT, expectancyPerUnit: expectancyPerUnit() },
+    boundaryMinutes: BOUNDARY_MS / 60000,
+    cycleSeconds: 60,
+    emissionCutoffSeconds: EMISSION_CUTOFF_MS / 1000,
+    breakEven: Number((BREAK_EVEN * 100).toFixed(1)),
+    assumedPayout: ASSUMED_PAYOUT,
+    settings,
+    tiers,
     droppedAssets: DROPPED_ASSETS,
     nextBoundaryAt: new Date(nextBoundary).toISOString(),
     lastCycle: latest && { source: latest.source, ranAt: latest.ranAt,
+      kind: latest.summary?.kind ?? null,
+      minuteAt: latest.summary?.minuteAt ?? null,
       boundaryAt: latest.summary?.boundaryAt ?? null,
+      enabledUsers: latest.summary?.enabledUsers ?? null,
       storedCount: latest.storedCount, settledCount: latest.settledCount },
     assets: latest?.summary?.assets || BINARY_ASSETS.map(a => ({
-      pair: a.pair, kind: a.kind, price: null, rsi: null, volRatio: null, signal: null,
-      reason: 'NO TRADE — no cycle has run under the new engine yet. The first boundary will fill this in.' })),
+      pair: a.pair, kind: a.kind, price: null, rsi: null, volRatio: null,
+      regime: null, signal: null,
+      reason: 'NO TRADE — no minute cycle has run under the 1-minute engine yet. The next minute will fill in the regime.' })),
     platforms: ['Pocket Option', 'Binomo'],
-    history: (Array.isArray(history) ? history : []).map(h => ({ ...h, reasons: decode(h.reasons) })),
+    history: (Array.isArray(history) ? history : []).map(h => {
+      const tier = tierOf(h.setup);
+      return { ...h, reasons: decode(h.reasons), shadow: Boolean(Number(h.shadow)),
+        tier: tier?.tier ?? null, tierName: tier?.name ?? null,
+        previous5m: h.setup === PREVIOUS_5M.id,
+        setupLabel: tier ? `Tier ${tier.tier} ${tier.name} · 1-minute`
+          : h.setup === PREVIOUS_5M.id ? 'Previous 5-minute fade (excluded from live stats)'
+          : h.setup };
+    }),
     last10: performance(settled, 10),
     live: { overall: tally(settled), byAsset: group('asset'),
-      byDirection: group('direction'), bySetup: group('setup'),
-      note: 'Live record of the new engine only, settled against the exact Coinbase candle that closes at expiry. Judge it after a few hundred trades, not ten — at a true 59%, the last 10 will often look broken or brilliant by chance alone.' },
-    honesty: {
-      target8020: 'An 80% win rate was not reachable at any useful frequency. The strictest filter combination in 120 days of data hit 80.0% on 15 trades, which is noise; the leading real rule reached 80% on exactly one of 121 days. High-50s on spot is what the data supports.',
-      otc: 'Whether ~59% on Coinbase spot survives Pocket Option/Binomo OTC quotes is unknown. The median favourable move is only 0.28 ATR, and a 0.2 ATR quote haircut takes the backtest to about 52–54%. Forward logging here measures spot; compare it with your platform results before staking real money.',
-      oldEngine: 'The previous confluence engine won 46.1% over 8,464 backtested signals, and its 85–90% "confidence" band won 47.7%. Its history is kept in the database but excluded from every number on this page.',
+      byDirection: group('direction'),
+      byTier: Object.fromEntries(tiers.map(t => [t.id, t.live])),
+      previous5m: tally(previous),
+      note: 'Live record of the 1-minute tiers only, shadow signals included, settled against the exact Coinbase candle that closes 60 seconds after entry. Judge a tier after a few hundred trades, not ten — at a true 57%, the last 10 will often look broken or brilliant by chance alone. This measures spot; your platform\'s OTC quote is a different price.' },
+    honesty: { ...REGIME_EVIDENCE,
+      target8020: 'An 80% win rate was not reachable at any useful frequency, at 1 minute or 5. The strictest filter combination in 120 days of data hit 80.0% on 15 trades, which is noise. Tier 1 at 57.6% (95% interval 55.1–60.1%, which includes break-even) is the strongest honest number here, and it finished +78 units flat-staked over 120 days with a 35-unit drawdown and a 12-trade losing streak along the way.',
+      frequency: 'Signals cluster in volatile stretches, so the daily averages don\'t arrive evenly: Tiers 1+2 produced at least one signal in only 38% of hours, Tiers 1–3 in 53%. Quiet evenings with nothing, then bursts of correlated assets at once, is the system working as measured. Genuinely frequent signals at a profitable rate don\'t exist on these assets; the tiers let you choose per signal instead of the engine choosing for you.',
     },
-    disclaimer: 'Educational signals from Coinbase spot prices, not financial advice. Pocket Option and Binomo OTC prices can differ, binary trades can lose the full stake, and no trade is placed for you.',
+    disclaimer: 'Educational signals from Coinbase spot prices, not financial advice. Pocket Option and Binomo OTC prices can differ by more than a 1-minute edge, binary trades can lose the full stake, and no trade is placed for you whether the trader is on or off.',
   };
 }
 
-// Public trigger, one real cycle per boundary. The claim key is the target
-// boundary (not the ping's own window), so a ping at :x4:11 and another at
-// :x5:30 are the same cycle.
+// Public trigger, one real cycle per minute. The claim key comes from the
+// plan, so a ping 50s before a boundary, the boundary minute's own ping,
+// and anyone else calling the endpoint are all the same cycle.
 export async function runThrottledBinaryCycle(pool, { telegram = null,
   fetcher = fetch, now = Date.now, sleep = sleepReal } = {}) {
   await createBinaryTables(pool);
-  const target = cycleTarget(now());
-  const claimKey = new Date(target ?? Math.floor(now() / BOUNDARY_MS) * BOUNDARY_MS);
+  const plan = cyclePlan(now());
+  const claimKey = new Date(plan.claimKey);
   const [claim] = await pool.execute(
     `INSERT IGNORE INTO binary_cycle_claims (window_start, claimed_at)
      VALUES (?, UTC_TIMESTAMP(3))`, [claimKey]);
   const shape = (ran, summary, note) => ({ ran, deduped: !ran,
-    boundaryAt: target == null ? null : new Date(target).toISOString(),
-    nextBoundaryAt: new Date(Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS).toISOString(),
-    setup: FADE_EXTREMES.id, calibratedProbability: FADE_EXTREMES.calibratedProbability,
+    kind: summary?.kind ?? plan.kind,
+    minuteAt: claimKey.toISOString(),
+    boundaryAt: summary ? summary.boundaryAt
+      : plan.target == null ? null : new Date(plan.target).toISOString(),
+    nextBoundaryAt: summary?.nextBoundaryAt
+      || new Date(Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS).toISOString(),
+    expiryMinutes: EXPIRY_MINUTES, cycleSeconds: 60,
+    setups: [...FADE_1M_SETUP_IDS],
+    enabledUsers: summary?.enabledUsers ?? null,
+    regimes: summary?.regimes || [],
     stored: summary?.stored || [], settledCount: summary?.settledCount || 0,
-    waiting: summary?.waiting || [], ...(note ? { note } : {}) });
+    waiting: summary?.waiting || [],
+    telegramRetries: summary?.telegramRetries || [],
+    ...(note ? { note } : {}) });
   if (!claim.affectedRows) {
     const latest = await latestBinaryAutomation(pool).catch(() => null);
-    const fresh = latest?.summary?.boundaryAt === (target == null ? null : new Date(target).toISOString());
+    const fresh = latest?.summary?.minuteAt === claimKey.toISOString();
     return shape(false, fresh ? latest.summary : null, fresh
-      ? 'A cycle already ran for this boundary; returning its summary.'
-      : 'A cycle is already running for this boundary.');
+      ? 'A cycle already ran for this minute; returning its summary.'
+      : 'A cycle is already running for this minute.');
   }
   try {
     const result = await runBinaryCycle(pool,
-      { telegram, fetcher, now, sleep, source: 'trigger', targetMs: target });
+      { telegram, fetcher, now, sleep, source: 'trigger', plan });
     return { ...shape(true, result.automation), generatedAt: result.generatedAt };
   } catch (error) {
     await pool.execute('DELETE FROM binary_cycle_claims WHERE window_start = ?',
@@ -519,11 +745,25 @@ export function binaryCycleRouter({ pool, telegram = null, fetcher = fetch, now 
   return router;
 }
 
+// Authenticated page API: the read model carries this account's switch,
+// and PUT/POST /settings is the only way that switch ever changes. The
+// account always comes from the session, never from the body.
 export function binaryRouter({ pool, now = Date.now }) {
   const router = express.Router();
   const wrap = fn => (req, res, next) => fn(req, res).catch(next);
   router.get('/signals', wrap(async (req, res) => {
-    res.json(await readBinaryState(pool, { now }));
+    res.set('Cache-Control', 'no-store');
+    res.json(await readBinaryState(pool, { now, accountId: req.user?.id || null }));
   }));
+  const save = wrap(async (req, res) => {
+    if (!req.user?.id) return res.status(401).json({ error: 'Sign in to continue.' });
+    const patch = {};
+    if ('enabled' in (req.body || {})) patch.enabled = req.body.enabled;
+    if ('frequentTier' in (req.body || {})) patch.frequentTier = req.body.frequentTier;
+    const settings = await saveBinarySettings(pool, req.user.id, patch);
+    res.json({ settings });
+  });
+  router.put('/settings', save);
+  router.post('/settings', save);
   return router;
 }

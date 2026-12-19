@@ -1,59 +1,122 @@
-// Binary Expert Trader engine, rebuilt 2026-12-19 around measured evidence
-// (docs/binary-trader-rebuild.md). One proven setup, exactly as backtested:
+// Binary Expert Trader engine: 1-minute tiered fade with regime labels
+// (2026-12-19, docs/binary-trader-1m-tiered.md). Franklin asked for a
+// regime-switching system — trend pullbacks in a trend, range swings in a
+// range, signals every minute — and 120 days of Coinbase 1-minute candles
+// said no, on large samples: the best trend pullback won 50.3% in train
+// and 49.9% in holdout, the range RSI fade went 49.7% / 54.1% (a swing
+// that large is noise, not an edge), the combined regime system managed
+// 50.0% / 52.1%, and a loose version produced 592 signals a day at about
+// 51%. Break-even at an 80% payout is 55.6%, so none of that ships as a
+// trade signal. The regime classifier itself is still useful, so it ships
+// as what it actually is: a display label that describes the market. It
+// never gates anything, because gating on it didn't improve holdout.
 //
-//   Fade extremes — at a 5-minute candle boundary, on closed 1-minute
-//   candles, 1-minute RSI(14) <= 25 is a CALL and >= 75 is a PUT, but only
-//   while volatility is expanding (ATR(14) / ATR(60) > 1.2).
+// What the data does support is narrower. The fade-extremes rule, judged
+// at 1-minute expiry, only keeps its edge when it fires exactly at a
+// 5-minute candle boundary (57.8% train / 57.5% holdout). The identical
+// rule evaluated every minute dilutes to 53.3% / 55.2%, below break-even,
+// so frequency can't come from evaluating more often. It comes from
+// loosening the RSI threshold at boundaries, in labelled tiers, and the
+// extra tiers are honestly worse:
 //
-// That rule won 59.2% in an unseen 60-day holdout and 59.3% in the main
-// 60 days (n=2,129 decisive, Coinbase spot). Capped at the two most extreme
-// assets per window — the correlation limit this engine applies — the same
-// pooled data gives 59.6% (994W-675L, 15 draws, ~14 signals/day). The old
-// confluence engine won 46.1% over 8,464 signals in the same replay, so
-// trend continuation, breakout chasing, candlestick-pattern following, the
-// blended vote score, its fake "confidence" and the last-10 adaptive gate
-// are all gone. Support/resistance and pattern machinery were tested too
-// and added nothing, so they are not coming back as decoration.
+//   Tier 1 Strong    RSI ≤25/≥75   57.6% pooled (n=2,116), ~18/day
+//   Tier 2 Standard  RSI 26–30/70–74 adds 54.8% (n=2,000), 35/day total
+//   Tier 3 Frequent  RSI 31–35/65–69 adds 54.4% (n=3,110), 61/day total
 //
-// The displayed probability is the measured bucket rate rounded down (59%),
-// not a vote count. 80% was not reachable at any useful frequency: the
-// strictest filter combination hit 80.0% on 15 trades, which is noise.
+// The two-per-window correlation cap trims those totals to roughly 14,
+// 27 and 46 a day. Tiers 2 and 3 sit below 55.6% break-even at an 80%
+// payout — they'd need roughly an 85%+ payout, or the 2-minute expiry
+// the backtest preferred for every tier — and the page, the signal card
+// and Telegram all say so instead of hiding it in a blended rate.
+// Displayed probabilities are the measured rates rounded down (57/54/54),
+// never a confidence score.
 
-export const FADE_EXTREMES = Object.freeze({
-  id: 'rsi-fade-expanding-vol',
-  name: 'Fade extremes',
-  description: 'RSI(14) ≤25 CALL / ≥75 PUT on closed 1-minute candles at a 5-minute boundary, only while ATR(14)/ATR(60) > 1.2, at most the two most extreme assets per window.',
-  rsiLow: 25,
-  rsiHigh: 75,
-  volRatioMin: 1.2,          // strictly greater, as backtested
-  maxPerWindow: 2,
-  calibratedProbability: 0.59, // measured 59.6% capped, shown rounded down
-  backtest: Object.freeze({
-    venue: 'Coinbase spot, BTC/ETH/SOL/XRP, 1-minute candles',
-    holdout: { winRate: 59.2, n: 1110, note: '60 days nobody had seen when the rule was chosen' },
-    main: { winRate: 59.3, n: 1019 },
-    pooledUncapped: { winRate: 59.2, n: 2129, ci: '57.1–61.3%' },
-    pooledCappedTwoPerWindow: { winRate: 59.6, won: 994, lost: 675, draws: 15, perDay: 14 },
-    oldEngine: { winRate: 46.1, n: 8464 },
-    strictestFilter: '80.0% on 15 trades — noise, not a system',
-    oneMinuteLate: 'acting a full minute late drops the rate to about 54%',
+export const FADE_1M_TIERS = Object.freeze([
+  Object.freeze({
+    tier: 1, id: 'fade-1m-t1', name: 'Strong',
+    rsiLabel: 'RSI ≤25 CALL / ≥75 PUT',
+    calibratedProbability: 0.57,
+    measured: Object.freeze({ winRate: 57.6, n: 2116, ci: '55.1–60.1%',
+      train: 57.8, holdout: 57.5 }),
+    addedPerDay: 18, cumulativePerDay: 18, cappedCumulativePerDay: 14,
+    twoMinuteWinRate: 58.5,
   }),
+  Object.freeze({
+    tier: 2, id: 'fade-1m-t2', name: 'Standard',
+    rsiLabel: 'RSI 26–30 CALL / 70–74 PUT',
+    calibratedProbability: 0.54,
+    measured: Object.freeze({ winRate: 54.8, n: 2000, ci: '51.8–57.7%',
+      train: 54.2, holdout: 55.4 }),
+    addedPerDay: 17, cumulativePerDay: 35, cappedCumulativePerDay: 27,
+    twoMinuteWinRate: 57.9,
+  }),
+  Object.freeze({
+    tier: 3, id: 'fade-1m-t3', name: 'Frequent',
+    rsiLabel: 'RSI 31–35 CALL / 65–69 PUT',
+    calibratedProbability: 0.54,
+    measured: Object.freeze({ winRate: 54.4, n: 3110, ci: '52.3–56.5%',
+      train: 55.6, holdout: 53.2 }),
+    addedPerDay: 26, cumulativePerDay: 61, cappedCumulativePerDay: 46,
+    twoMinuteWinRate: 55.2,
+  }),
+]);
+export const FADE_1M_SETUP_IDS = Object.freeze(FADE_1M_TIERS.map(t => t.id));
+export const VOL_RATIO_MIN = 1.2;   // strictly greater, as backtested
+export const MAX_PER_WINDOW = 2;
+
+// The 5-minute fade this replaces (PR #47). Its rows stay in history,
+// labelled and excluded from the 1-minute live stats, so this is kept only
+// to name them correctly.
+export const PREVIOUS_5M = Object.freeze({
+  id: 'rsi-fade-expanding-vol', name: 'Fade extremes (previous 5-minute)',
+  calibratedProbability: 0.59,
+});
+// Back-compat name for anything still importing the old export.
+export const FADE_EXTREMES = PREVIOUS_5M;
+
+// The strategies the backtest rejected, kept in code so the page shows the
+// exact measured numbers rather than a paraphrase that can drift.
+export const REGIME_EVIDENCE = Object.freeze({
+  trendPullback: 'The best trend-pullback variant (enter into a counter-move of at least 1 ATR) won 50.3% in train and 49.9% in holdout. Confirming candles made it worse, because the bounce had already happened.',
+  rangeSwing: 'Fading RSI extremes inside a classified range went 49.7% in train and 54.1% in holdout — a swing that large is the signature of noise, and even the good period is below break-even. Fading the range edge itself won 50.3% / 51.8% on over 230 signals a day.',
+  combined: 'The full regime-switching system — pullbacks in trend, swings in range — won 50.0% / 52.1% at about 93 signals a day, and a loose version produced 592 signals a day at about 51%. Frequency was never the problem; every classifier\'s "trend" simply reverts over the next minute.',
+  boundary: 'Timing matters more than any indicator tested. This rule won 57.8% / 57.5% at 5-minute boundaries, but the identical rule evaluated every minute dilutes to 53.3% / 55.2%, below break-even. That\'s why signals only fire at boundaries even though the cycle now runs every minute.',
+  trendExtension: 'About 74% of the fade rule\'s signals fire while the market classifies as trending, and the trade goes against that trend. In plain terms, most signals fade a trend that has pushed too far at the candle close — the snapback is the edge, not the trend and not the quiet range.',
+  otc: 'A 1-minute trade is more exposed to OTC quote differences than a 5-minute one, because the moves are smaller: a 0.1 ATR haircut takes Tier 1 from 57.6% to 54.8%, and 0.2 ATR takes it to 50.8%. A generated OTC quote also may not have the 5-minute-boundary snapback at all, since its price isn\'t traded flow. Nobody should stake real money on these numbers until the shadow log has been compared with the platform\'s own quotes for a few hundred trades.',
+  twoMinute: 'A 2-minute expiry beat 1 minute for every tier (Tier 1 58.5% vs 57.6%, Tier 2 57.9% vs 54.8%, Tier 3 55.2% vs 54.4%). If the platform offers 2 minutes at a similar payout, that\'s the better trade, and it makes the frequent tiers viable instead of marginal.',
+  oldEngine: 'The original confluence engine won 46.1% over 8,464 backtested signals, and its 85–90% "confidence" band won 47.7%. Its history is kept in the database but excluded from every number on this page.',
 });
 
-// Expectancy replaces the old 70% confidence floor. At an 80% payout the
-// break-even win rate is 1/1.8 = 55.6%; a setup may only signal while its
-// measured probability clears that. The setup is fixed, so this gate is a
-// statement about the setup, never about how strongly indicators agree.
 export const ASSUMED_PAYOUT = 0.8;
 export const BREAK_EVEN = 1 / (1 + ASSUMED_PAYOUT); // 0.5556
-export const expectancyPerUnit = (p = FADE_EXTREMES.calibratedProbability) =>
+export const expectancyPerUnit = (p = FADE_1M_TIERS[0].calibratedProbability) =>
   Number((p * ASSUMED_PAYOUT - (1 - p)).toFixed(3));
+export const tierView = t => ({ ...t,
+  breakEven: Number((BREAK_EVEN * 100).toFixed(1)),
+  belowBreakEven: t.measured.winRate < BREAK_EVEN * 100,
+  expectancyPerUnit: expectancyPerUnit(t.calibratedProbability) });
+
+// Which tier a rounded RSI belongs to, and in which direction. Nothing
+// beyond 35/65 ever signals: the RSI 36–40 band measured 52.6%, and a
+// tier that bad isn't a frequency option, it's a donation.
+export function tierForRsi(strength) {
+  if (!Number.isFinite(strength)) return null;
+  const pick = (tier, direction) => ({ ...FADE_1M_TIERS[tier - 1], direction });
+  if (strength <= 25) return pick(1, 'CALL');
+  if (strength <= 30) return pick(2, 'CALL');
+  if (strength <= 35) return pick(3, 'CALL');
+  if (strength >= 75) return pick(1, 'PUT');
+  if (strength >= 70) return pick(2, 'PUT');
+  if (strength >= 65) return pick(3, 'PUT');
+  return null;
+}
 
 // --- Indicators, byte-for-byte the definitions the backtest used ---------
 // RSI: Wilder smoothing seeded on the first 14 closes, then Math.round —
-// the backtest read analyze()'s rounded rsi, so the rule thresholds apply
-// to the rounded number. ATR: simple mean of the last `period` true ranges.
-// volRatio rounded to 3 decimals before comparing with 1.2.
+// the thresholds apply to the rounded number. ATR: simple mean of the
+// last `period` true ranges. volRatio rounded to 3 decimals before
+// comparing with 1.2. EMA: pandas ewm(span, adjust=False), seeded on the
+// first close.
 export function rsi(closes, period = 14) {
   if (closes.length <= period) return null;
   let gains = 0, losses = 0;
@@ -76,88 +139,163 @@ export function atr(candles, period = 14) {
     c.high - c.low, Math.abs(c.high - candles[i].close), Math.abs(c.low - candles[i].close)));
   return ranges.length ? sma(ranges.slice(-period)) : 0;
 }
+export function ema(closes, span) {
+  const alpha = 2 / (span + 1);
+  let value = closes[0];
+  for (const close of closes.slice(1)) value += alpha * (close - value);
+  return value;
+}
+
+// The combined ER+EMA classifier from the backtest, exactly as frozen
+// there. Efficiency ratio over 60 minutes is |net move| ÷ total path, so
+// it asks how much of the hour's travel actually went anywhere. Trend
+// needs ER ≥ 0.25 with EMA21 separated from EMA50 by at least 0.3·ATR60
+// in the same direction (only about 10% of minutes qualify, which is what
+// a real trend filter should do); range needs ER ≤ 0.15 with the EMAs
+// within 0.5·ATR60; everything else is transitional, with the 60-minute
+// lean shown so the label never pretends to have no direction at all.
+export function classifyRegime(trailing) {
+  const closes = trailing.map(c => c.close);
+  const last = closes.at(-1);
+  const move60 = last - closes.at(-61);
+  let path = 0;
+  for (let i = closes.length - 60; i < closes.length; i++)
+    path += Math.abs(closes[i] - closes[i - 1]);
+  const er60 = path ? Math.abs(move60) / path : 0;
+  const atr60 = atr(trailing, 60);
+  const separation = atr60 ? (ema(closes, 21) - ema(closes, 50)) / atr60 : 0;
+  const lean = move60 > 0 ? 'up' : move60 < 0 ? 'down' : 'sideways';
+  const base = { er60: Number(er60.toFixed(3)),
+    emaSeparation: Number(separation.toFixed(3)), lean };
+  if (er60 >= 0.25 && Math.sign(separation) === Math.sign(move60)
+      && Math.abs(separation) >= 0.3 && move60 !== 0)
+    return { ...base, id: `trend-${lean}`, kind: 'trend', direction: lean,
+      label: `Trend ${lean}` };
+  if (er60 <= 0.15 && Math.abs(separation) < 0.5)
+    return { ...base, id: 'range', kind: 'range', direction: 'sideways',
+      label: 'Swing / range' };
+  return { ...base, id: 'transitional', kind: 'transitional',
+    direction: lean, label: lean === 'sideways' ? 'Transitional' : `Transitional · leaning ${lean}` };
+}
 
 export const WINDOW_CANDLES = 180; // trailing candles the backtest evaluated
 
-// Evaluate one asset for one exact boundary. `boundarySec` is the entry
-// time in epoch seconds and must sit on a 5-minute boundary; the signal
-// candle is the one that CLOSES there (starts boundary-60). The backtest
-// skipped any point whose exact candles didn't exist, and live does the
-// same: a stale, gappy, degenerate or still-forming series is NO TRADE
-// with the reason, never a signal built on a neighbour candle.
-export function analyzeFade(candles, boundarySec) {
-  const no = reason => ({ signal: null, reason, price: null, rsi: null, volRatio: null });
-  if (boundarySec % 300 !== 0) return no('NO TRADE — not a 5-minute boundary. Waiting.');
+// Shared candle hygiene: the exact candle that closes at `closeSec`, the
+// 180 trailing closed candles ending there, no gaps stretching the
+// window, no degenerate feed. A series that fails any of this explains
+// itself; it never produces a regime label or a signal built on a
+// neighbour candle.
+function prepare(candles, closeSec) {
   const byTime = new Map((candles || [])
     .filter(c => [c.open, c.high, c.low, c.close].every(Number.isFinite))
     .map(c => [c.time, c]));
-  const signalCandle = byTime.get(boundarySec - 60);
+  const signalCandle = byTime.get(closeSec - 60);
   if (!signalCandle) {
     const latest = byTime.size ? Math.max(...byTime.keys()) : 0;
-    return no(latest
-      ? `NO TRADE — the candle closing at this boundary hasn't been published (latest close ${Math.round((boundarySec - (latest + 60)) / 60)} min before it). Stale data never signals.`
-      : 'NO TRADE — no candles from the feed. Waiting.');
+    return { error: latest
+      ? `NO TRADE — the candle closing at this boundary hasn't been published (latest close ${Math.round((closeSec - (latest + 60)) / 60)} min before it). Stale data never signals.`
+      : 'NO TRADE — no candles from the feed. Waiting.' };
   }
   const trailing = [...byTime.values()]
-    .filter(c => c.time <= boundarySec - 60)
+    .filter(c => c.time <= closeSec - 60)
     .sort((a, b) => a.time - b.time)
     .slice(-WINDOW_CANDLES);
   if (trailing.length < WINDOW_CANDLES)
-    return no(`NO TRADE — only ${trailing.length} closed candles available, the backtested rule needs ${WINDOW_CANDLES}. Waiting.`);
-  // Same gap guard as the backtest: 180 one-minute candles spanning more
-  // than 190 minutes means an outage stretched the window.
+    return { error: `NO TRADE — only ${trailing.length} closed candles available, the backtested rule needs ${WINDOW_CANDLES}. Waiting.` };
   if (trailing.at(-1).time - trailing[0].time > 190 * 60)
-    return no('NO TRADE — gaps in the candle history stretch the 180-candle window. Waiting for a clean series.');
+    return { error: 'NO TRADE — gaps in the candle history stretch the 180-candle window. Waiting for a clean series.' };
   // Yahoo's EUR/GBP/AUD series were degenerate (open=high=low=close on
   // every candle). Those assets are dropped, and this guard keeps any
   // future feed honest too.
   const degenerate = trailing.filter(c => c.open === c.high && c.high === c.low && c.low === c.close).length;
   if (degenerate > trailing.length / 2)
-    return no('NO TRADE — this feed returns degenerate candles (open = high = low = close), so there is no real price action to measure.');
-
+    return { error: 'NO TRADE — this feed returns degenerate candles (open = high = low = close), so there is no real price action to measure.' };
   const closes = trailing.map(c => c.close);
-  const price = signalCandle.close; // entry = close of the signal candle
-  const strength = Math.round(rsi(closes));
   const atr14 = atr(trailing, 14), atr60 = atr(trailing, 60);
-  const volRatio = atr60 ? Number((atr14 / atr60).toFixed(3)) : null;
-  const base = { price, rsi: strength, volRatio, atr: atr14,
-    candleCloseAt: new Date(boundarySec * 1000).toISOString() };
+  return { trailing, base: {
+    price: signalCandle.close,
+    rsi: Math.round(rsi(closes)),
+    volRatio: atr60 ? Number((atr14 / atr60).toFixed(3)) : null,
+    atr: atr14,
+    regime: classifyRegime(trailing),
+    candleCloseAt: new Date(closeSec * 1000).toISOString(),
+  } };
+}
 
-  const direction = strength <= FADE_EXTREMES.rsiLow ? 'CALL'
-    : strength >= FADE_EXTREMES.rsiHigh ? 'PUT' : null;
-  if (!direction)
-    return { ...base, signal: null,
-      reason: `NO TRADE — RSI ${strength} isn't extreme (needs ≤${FADE_EXTREMES.rsiLow} for a CALL or ≥${FADE_EXTREMES.rsiHigh} for a PUT). Waiting.` };
-  if (!(volRatio > FADE_EXTREMES.volRatioMin))
-    return { ...base, signal: null,
-      reason: `NO TRADE — RSI ${strength} is extreme, but volatility isn't expanding (ATR14/ATR60 = ${volRatio ?? '—'}, needs > ${FADE_EXTREMES.volRatioMin}). The backtest only earned its rate with that condition. Waiting.` };
-  if (FADE_EXTREMES.calibratedProbability <= BREAK_EVEN)
-    return { ...base, signal: null, reason: 'NO TRADE — measured probability no longer clears break-even.' };
+const empty = reason => ({ signal: null, reason, price: null, rsi: null,
+  volRatio: null, regime: null });
 
+// A regime snapshot for the page, taken on the latest closed candle the
+// feed has actually published. Mid-minute cycles use this: the regime can
+// be a minute behind the clock without harming anyone, while a signal
+// can't, which is why only the snapshot is allowed this slack. Anything
+// older than five minutes is stale and shows no label at all.
+export function snapshotAsset(candles, nowSec) {
+  const closed = (candles || []).filter(c => c.time + 60 <= nowSec)
+    .sort((a, b) => a.time - b.time);
+  if (!closed.length) return empty('NO TRADE — no closed candles from the feed. Waiting.');
+  const closeSec = closed.at(-1).time + 60;
+  if (nowSec - closeSec > 300)
+    return empty(`NO TRADE — the feed's latest closed candle is ${Math.round((nowSec - closeSec) / 60)} minutes old. Stale data doesn't get a regime label.`);
+  const { error, base } = prepare(candles, closeSec);
+  return error ? empty(error) : { ...base, signal: null, reason: null };
+}
+
+// Evaluate one asset for one exact boundary. `boundarySec` is the entry
+// time in epoch seconds and must sit on a 5-minute boundary; the signal
+// candle is the one that CLOSES there (starts boundary-60), and expiry is
+// 60 seconds later. The regime rides along on every result, signal or
+// not, purely as context.
+export function analyzeFade(candles, boundarySec) {
+  if (boundarySec % 300 !== 0) return empty('NO TRADE — not a 5-minute boundary. Waiting.');
+  const { error, base } = prepare(candles, boundarySec);
+  if (error) return empty(error);
+  const { rsi: strength, volRatio, regime } = base;
+  const found = tierForRsi(strength);
+  if (!found)
+    return { ...base, signal: null,
+      reason: `NO TRADE — RSI ${strength} isn't stretched enough for any tier (the widest needs ≤35 for a CALL or ≥65 for a PUT). Regime: ${regime.label}. Waiting.` };
+  if (!(volRatio > VOL_RATIO_MIN))
+    return { ...base, signal: null,
+      reason: `NO TRADE — RSI ${strength} reaches Tier ${found.tier} (${found.name}), but volatility isn't expanding (ATR14/ATR60 = ${volRatio ?? '—'}, needs > ${VOL_RATIO_MIN}). The backtest only earned its rates with that condition. Waiting.` };
+
+  const { direction, ...tier } = found;
+  const view = tierView(tier);
+  const against = regime.kind === 'trend'
+    && ((regime.direction === 'up') === (direction === 'PUT'));
   return { ...base, signal: {
     direction,
-    setup: FADE_EXTREMES.id,
-    setupName: FADE_EXTREMES.name,
-    probability: FADE_EXTREMES.calibratedProbability,
-    confidence: Math.round(FADE_EXTREMES.calibratedProbability * 100), // legacy column, calibrated value
+    setup: tier.id,
+    setupName: `Fade 1-minute · Tier ${tier.tier} ${tier.name}`,
+    tier: tier.tier,
+    tierName: tier.name,
+    regime: regime.id,
+    regimeLabel: regime.label,
+    regimeDirection: regime.direction,
+    probability: tier.calibratedProbability,
+    confidence: Math.round(tier.calibratedProbability * 100), // legacy column, calibrated value
+    measured: tier.measured,
+    belowBreakEven: view.belowBreakEven,
     extremity: Math.abs(strength - 50),
     reasons: [
-      `Setup: ${FADE_EXTREMES.name} — RSI(14) ${strength} ${direction === 'CALL' ? 'at or below 25, so price has fallen too far too fast' : 'at or above 75, so price has run too far too fast'}`,
+      `Tier ${tier.tier} ${tier.name} (${tier.rsiLabel}): RSI(14) ${strength}, so price has ${direction === 'CALL' ? 'fallen' : 'run'} too far too fast into the 5-minute close`,
+      `Regime: ${regime.label} (efficiency ratio ${regime.er60}, EMA21−EMA50 ${regime.emaSeparation}·ATR60)${against ? ' — this fades the trend extension, which is what most of these signals do' : ' — context only; the regime never gates the signal, because gating on it didn\'t improve holdout'}`,
       `Volatility expanding: ATR(14)/ATR(60) = ${volRatio} (> 1.2), the condition the backtest required`,
-      `Measured rate for this setup: 59.6% over 1,669 decisive backtested trades on Coinbase spot (shown as 59%). Break-even at an 80% payout is 55.6%`,
+      `Measured rate for the signals this tier adds: ${tier.measured.winRate}% over ${tier.measured.n.toLocaleString('en-US')} backtested trades on Coinbase spot (shown as ${Math.round(tier.calibratedProbability * 100)}%). Break-even at an 80% payout is 55.6%${view.belowBreakEven ? ', so this tier is BELOW break-even at that payout — it needs roughly 85%+ payout, or the 2-minute expiry, to be worth taking' : ''}`,
     ],
   }, reason: null };
 }
 
-// Correlation limit: four crypto assets often go extreme in the same move,
-// and taking all of them produced 16 losses in a row in the backtest. Keep
-// the two most extreme (by |RSI-50|, the backtest's ranking); the rest are
-// labelled, not silently dropped.
+// Correlation limit: four crypto assets often stretch in the same move,
+// and taking all of them is one trade taken four times. Keep at most two,
+// best tier first and then by |RSI−50| — a Strong signal never loses its
+// slot to a Frequent one. The rest are labelled, not silently dropped.
 export function limitPerWindow(evaluated) {
   const firing = evaluated.filter(a => a.signal)
-    .sort((a, b) => b.signal.extremity - a.signal.extremity);
-  for (const asset of firing.slice(FADE_EXTREMES.maxPerWindow)) {
-    asset.reason = `NO TRADE — ${asset.signal.direction} setup qualified (RSI ${asset.rsi}), but ${firing.length} correlated assets went extreme in the same window and only the ${FADE_EXTREMES.maxPerWindow} most extreme are taken. Taking every clustered signal is how the backtest lost 16 in a row.`;
+    .sort((a, b) => a.signal.tier - b.signal.tier
+      || b.signal.extremity - a.signal.extremity);
+  for (const asset of firing.slice(MAX_PER_WINDOW)) {
+    asset.reason = `NO TRADE — Tier ${asset.signal.tier} ${asset.signal.direction} qualified (RSI ${asset.rsi}), but ${firing.length} correlated assets stretched in the same window and only ${MAX_PER_WINDOW} are taken, best tier first. Taking every clustered signal is how the backtest lost 16 in a row.`;
     asset.signal = null;
     asset.clustered = true;
   }

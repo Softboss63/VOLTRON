@@ -20,3 +20,39 @@
 .binary-chip.won { background: rgba(46, 204, 113, .18); color: #2ecc71; border-color: rgba(46, 204, 113, .55); }
 .binary-chip.lost { background: rgba(231, 76, 60, .16); color: #e74c3c; border-color: rgba(231, 76, 60, .55); }
 .binary-chip.draw { opacity: .65; }
+
+/* The switch is the most important control on the page, so it looks like
+   one: full width, state in words, and a button you can't mistake. */
+.binary-switch { border: 2px solid var(--line, #dfe6e8); border-radius: 16px; padding: 20px; margin: 18px 0 6px; background: #fff; }
+.binary-switch.is-on { border-color: rgba(29, 141, 120, .65); background: #f3faf5; }
+.binary-switch.is-off { background: #fbfcfb; }
+.binary-switch-main { display: flex; gap: 22px; align-items: flex-start; justify-content: space-between; }
+.binary-switch-state { font: 600 26px 'Space Grotesk', sans-serif; letter-spacing: -.5px; display: block; margin-bottom: 6px; }
+.binary-switch.is-on .binary-switch-state { color: #14705e; }
+.binary-power { flex: none; min-width: 168px; min-height: 64px; border-radius: 14px; padding: 14px 22px; font-size: 18px; font-weight: 700; background: var(--ink, #071522); color: #fff; transition: transform .12s ease, background .15s ease; }
+.binary-switch.is-off .binary-power { background: #14705e; }
+.binary-switch.is-on .binary-power { background: #922c24; }
+.binary-power:hover:not(:disabled) { transform: translateY(-1px); }
+.binary-power:active:not(:disabled) { transform: scale(.98); }
+.binary-power:disabled { opacity: .6; cursor: wait; }
+.binary-switch-row { display: flex; gap: 22px; align-items: flex-start; justify-content: space-between; border-top: 1px solid var(--line, #dfe6e8); margin-top: 16px; padding-top: 16px; }
+.binary-toggle { flex: none; min-width: 168px; min-height: 46px; border-radius: 11px; padding: 10px 16px; font-weight: 700; border: 1px solid var(--line, #dfe6e8); background: #fff; color: var(--ink, #071522); }
+.binary-toggle[aria-pressed="true"] { background: #eaf4d7; border-color: #b9d189; }
+.binary-toggle:disabled { opacity: .6; cursor: wait; }
+.binary-regime { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; margin: 10px 0 0; font-size: 13px; }
+.binary-regime-badge { font-weight: 700; border-radius: 999px; padding: 4px 11px; border: 1px solid var(--line, #dfe6e8); }
+.binary-regime-badge.trend { background: #e9e4fb; border-color: #c4b7f0; color: #4c3a9e; }
+.binary-regime-badge.range { background: #eaf1ef; border-color: #bcd8d1; color: #14705e; }
+.binary-regime-badge.transitional { background: #fdf0e4; border-color: #f0cfa8; color: #8a5416; }
+.binary-tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 14px; }
+.binary-tier { border: 1px solid var(--line, #dfe6e8); border-radius: 12px; padding: 14px; }
+.binary-tier-rate { font: 600 30px 'Space Grotesk', sans-serif; margin: 10px 0 4px; }
+.binary-tier-rate small { font: 400 12px 'DM Sans', sans-serif; opacity: .7; }
+.binary-above { color: #14705e; font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+.binary-below { color: #922c24; font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; }
+.binary-shadow { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; background: #eceff0; color: #5b6b72; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
+@media (max-width: 720px) {
+  .binary-switch-main, .binary-switch-row { flex-direction: column; }
+  .binary-power, .binary-toggle { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .binary-power { transition: none; } }
