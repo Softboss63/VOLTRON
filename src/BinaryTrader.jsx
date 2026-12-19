@@ -15,6 +15,9 @@ const countdown = ms => {
   const seconds = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 };
+const subCandle = (c, label) => c
+  ? `${label} ${c.direction === 'up' ? '🟢' : c.direction === 'down' ? '🔴' : '⚪'} ${c.direction} ${c.bodyBps > 0 ? '+' : ''}${c.bodyBps}bps · body ${Math.round(c.bodyShare * 100)}% of range · close ${Math.round(c.closePosition * 100)}% · ${c.trades} trades`
+  : `${label} no trades`;
 const regimeArrow = regime => regime?.direction === 'up' ? '↗'
   : regime?.direction === 'down' ? '↘' : '→';
 
@@ -138,6 +141,14 @@ export default function BinaryTrader() {
             {asset.regime ? ` · efficiency ${asset.regime.er60} · EMA21−50 ${asset.regime.emaSeparation}·ATR60` : ''}
             {asset.candleCloseAt ? ` · candle closed ${wat(asset.candleCloseAt)} WAT` : ''}
           </p>
+          {asset.subminute && <div className="binary-subminute">
+            <span className="binary-waiting">1m RSI/regime above · sub-minute from real Coinbase trades</span>
+            <span>{subCandle(asset.subminute.s15, '15s')}</span>
+            <span>{subCandle(asset.subminute.s30, '30s')}</span>
+            {asset.signal?.confirmation
+              ? <span className={`binary-confirmation ${asset.signal.confirmation.state}`}>{asset.signal.confirmation.label} Logged for A/B; it doesn't gate the signal.</span>
+              : <span className="binary-waiting">Confirmation is judged only when a signal fires at a boundary.</span>}
+          </div>}
           {asset.signal ? <>
             <p className="accounting-hint">
               <strong>{asset.signal.setupName}</strong>
@@ -193,6 +204,9 @@ export default function BinaryTrader() {
         {Object.keys(data.live?.byDirection || {}).length > 0 && <p className="accounting-hint">
           By direction: {Object.entries(data.live.byDirection).map(([a, t]) => `${a} ${record(t)}`).join(' · ')}
         </p>}
+        {data.live?.byConfirmation && <p className="accounting-hint">
+          15s/30s confirmation A/B: {Object.entries(data.live.byConfirmation).map(([a, t]) => `${a} ${record(t)}`).join(' · ')}. {data.live.confirmationNote}
+        </p>}
         {data.live?.previous5m?.n > 0 && <p className="accounting-hint">
           Previous 5-minute fade, kept separate so its stronger rule can't flatter this record: {record(data.live.previous5m)}.
         </p>}
@@ -232,7 +246,7 @@ export default function BinaryTrader() {
         {data.history.map((h, i) => <li key={i}>
           <span>
             <strong>{h.asset}</strong> {h.direction} · {h.setupLabel}
-            {h.shadow ? <span className="binary-shadow">shadow</span> : ''}
+            {h.shadow ? <span className="binary-shadow">shadow</span> : ''}{h.confirmation ? <span className={`binary-confirmation ${h.confirmation}`}>{h.confirmation}</span> : ''}
             {h.regime ? ` · ${h.regime}${h.regime_direction ? ` (${h.regime_direction})` : ''}` : ''}
             {' '}· RSI {h.rsi ?? '—'} · {Math.round(Number(h.calibrated_probability || 0) * 100)}% · entry {watShort(h.window_start)} WAT{h.entry_delay_seconds != null ? ` (+${h.entry_delay_seconds}s)` : ''}
           </span>

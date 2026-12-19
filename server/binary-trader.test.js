@@ -514,3 +514,22 @@ test('2026-12-18 Lagos reset deletes only that day, once, and starts counting af
   assert.equal(second.deletedCount, 3);
   assert.deepEqual(rows.map(r => r.id), [1, 5, 6]);
 });
+
+import { bucketCandle, subminuteReadings, confirmationFor, fetchTrades } from './binary-subminute.js';
+test('15s/30s candles come from real trades, exact windows, no lookahead', async () => {
+  const t = (sec, price, id) => ({ id, timeMs: sec * 1000, price, size: 1 });
+  const trades = [t(B-40, 90, 1), t(B-29, 100, 2), t(B-20, 99, 3), t(B-14, 99, 4), t(B-1, 101, 5), t(B, 200, 6), t(B+5, 50, 7)];
+  const r = subminuteReadings(trades, B);
+  assert.equal(r.s15.open, 99); assert.equal(r.s15.close, 101); assert.equal(r.s15.trades, 2);
+  assert.equal(r.s30.open, 100); assert.equal(r.s30.close, 101); assert.equal(r.s30.direction, 'up');
+  assert.equal(confirmationFor(r, 'CALL').state, 'confirmed');
+  assert.equal(confirmationFor(r, 'PUT').state, 'unconfirmed');
+  assert.equal(bucketCandle([], B, 15), null, 'no trades is no data, never an invented flat candle');
+  assert.equal(confirmationFor(subminuteReadings([], B), 'CALL').state, 'no-data');
+  const partial = subminuteReadings([t(B-29,102,1), t(B-14,99,2), t(B-1,101,3)], B);
+  assert.equal(confirmationFor(partial, 'CALL').state, 'partial');
+  let url;
+  const fetched = await fetchTrades('BTC-USD', async u => { url = String(u); return { ok:true, json: async () => [{trade_id:9,time:new Date((B-5)*1000).toISOString(),price:'101.5',size:'0.2',side:'buy'}] }; }, B);
+  assert.match(url, /products\/BTC-USD\/trades\?limit=1000/);
+  assert.equal(fetched[0].price, 101.5);
+});

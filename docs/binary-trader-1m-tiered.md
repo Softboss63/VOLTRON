@@ -176,3 +176,34 @@ switch off for a while buys.
   regime variants and timing comparisons were new.
 - Forex stays out: Yahoo's EUR/GBP/AUD candles are degenerate, and nothing
   here changes that.
+
+## 15-second and 30-second confirmation (2026-12-19)
+
+The engine already measured RSI, ATR and regime on closed **1-minute
+Coinbase candles** (`granularity=60`). It now also builds real 15s and
+30s candles from Coinbase public trades for the exact windows into a
+signal boundary — trade counts included, trades at or after the boundary
+excluded, nothing interpolated from the 1-minute candle. Mid-minute
+cycles refresh the readings at the last completed 15s mark. A trades
+failure or six-second timeout reads as no data and never blocks a signal
+the backtested rule earned.
+
+Confirmation was frozen before outcomes were examined: a candle aligns
+when it's green for a CALL or red for a PUT; both aligned is confirmed,
+one is partial, neither is unconfirmed. The full study covered all 7,356
+tier signals over 120 days, using Binance aggregate trades for historical
+sub-minute colour against Coinbase signal/settlement (a real
+cross-exchange caveat, since the median 15s move was only 2.5bps).
+Confirmed signals won 58.6% (n=1,785) against 55.5% ungated, 53.3%
+partial and 55.0% unconfirmed; the clustered confirmed-versus-rest gap
+was +4.2 points (95% CI +0.8 to +7.6). That still doesn't justify a hard
+gate: confirmed Tier 1 (61.8%, n=422) wasn't significant on its own, and
+gating Tier 1 would cut it from 17.9 to 3.6 signals a day while discarding
+unconfirmed signals that won 56.3%, above break-even.
+
+So confirmation ships as shadow A/B. Every signal stores its sub-minute
+candles and state, Telegram and the page show it, and the page tallies
+settled win rates by state. A promising post-hoc hypothesis — Tier 1
+ungated plus confirmed Tiers 2–3, 57.6% at 29.4/day — stays a hypothesis
+until forward data tests it. Full study:
+`~/workspace/voltron-trader-rebuild/subminute-confirmation.md`.

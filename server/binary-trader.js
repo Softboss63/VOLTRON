@@ -34,6 +34,7 @@ import express from 'express';
 import { analyzeFade, snapshotAsset, limitPerWindow, settleExact,
   FADE_1M_TIERS, FADE_1M_SETUP_IDS, PREVIOUS_5M, REGIME_EVIDENCE,
   BREAK_EVEN, ASSUMED_PAYOUT, tierView } from './binary-analysis.js';
+import { fetchTrades, subminuteReadings, confirmationFor } from './binary-subminute.js';
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
@@ -147,6 +148,8 @@ async function createBinaryTablesOnce(db) {
     'regime VARCHAR(24) DEFAULT NULL',
     'regime_direction VARCHAR(10) DEFAULT NULL',
     'shadow BOOLEAN NOT NULL DEFAULT FALSE',
+    'subminute JSON DEFAULT NULL',
+    'confirmation VARCHAR(16) DEFAULT NULL',
   ]) {
     try { await db.query(`ALTER TABLE binary_signals ADD COLUMN ${column}`); }
     catch (error) { if (!/duplicate|exists/i.test(error.message || '')) throw error; }
@@ -393,12 +396,23 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   // the 15s emission cutoff. A boundary candle that publishes at +20s
   // produces a regime label, not a signal.
   const candlesByPair = new Map();
+  const tradesByPair = new Map();
   const feedErrors = new Map();
+  // Sub-minute reference: the boundary itself for a signal cycle (trades
+  // before it only, no lookahead), the last completed 15s mark otherwise.
+  const referenceSec = target != null ? target / 1000
+    : Math.floor(now() / 15000) * 15;
   const fetchAsset = async asset => {
     try { candlesByPair.set(asset.pair, await fetchCandles(asset.product, fetcher, now())); }
     catch { feedErrors.set(asset.pair, true); }
   };
-  await Promise.all(BINARY_ASSETS.map(fetchAsset));
+  const fetchAssetTrades = async asset => {
+    // A trades failure never blocks a signal the backtested rule earned;
+    // the reading simply says no data.
+    try { tradesByPair.set(asset.pair, await Promise.race([fetchTrades(asset.product, fetcher, referenceSec), new Promise((_, reject) => setTimeout(() => reject(new Error('sub-minute timeout')), 6000))])); }
+    catch { tradesByPair.set(asset.pair, []); }
+  };
+  await Promise.all([...BINARY_ASSETS.map(fetchAsset), ...BINARY_ASSETS.map(fetchAssetTrades)]);
   if (target != null) {
     const need = target / 1000 - 60;
     while (now() - target < EMISSION_CUTOFF_MS - 4000
@@ -459,6 +473,16 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     });
   }
 
+  for (const asset of assets) {
+    asset.subminute = subminuteReadings(tradesByPair.get(asset.pair) || [], referenceSec);
+    if (asset.signal) {
+      asset.signal.confirmation = confirmationFor(asset.subminute, asset.signal.direction);
+      asset.signal.subminute = asset.subminute;
+      asset.signal.reasons = [...asset.signal.reasons,
+        `15s/30s confirmation (real Coinbase trades, logged for A/B — it doesn't gate the signal): ${asset.signal.confirmation.label}`];
+    }
+  }
+
   const sendTo = async (payload, chats) => {
     if (!chats.length) return { sent: 0, attempted: 0, errors: [] };
     if (!telegram) return { sent: 0, attempted: chats.length,
@@ -500,12 +524,13 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
         `INSERT IGNORE INTO binary_signals
          (asset, direction, entry_price, confidence, reasons, window_start, created_at,
           expires_at, setup, calibrated_probability, entry_delay_seconds, rsi, vol_ratio,
-          tier, regime, regime_direction, shadow)
-         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          tier, regime, regime_direction, shadow, subminute, confirmation)
+         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [asset.pair, asset.signal.direction, asset.price, asset.signal.confidence,
          JSON.stringify(asset.signal.reasons), entryAt, expiresAt,
          asset.signal.setup, asset.signal.probability, delay, asset.rsi, asset.volRatio,
-         asset.signal.tier, asset.signal.regime, asset.signal.regimeDirection, shadow ? 1 : 0]);
+         asset.signal.tier, asset.signal.regime, asset.signal.regimeDirection, shadow ? 1 : 0,
+         JSON.stringify(asset.subminute), asset.signal.confirmation?.state || 'no-data']);
       asset.signal.entryAt = entryAt.toISOString();
       asset.signal.expiresAt = expiresAt.toISOString();
       asset.signal.shadow = shadow;
@@ -522,7 +547,8 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
           measured: asset.signal.measured, belowBreakEven: asset.signal.belowBreakEven,
           rsi: asset.rsi, volRatio: asset.volRatio,
           entryAt: entryAt.toISOString(), expiresAt: expiresAt.toISOString(),
-          entryDelaySeconds: delay, telegramSent: delivery.sent,
+          entryDelaySeconds: delay, subminute: asset.subminute,
+          confirmation: asset.signal.confirmation, telegramSent: delivery.sent,
           telegramAttempted: delivery.attempted, telegramErrors: delivery.errors });
       }
     }
@@ -581,7 +607,8 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     nextBoundaryAt: new Date(nextBoundary).toISOString(),
     regimes: assets.map(a => ({ pair: a.pair, price: a.price ?? null,
       rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
-      regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null })),
+      regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null,
+      subminute: a.subminute ?? null })),
     setups: [...FADE_1M_SETUP_IDS], assets };
   try {
     await pool.execute(
@@ -618,11 +645,11 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
     `SELECT asset, direction, entry_price, exit_price, confidence, reasons,
             window_start, created_at, expires_at, result, setup,
             calibrated_probability, entry_delay_seconds, rsi, vol_ratio,
-            tier, regime, regime_direction, shadow
+            tier, regime, regime_direction, shadow, subminute, confirmation
      FROM binary_signals WHERE setup IS NOT NULL
      ORDER BY window_start DESC LIMIT 30`);
   const [settledRows] = await pool.execute(
-    `SELECT asset, direction, result, setup, shadow FROM binary_signals
+    `SELECT asset, direction, result, setup, shadow, confirmation FROM binary_signals
      WHERE setup IS NOT NULL AND result IS NOT NULL ORDER BY expires_at DESC`);
   const all = Array.isArray(settledRows) ? settledRows : [];
   // Live stats judge the 1-minute tiers only. The previous 5-minute fade
@@ -669,7 +696,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
     platforms: ['Pocket Option', 'Binomo'],
     history: (Array.isArray(history) ? history : []).map(h => {
       const tier = tierOf(h.setup);
-      return { ...h, reasons: decode(h.reasons), shadow: Boolean(Number(h.shadow)),
+      return { ...h, reasons: decode(h.reasons), subminute: decode(h.subminute), shadow: Boolean(Number(h.shadow)),
         tier: tier?.tier ?? null, tierName: tier?.name ?? null,
         previous5m: h.setup === PREVIOUS_5M.id,
         setupLabel: tier ? `Tier ${tier.tier} ${tier.name} · 1-minute`
@@ -679,6 +706,9 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
     last10: performance(settled, 10),
     live: { overall: tally(settled), byAsset: group('asset'),
       byDirection: group('direction'),
+      byConfirmation: Object.fromEntries(['confirmed','partial','unconfirmed','no-data']
+        .map(state => [state, tally(settled.filter(r => (r.confirmation || 'no-data') === state))])),
+      confirmationNote: 'Shadow A/B for 15s/30s confirmation: every signal logs whether the real sub-minute candles into the boundary already moved in its direction (confirmed = both, partial = one, unconfirmed = neither). The state never gates a signal until a few hundred settled trades per state say it should.',
       byTier: Object.fromEntries(tiers.map(t => [t.id, t.live])),
       previous5m: tally(previous),
       note: 'Live record of the 1-minute tiers only, shadow signals included, settled against the exact Coinbase candle that closes 60 seconds after entry. Judge a tier after a few hundred trades, not ten — at a true 57%, the last 10 will often look broken or brilliant by chance alone. This measures spot; your platform\'s OTC quote is a different price.' },
