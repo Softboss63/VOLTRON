@@ -56,3 +56,9 @@
   .binary-power, .binary-toggle { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .binary-power { transition: none; } }
+
+.binary-subminute { display: grid; gap: 4px; margin: 10px 0 0; padding: 10px 12px; border: 1px solid var(--line, #dfe6e8); border-radius: 12px; font-size: 13px; }
+.binary-confirmation { font-weight: 700; }
+.binary-confirmation.confirmed { color: #14705e; }
+.binary-confirmation.partial { color: #8a5416; }
+.binary-confirmation.unconfirmed, .binary-confirmation.no-data { color: #9e3d34; }
