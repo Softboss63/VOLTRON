@@ -24,7 +24,7 @@ import { widgetRouter } from './widgets.js';
 import { isMixedTicket, pickKind } from './auto-picks.js';
 import { cached, redisConfigured } from './cache.js';
 import { createBoardSnapshots } from './board-snapshots.js';
-import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS } from './sportybet-sync.js';
+import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS, sportyBetAutomationEnabled } from './sportybet-sync.js';
 import { bridgeFixtures, bridgeSelections, bridgeConfigured, mergeBridgeBoard } from './bridge.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
@@ -187,7 +187,7 @@ app.get('/api/health', wrap(async (_req, res) => {
   const binaryAutomation = await cached('health:db:binary-automation',
     { ttlSeconds: 30, staleSeconds: 30 }, () => latestBinaryAutomation(pool))
     .catch(() => null);
-  res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory', binaryReset, binaryAutomation });
+  res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory', sportyBetAutomationEnabled: sportyBetAutomationEnabled(), binaryReset, binaryAutomation });
 }));
 app.get('/api/providers', (_req, res) => res.json({ football: { name: 'API-Football', configured: footballConfigured() }, upcoming: 'SportyBet available fixtures', live: 'SportyBet in-play fixtures' }));
 const withSync = board => ({ ...board, syncIntervalSeconds: SYNC_SECONDS,

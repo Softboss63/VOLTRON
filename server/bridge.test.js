@@ -116,3 +116,47 @@ test('bridge ticket falls back to 48 hours, labelled, when today cannot clear th
   assert.match(ticket.note, /today-only ticket could not/i);
   assert.ok(!ticket.legs.some(l => l.fixtureId === 'jan1'));
 });
+
+import { buildDailySlips } from './bridge.js';
+test('daily slips: distinct profiles, today games, rules held, copy text', () => {
+  const now = Date.parse('2026-12-19T06:53:00Z');
+  const legs = [];
+  for (let i = 0; i < 28; i++) {
+    const kickoff = new Date(now + (4 + i % 8) * 3600000).toISOString();
+    legs.push({ fixtureId: 'g' + i, kind: 'prematch', sport: 'soccer', league: 'EPL',
+      home: 'H' + i, away: 'A' + i, kickoff, market: 'spreads',
+      label: 'H' + i + ' +1 handicap', odds: 1.25 + (i % 7) * 0.12, probability: 74 - i });
+    legs.push({ fixtureId: 'g' + i, kind: 'prematch', sport: 'soccer', league: 'EPL',
+      home: 'H' + i, away: 'A' + i, kickoff, market: 'totals',
+      label: 'Over 2.5 goals/points', odds: 1.55, probability: 60 - (i % 10) });
+  }
+  legs.push({ fixtureId: 'jan', kind: 'prematch', league: 'EPL', home: 'J', away: 'K',
+    kickoff: '2027-01-03T20:00:00Z', market: 'spreads', label: 'J +1 handicap', odds: 1.3, probability: 99 });
+  const { slips, note } = buildDailySlips(legs, { now });
+  assert.ok(slips.length >= 3, 'at least three slips');
+  const seen = new Set();
+  for (const slip of slips) {
+    assert.ok(slip.legs.length >= 5 && slip.combinedOdds >= 3);
+    assert.equal(slip.bookingCode, null);
+    assert.ok(slip.legs.every(l => l.kickoff.startsWith('2026-12-19')), slip.id + ' today only');
+    assert.match(slip.copyText, /WAT/);
+    if (!slip.reusesGames) {
+      assert.ok(slip.legs.every(l => !seen.has(l.fixtureId)), slip.id + ' disjoint');
+      slip.legs.forEach(l => seen.add(l.fixtureId));
+    }
+  }
+  const bolder = slips.find(s => s.id === 'bolder');
+  const safer = slips.find(s => s.id === 'safer');
+  assert.ok(bolder.combinedOdds > safer.combinedOdds);
+  assert.match(note, /no usable in-play odds/i);
+});
+
+test('daily slips: thin day shows what exists and says why', () => {
+  const now = Date.parse('2026-12-19T06:53:00Z');
+  const legs = [0,1,2,3,4].map(i => ({ fixtureId: 't'+i, kind:'prematch', league:'EPL',
+    home:'H'+i, away:'A'+i, kickoff:'2026-12-19T15:00:00Z', market:'spreads',
+    label:'H +1 handicap', odds:1.4, probability:68-i }));
+  const { slips, note } = buildDailySlips(legs, { now });
+  assert.equal(slips.length, 1);
+  assert.match(note, /No .* slip today/);
+});
