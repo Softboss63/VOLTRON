@@ -21,7 +21,7 @@ import { createBoardSnapshots } from './board-snapshots.js';
 import { runCycle } from './worker.js';
 import { settlePendingBookings, createBot, runAutomationTick } from './automation.js';
 import { createAccountingOverview } from './accounting.js';
-import { gatedSportyBet, sportyBetPaused } from './sportybet-sync.js';
+import { gatedSportyBet, sportyBetPaused, sportyBetAutomationEnabled } from './sportybet-sync.js';
 import { runBinaryCycle } from './binary-trader.js';
 
 const pool = createDatabasePool();
@@ -47,6 +47,15 @@ try {
   console.warn('binary trader cycle failed:', error.message);
 }
 
+if (!sportyBetAutomationEnabled()) {
+  // Off until SportyBet grants official access (SPORTYBET_AUTOMATION=on
+  // brings it back). Exit 0 unconditionally — even a binary backup hiccup
+  // must not fail this job and restart GitHub's routine failure mail; the
+  // trader's primary 5-minute cycle runs independently anyway.
+  console.log('SportyBet automation off (awaiting official access); no SportyBet calls this run. Binary backup cycle above is best-effort only.');
+  await pool.end().catch(() => {});
+  process.exit(0);
+}
 if (sportyBetPaused()) {
   console.log('SportyBet calls paused; skipping SportyBet sync this run (binary trader already ran).');
   await pool.end().catch(() => {});

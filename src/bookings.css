@@ -92,3 +92,6 @@
   .telegram-connect { grid-template-columns: 1fr auto; }
   .auto-mode > p[role=status] [role=timer] { margin-left: 0; }
 }
+
+.daily-slip { border-top: 1px solid var(--border, #e5e7eb); padding: 1rem 0 .25rem; margin-top: 1rem; }
+.daily-slip:first-of-type { border-top: 0; }

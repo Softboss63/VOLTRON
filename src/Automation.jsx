@@ -136,23 +136,25 @@ export default function Automation({ accountId, request }) {
     <div className="auto-line">
       <h2 id="auto-mode-title">Automated bookings</h2>
       {state && <button type="button" className="outline-button" role="switch" aria-label="Automated bookings"
-        aria-checked={state.enabled} disabled={busy}
-        onClick={() => update({ enabled: !state.enabled })}>{state.enabled ? 'On' : 'Off'}</button>}
+        aria-checked={state.sportyBetAutomation?.enabled === false ? false : state.enabled} disabled={busy || state.sportyBetAutomation?.enabled === false}
+        onClick={() => update({ enabled: !state.enabled })}>{state.sportyBetAutomation?.enabled === false ? 'Off — awaiting SportyBet access' : state.enabled ? 'On' : 'Off'}</button>}
     </div>
-    <p className="accounting-hint">Syncs with SportyBet every 10 minutes. Builds multi-game tickets at minimum 3.00 combined odds — pre-match and live games always on separate tickets, never mixed. No straight home/away win selections; other markets are allowed. No fixture or option repeats across tickets. Load the code into SportyBet to place the bet. Tickets settle automatically from SportyBet results.</p>
+    {state?.sportyBetAutomation && !state.sportyBetAutomation.enabled
+      ? <p className="accounting-warning" role="status"><strong>Automated SportyBet booking is off</strong> until SportyBet grants official API access — no sync, scans, staking attempts or routine GitHub failure mail. Voltron instead gives you daily bet slips below to choose from and enter manually. When access lands, one switch (<code>SPORTYBET_AUTOMATION=on</code>) brings the automation back.</p>
+      : <p className="accounting-hint">Syncs with SportyBet every 10 minutes. Builds multi-game tickets at minimum 3.00 combined odds — pre-match and live games always on separate tickets, never mixed. No straight home/away win selections; other markets are allowed.</p>}
     {error && <p className="accounting-warning" role="alert">{error}</p>}
 
     {state && <>
-      <p role="status">{!state.enabled ? 'Automatic scans off.' :
+      <p role="status">{state.sportyBetAutomation?.enabled === false ? 'SportyBet automation off. Daily slips refresh about once a day within the free odds quota.' : !state.enabled ? 'Automatic scans off.' :
         state.checkedAt ? dateTime(state.checkedAt) + ' · ' + state.status : 'Waiting for the first scan…'}
         {' '}<RefreshCountdown nextRefreshAt={state.nextRefreshAt}/></p>
 
-      <AutoStakingPanel autoStaking={state.autoStaking} busy={busy}
+      <BridgeSelections/>
+
+      {state.sportyBetAutomation?.enabled !== false && <AutoStakingPanel autoStaking={state.autoStaking} busy={busy}
         onMode={stakeMode => update({ stakeMode })}
         onKillSwitch={killSwitch => update({ killSwitch })}
-        onConfirm={confirmStake}/>
-
-      <BridgeSelections/>
+        onConfirm={confirmStake}/>}
 
       <TelegramConnect accountId={accountId} linked={state.telegramLinked} botUsername={state.telegramBotUsername} request={request} onUpdate={setState}/>
 
@@ -346,30 +348,42 @@ export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId,
 
 function BridgeSelections() {
   const [data, setData] = useState(null);
+  const [copied, setCopied] = useState('');
   useEffect(() => {
     let active = true;
     fetch('/api/bridge').then(r => r.json()).then(d => active && setData(d)).catch(() => {});
     return () => { active = false; };
   }, []);
   if (!data) return null;
-  const ticket = data.selections?.ticket;
+  const slips = data.selections?.slips || [];
+  async function copy(slip) {
+    try { await navigator.clipboard.writeText(slip.copyText); setCopied(slip.id); }
+    catch { setCopied(''); }
+  }
   return <div className="auto-staking bridge-selections">
-    <div className="auto-line"><strong>Free-API bridge selections</strong>
-      <span className="ticket-status status-pending">No booking code</span></div>
+    <div className="auto-line"><strong>Today's bet slips — pick yours</strong>
+      <span className="ticket-status status-pending">Manual entry · no booking code</span></div>
     {!data.configured.selections
-      ? <p className="accounting-hint">Not configured yet. Add a free <code>ODDS_API_KEY</code> (The Odds API) and <code>FOOTBALL_DATA_TOKEN</code> (football-data.org) in Vercel, and Voltron will show current fixtures plus spreads/totals selections here while official SportyBet access is pursued.</p>
-      : !ticket
-        ? <p className="accounting-hint">No ticket clears the rules right now (at least 5 games, combined odds 3.00+, no straight home/away). The bridge refreshes about once a day to stay inside the free quota, and builds today-first tickets.</p>
+      ? <p className="accounting-hint">Not configured yet. Add a free <code>ODDS_API_KEY</code> and <code>FOOTBALL_DATA_TOKEN</code> in Vercel, and Voltron will show daily slips here.</p>
+      : !slips.length
+        ? <p className="accounting-hint">No slip clears the rules right now (at least 5 games, combined odds 3.00+, no straight home/away). {data.selections?.note || ''}</p>
         : <>
-          <p className="accounting-hint">{data.selections.source} · updated {dateTime(data.selections.fetchedAt)}. {ticket.note}</p>
-          <ul className="auto-staking-attempts">
-            {ticket.legs.map(leg => <li key={leg.fixtureId + leg.label}>
-              <span><strong>{leg.home} vs {leg.away}</strong> · {leg.league}<br/>
-              <small>{leg.label} · {leg.probability.toFixed(1)}% market estimate · {kickoffTime(leg.kickoff)}</small></span>
-              <span className="auto-history-stake">{leg.odds.toFixed(2)}</span>
-            </li>)}
-          </ul>
-          <p><strong>Combined odds {ticket.combinedOdds.toFixed(2)}</strong> · {ticket.legs.length} games, all pre-match · {ticket.window}. Enter these manually in SportyBet; its odds will differ slightly.</p>
+          <p className="accounting-hint">{data.selections.source} · updated {dateTime(data.selections.fetchedAt)}. {data.selections.note}</p>
+          {slips.map(slip => <div key={slip.id} className="daily-slip">
+            <div className="auto-line">
+              <strong>{slip.label} · combined {slip.combinedOdds.toFixed(2)}</strong>
+              <button type="button" className="outline-button" onClick={() => copy(slip)}>
+                {copied === slip.id ? 'Copied ✓' : 'Copy selections'}</button>
+            </div>
+            <p className="accounting-hint">{slip.blurb} {slip.legs.length} games, all pre-match · {slip.window}{slip.reusesGames ? ' · reuses some games — the day was too thin for a fully distinct slip' : ''}.</p>
+            <ul className="auto-staking-attempts">
+              {slip.legs.map(leg => <li key={leg.fixtureId + leg.label}>
+                <span><strong>{leg.home} vs {leg.away}</strong> · {leg.league}<br/>
+                <small>{leg.label} · {leg.probability.toFixed(1)}% market estimate · {kickoffTime(leg.kickoff)}</small></span>
+                <span className="auto-history-stake">{leg.odds.toFixed(2)}</span>
+              </li>)}
+            </ul>
+          </div>)}
         </>}
   </div>;
 }

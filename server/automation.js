@@ -6,7 +6,7 @@ import { suggestedUnit } from '../src/stake.js';
 import { createTelegramBot, formatBookingMessage, formatSettlementMessage, formatKillSwitchMessage, webhookSecretFor } from './telegram.js';
 import { STAKE_MODES, evaluateAutoStake, attemptStateFor, autoPlacementEnabled, automaticLossKill } from './auto-staking.js';
 import { createAutomationTables } from './automation-schema.js';
-import { nextRefreshAt, SYNC_SECONDS } from './sportybet-sync.js';
+import { nextRefreshAt, SYNC_SECONDS, sportyBetAutomationEnabled, SPORTYBET_OFF_REASON } from './sportybet-sync.js';
 
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
 const wrap = fn => (req, res, next) => fn(req, res).catch(next);
@@ -230,6 +230,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
   }
 
   async function tick() {
+    if (!sportyBetAutomationEnabled()) return; // off until official SportyBet access
     if (running) return;
     running = true;
     let db;
@@ -263,7 +264,7 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
     const now = Date.now();
     const skip = new Set([...settlementCheckedAt]
       .filter(([, at]) => now - at < 600000).map(([code]) => code));
-    await settlePendingBookings(pool, booking, {
+    if (sportyBetAutomationEnabled()) await settlePendingBookings(pool, booking, {
       account, limit: 5, skip, telegram,
       onCheck: code => settlementCheckedAt.set(code, Date.now()),
     }).catch(error => console.warn('Automatic settlement unavailable:', error.code || 'internal'));
@@ -304,6 +305,9 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       telegramLinked: Boolean(settings?.telegram_chat_id),
       telegramBotUsername: (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '') || null,
       enabled: Boolean(settings?.enabled),
+      sportyBetAutomation: { enabled: sportyBetAutomationEnabled(),
+        reason: sportyBetAutomationEnabled() ? null : SPORTYBET_OFF_REASON,
+        switch: 'SPORTYBET_AUTOMATION=on' },
       scheduled,
       status: settings?.status,
       checkedAt: settings?.checked_at,
@@ -467,6 +471,7 @@ export function telegramWebhookRouter(pool) {
 // so tickets (and their Telegram messages) go out the moment the page
 // updates, not whenever someone next opens Bookings.
 export async function runAutomationTick(pool, { booking, overview, telegram = null } = {}) {
+  if (!sportyBetAutomationEnabled()) return { scanned: 0, disabled: true, reason: SPORTYBET_OFF_REASON };
   const predictions = createPredictionStore(pool);
   const db = await pool.getConnection();
   try {

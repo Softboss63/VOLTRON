@@ -12,6 +12,17 @@ export const SYNC_SECONDS = 600;
 // gate makes zero upstream calls; the site serves saved snapshots.
 export const PAUSED_UNTIL = Date.parse('2026-12-18T04:24:25Z'); // 05:24 WAT
 export const sportyBetPaused = (now = Date.now()) => now < PAUSED_UNTIL;
+// Frankin turned SportyBet automation OFF on 2026-12-19 until SportyBet
+// grants official API access: no upstream SportyBet calls at all (boards,
+// booking scans, staking attempts, settlement checks), so the GitHub Actions
+// sync exits cleanly and stops sending routine failure mail. Voltron instead
+// offers daily manual bet slips from the licensed bridge. THE switch to bring
+// it all back when access lands: set SPORTYBET_AUTOMATION=on in Vercel
+// Production AND as a GitHub Actions variable/secret env, then redeploy.
+export const sportyBetAutomationEnabled = (env = process.env) =>
+  String(env.SPORTYBET_AUTOMATION || '').toLowerCase() === 'on';
+export const SPORTYBET_OFF_REASON =
+  'Automated SportyBet booking is off until SportyBet grants official API access. Daily bet slips below are yours to choose from and enter manually.';
 export const SYNC_MS = SYNC_SECONDS * 1000;
 export const nextRefreshAt = (from = Date.now()) => {
   // A stale snapshot's window already passed; the next sync is the next
@@ -24,8 +35,13 @@ const keyFor = (method, args) =>
   'sportybet:' + method + ':' + createHash('sha256')
     .update(JSON.stringify(args)).digest('hex').slice(0, 24);
 
-export function gatedSportyBet(client, { snapshots = null } = {}) {
+export function gatedSportyBet(client, { snapshots = null, enabled = sportyBetAutomationEnabled() } = {}) {
   const gate = (method, cacheKey, loader) => {
+    if (!enabled) {
+      const error = new Error(SPORTYBET_OFF_REASON);
+      error.status = 503; error.code = 'SPORTYBET_AUTOMATION_OFF';
+      return Promise.reject(error);
+    }
     if (sportyBetPaused()) {
       const error = new Error('SportyBet calls paused until 05:24 WAT to clear the rate limit.');
       error.status = 429; error.code = 'SPORTYBET_PAUSED';

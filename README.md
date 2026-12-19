@@ -147,3 +147,22 @@ queries a window around the Lagos date and filters to it; when the bridge
 takes over a stale board it replaces stale soccer while saved basketball
 stays, labelled with its age. A rate-limited SportyBet with no bridge
 fixtures for the date returns an honest empty board, never a raw 429.
+
+**SportyBet automation OFF + daily bet slips (2026-12-19):** at Frankin's
+request, automated SportyBet booking is off until SportyBet grants official
+API access. `sportyBetAutomationEnabled()` in `server/sportybet-sync.js` is
+the single switch (default off): the gate makes zero upstream SportyBet
+calls, booking scans/staking attempts/settlement checks do not run, and
+`server/sync-once.js` exits 0 unconditionally while off (its binary backup
+cycle is best-effort), so GitHub Actions stops sending routine failure mail
+without anyone editing the workflow file. **To bring it back when access
+lands:** set `SPORTYBET_AUTOMATION=on` in Vercel Production and in the
+GitHub Actions environment, then redeploy. In the meantime the Bookings page
+leads with **daily manual bet slips to choose from** — Safer, Balanced,
+Bolder and Goals & points profiles built disjointly where the day allows,
+each 5-8 games, no straight home/away, combined 3.00+, today-first, with a
+copy-friendly selection list. Honest limits: bridge odds are a pre-match
+spreads+totals snapshot refreshed about daily (12 credits/refresh, 20-hour
+cache, ~432/month of 500); the free tier has no usable in-play odds, so no
+slip is labelled live, football-data scores are delayed, and there is no
+SportyBet booking code — Frankin enters his choice manually.

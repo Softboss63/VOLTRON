@@ -189,6 +189,97 @@ export function buildBridgeTicket(legs, { minLegs = 5, maxLegs = 8, minCombinedO
   return null;
 }
 
+// --- Daily bet slips Frankin chooses from (2026-12-19) -------------------
+// SportyBet automation is off until official access lands, so Voltron offers
+// a small set of genuinely different manual slips each day instead of one
+// ticket. Honest data limits: odds come from The Odds API bridge snapshot
+// (spreads+totals, pre-match only — the free tier has no usable in-play odds,
+// so no slip is dressed up as "live"), fixtures/scores from football-data.org
+// are delayed, and there is no SportyBet booking code. Every slip keeps the
+// booking rules: no straight home/away, 5-8 games, combined 3.00+, one leg
+// per game, pre-match never mixed with live, today-first (Africa/Lagos).
+// Slips are built disjointly where the day's games allow it, so the choice
+// is real rather than the same five games reshuffled.
+export const SLIP_PROFILES = [
+  { id: 'safer', label: 'Safer', blurb: 'The strongest market estimates of the day, shorter odds per leg.',
+    minOdds: 1.2, maxOdds: 1.7, pick: (a, b) => b.probability - a.probability,
+    rank: (a, b) => b.probability - a.probability },
+  { id: 'balanced', label: 'Balanced', blurb: 'A different set of games with a bit more price in each leg.',
+    minOdds: 1.3, maxOdds: 1.9, pick: (a, b) => b.probability - a.probability,
+    rank: (a, b) => b.probability - a.probability },
+  { id: 'bolder', label: 'Bolder', blurb: 'Longer legs and a bigger combined price — it will lose more often.',
+    minOdds: 1.45, maxOdds: 2.2, minProbability: 44, pick: (a, b) => b.odds - a.odds,
+    rank: (a, b) => b.odds - a.odds },
+  { id: 'totals', label: 'Goals & points', blurb: 'Totals only (over/under), for days you would rather not pick sides.',
+    minOdds: 1.25, maxOdds: 2.0, market: 'totals', pick: (a, b) => b.probability - a.probability,
+    rank: (a, b) => b.probability - a.probability },
+];
+
+const watTime = iso => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Lagos',
+  day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
+  .format(new Date(iso)) + ' WAT';
+
+function buildProfileSlip(pool, profile, excluded, { minLegs = 5, maxLegs = 8, minCombinedOdds = 3 } = {}) {
+  for (const window of WINDOWS) {
+    const eligible = pool.filter(l => l.tier <= window.tier && !excluded.has(l.fixtureId)
+      && l.odds >= profile.minOdds && l.odds <= profile.maxOdds
+      && (!profile.market || l.market === profile.market)
+      && (!profile.minProbability || l.probability >= profile.minProbability));
+    const best = new Map();
+    for (const leg of eligible) {
+      const current = best.get(leg.fixtureId);
+      if (!current || profile.pick(leg, current) < 0) best.set(leg.fixtureId, leg);
+    }
+    const ranked = [...best.values()].sort((a, b) =>
+      a.tier - b.tier || profile.rank(a, b) || Date.parse(a.kickoff) - Date.parse(b.kickoff));
+    const chosen = [];
+    const combined = () => chosen.reduce((a, l) => a * l.odds, 1);
+    for (const leg of ranked) {
+      if (chosen.length >= maxLegs) break;
+      chosen.push(leg);
+      if (chosen.length >= minLegs && combined() >= minCombinedOdds) break;
+    }
+    if (chosen.length < minLegs || combined() < minCombinedOdds) continue;
+    const legs = chosen.sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff))
+      .map(({ tier, ...leg }) => leg);
+    const combinedOdds = Number(combined().toFixed(2));
+    return { id: profile.id, label: profile.label, blurb: profile.blurb,
+      legs, combinedOdds, kind: 'prematch', bookingCode: null,
+      window: window.label,
+      todayLegs: chosen.filter(l => l.tier === 0).length,
+      copyText: [`Voltron ${profile.label} slip — combined ${combinedOdds.toFixed(2)} (enter manually in SportyBet; odds will differ slightly)`,
+        ...legs.map((l, i) => `${i + 1}. ${watTime(l.kickoff)} · ${l.home} vs ${l.away} (${l.league}) — ${l.label} @ ${l.odds.toFixed(2)}`)].join('\n') };
+  }
+  return null;
+}
+
+export function buildDailySlips(legs, { now = Date.now() } = {}) {
+  const pool = legs
+    .filter(l => l.kind === 'prematch')
+    .map(l => ({ ...l, tier: kickoffTier(l.kickoff, now) }))
+    .filter(l => l.tier >= 0);
+  const slips = [];
+  const used = new Set();
+  const missing = [];
+  for (const profile of SLIP_PROFILES) {
+    // Disjoint first; only if the day is too thin may a later profile reuse
+    // games, and then only when it still differs from every slip shown.
+    let slip = buildProfileSlip(pool, profile, used);
+    if (!slip) {
+      const retry = buildProfileSlip(pool, profile, new Set());
+      const key = s => s.legs.map(l => l.fixtureId + l.label).sort().join('|');
+      if (retry && !slips.some(s => key(s) === key(retry))) slip = { ...retry, reusesGames: true };
+    }
+    if (!slip) { missing.push(profile.label); continue; }
+    slips.push(slip);
+    slip.legs.forEach(l => used.add(l.fixtureId));
+  }
+  return { slips,
+    note: 'Daily manual slips from the licensed bridge (spreads + totals, pre-match odds snapshot; the free tier has no usable in-play odds, so nothing here is a live slip). '
+      + 'No straight home/away, combined 3.00+, today-first. Enter your choice manually in SportyBet — no booking code until SportyBet grants official access, and its odds will differ slightly.'
+      + (missing.length ? ` No ${missing.join(' or ')} slip today: the bridge leagues do not have enough qualifying games for another distinct slip under the rules.` : '') };
+}
+
 export async function bridgeSelections({ fetcher = fetch, key = process.env.ODDS_API_KEY, now = Date.now() } = {}) {
   if (!key) return null;
   // Cache the legs, not the finished ticket: the ticket is rebuilt on every
@@ -213,5 +304,5 @@ export async function bridgeSelections({ fetcher = fetch, key = process.env.ODDS
     }).catch(() => null);
   if (!snapshot) return null;
   const { legs, ...rest } = snapshot;
-  return { ...rest, ticket: buildBridgeTicket(legs, { now }) };
+  return { ...rest, ticket: buildBridgeTicket(legs, { now }), ...buildDailySlips(legs, { now }) };
 }
