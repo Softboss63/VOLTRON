@@ -10,8 +10,15 @@ export const BRIDGE_LEAGUES = [
   { key: 'soccer_epl', sport: 'soccer', name: 'Premier League' },
   { key: 'soccer_spain_la_liga', sport: 'soccer', name: 'La Liga' },
   { key: 'soccer_italy_serie_a', sport: 'soccer', name: 'Serie A' },
+  { key: 'soccer_germany_bundesliga', sport: 'soccer', name: 'Bundesliga' },
+  { key: 'soccer_efl_champ', sport: 'soccer', name: 'Championship' },
   { key: 'basketball_nba', sport: 'basketball', name: 'NBA' },
 ];
+// 6 leagues x 2 markets x 1 region = 12 credits a refresh. A 20-hour cache
+// averages 1.2 refreshes/day = 14.4 credits/day, about 432/month, inside
+// the 500-credit free quota with headroom for failures/manual redeploys.
+export const BRIDGE_CREDITS_PER_REFRESH = BRIDGE_LEAGUES.length * 2;
+export const BRIDGE_SELECTIONS_TTL_SECONDS = 20 * 3600;
 export const bridgeConfigured = () => ({
   fixtures: Boolean(process.env.FOOTBALL_DATA_TOKEN),
   selections: Boolean(process.env.ODDS_API_KEY),
@@ -108,31 +115,88 @@ export function legsFromOdds(events, league, now = Date.now()) {
   return legs;
 }
 
-export function buildBridgeTicket(legs, { minLegs = 5, maxLegs = 8, minCombinedOdds = 3 } = {}) {
-  const pool = legs.filter(l => l.kind === 'prematch' && l.odds >= 1.2 && l.odds <= 2.2)
-    .sort((a, b) => b.probability - a.probability);
-  const chosen = [], used = new Set();
-  for (const leg of pool) {
-    if (used.has(leg.fixtureId) || chosen.length >= maxLegs) continue;
-    // Prefer the strongest leg per game, but keep adding games until the
-    // combined odds clear Frankin's 3.00 minimum.
-    chosen.push(leg); used.add(leg.fixtureId);
-    const combined = chosen.reduce((a, l) => a * l.odds, 1);
-    if (chosen.length >= minLegs && combined >= minCombinedOdds) break;
-  }
-  const combinedOdds = chosen.reduce((a, l) => a * l.odds, 1);
-  if (chosen.length < minLegs || combinedOdds < minCombinedOdds) return null;
-  return { legs: chosen, combinedOdds: Number(combinedOdds.toFixed(2)),
-    kind: 'prematch', bookingCode: null,
-    note: 'Selections only — enter them manually in SportyBet. No booking code until SportyBet grants official access. Odds will differ slightly on SportyBet.' };
+const DAY_MS = 86400000;
+// How soon a leg kicks off, in Lagos terms: 0 = today, 1 = within 48 hours,
+// 2 = within a week, 3 = further out. A Saturday ticket must be built from
+// Saturday games when they exist, never padded with fixtures weeks away
+// just because their market probability is a point higher.
+export function kickoffTier(kickoff, now = Date.now()) {
+  const at = Date.parse(kickoff);
+  if (!Number.isFinite(at) || at <= now) return -1; // started: no longer pre-match
+  if (lagosDate(kickoff) === lagosDate(new Date(now).toISOString())) return 0;
+  if (at - now <= 2 * DAY_MS) return 1;
+  if (at - now <= 7 * DAY_MS) return 2;
+  return 3;
 }
 
-export async function bridgeSelections({ fetcher = fetch, key = process.env.ODDS_API_KEY } = {}) {
+const WINDOWS = [
+  { tier: 0, label: 'Today (Africa/Lagos)' },
+  { tier: 1, label: 'Today + next 48 hours' },
+  { tier: 2, label: 'Next 7 days' },
+  { tier: 3, label: 'Further ahead — no near-term ticket cleared the rules' },
+];
+
+function tryWindow(pool, { minLegs, maxLegs, minCombinedOdds }) {
+  // Strongest leg per game, soonest games first, then market probability.
+  const best = new Map();
+  for (const leg of pool) {
+    const current = best.get(leg.fixtureId);
+    if (!current || leg.probability > current.probability) best.set(leg.fixtureId, leg);
+  }
+  const ranked = [...best.values()].sort((a, b) =>
+    a.tier - b.tier || b.probability - a.probability || Date.parse(a.kickoff) - Date.parse(b.kickoff));
+  const chosen = [];
+  const combined = () => chosen.reduce((a, l) => a * l.odds, 1);
+  for (const leg of ranked) {
+    if (chosen.length >= maxLegs) break;
+    chosen.push(leg);
+    if (chosen.length >= minLegs && combined() >= minCombinedOdds) break;
+  }
+  // Too short on combined odds: add, then swap in, the highest-odds legs
+  // left in this window (soonest first) until the minimum clears.
+  const rest = ranked.filter(l => !chosen.includes(l))
+    .sort((a, b) => a.tier - b.tier || b.odds - a.odds);
+  while (chosen.length >= minLegs && combined() < minCombinedOdds && rest.length) {
+    if (chosen.length < maxLegs) { chosen.push(rest.shift()); continue; }
+    const weakest = chosen.reduce((a, l) => (l.odds < a.odds ? l : a));
+    if (rest[0].odds <= weakest.odds) break;
+    chosen.splice(chosen.indexOf(weakest), 1, rest.shift());
+  }
+  if (chosen.length < minLegs || combined() < minCombinedOdds) return null;
+  return chosen.sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff));
+}
+
+export function buildBridgeTicket(legs, { minLegs = 5, maxLegs = 8, minCombinedOdds = 3, now = Date.now() } = {}) {
+  const pool = legs
+    .filter(l => l.kind === 'prematch' && l.odds >= 1.2 && l.odds <= 2.2)
+    .map(l => ({ ...l, tier: kickoffTier(l.kickoff, now) }))
+    .filter(l => l.tier >= 0);
+  for (const window of WINDOWS) {
+    const chosen = tryWindow(pool.filter(l => l.tier <= window.tier),
+      { minLegs, maxLegs, minCombinedOdds });
+    if (!chosen) continue;
+    const todayLegs = chosen.filter(l => l.tier === 0).length;
+    const combinedOdds = chosen.reduce((a, l) => a * l.odds, 1);
+    return { legs: chosen.map(({ tier, ...leg }) => leg),
+      combinedOdds: Number(combinedOdds.toFixed(2)),
+      kind: 'prematch', bookingCode: null,
+      window: window.label, todayLegs,
+      note: (window.tier === 0
+        ? 'All legs kick off today (Africa/Lagos). '
+        : `A today-only ticket could not reach ${minLegs} games at ${minCombinedOdds.toFixed(2)}+ combined odds, so this is the best near-term alternative (${window.label.toLowerCase()}); check each kickoff date before booking. `)
+        + 'Selections only — enter them manually in SportyBet. No booking code until SportyBet grants official access. Odds will differ slightly on SportyBet.' };
+  }
+  return null;
+}
+
+export async function bridgeSelections({ fetcher = fetch, key = process.env.ODDS_API_KEY, now = Date.now() } = {}) {
   if (!key) return null;
-  // 12-hour TTL: 4 leagues x 2 markets = 8 credits a refresh, ~2/day,
-  // inside the 500-credit free month. Failure backoff protects the quota.
-  return cached('bridge:selections',
-    { ttlSeconds: 43200, staleSeconds: 172800, failureSeconds: 3600 }, async () => {
+  // Cache the legs, not the finished ticket: the ticket is rebuilt on every
+  // read so legs that have since kicked off drop out and "today" is always
+  // today in Lagos, even when the odds snapshot is hours old. The v2 key
+  // also busts the pre-fix cached ticket on deploy.
+  const snapshot = await cached('bridge:selections:v2',
+    { ttlSeconds: BRIDGE_SELECTIONS_TTL_SECONDS, staleSeconds: 172800, failureSeconds: 3600 }, async () => {
       const legs = [];
       for (const league of BRIDGE_LEAGUES) {
         const url = `https://api.the-odds-api.com/v4/sports/${league.key}/odds/?apiKey=${encodeURIComponent(key)}&regions=eu&markets=spreads,totals&oddsFormat=decimal`;
@@ -141,8 +205,13 @@ export async function bridgeSelections({ fetcher = fetch, key = process.env.ODDS
         legs.push(...legsFromOdds(await res.json(), league));
       }
       if (!legs.length) throw Object.assign(new Error('The Odds API returned no usable markets.'), { status: 502 });
-      return { ticket: buildBridgeTicket(legs), legsConsidered: legs.length,
-        leagues: BRIDGE_LEAGUES.map(l => l.name), fetchedAt: new Date().toISOString(),
-        source: 'The Odds API free bridge (spreads + totals, refreshed at most twice a day)' };
+      return { legs, legsConsidered: legs.length,
+        leagues: BRIDGE_LEAGUES.map(l => l.name),
+        creditsPerRefresh: BRIDGE_CREDITS_PER_REFRESH,
+        fetchedAt: new Date().toISOString(),
+        source: 'The Odds API free bridge (spreads + totals, today-first, refreshed about daily within the free quota)' };
     }).catch(() => null);
+  if (!snapshot) return null;
+  const { legs, ...rest } = snapshot;
+  return { ...rest, ticket: buildBridgeTicket(legs, { now }) };
 }
