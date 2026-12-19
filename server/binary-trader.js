@@ -349,6 +349,10 @@ export function performance(settled, count = 10) {
   return {
     trades: last.length, won, lost, draws, winRate, streak,
     sequence: last.map(t => t.result === 'won' ? 'W' : t.result === 'lost' ? 'L' : 'D').reverse(),
+    entries: last.map(t => { const tier = FADE_1M_TIERS.find(x => x.id === t.setup) || null;
+      return { result: t.result === 'won' ? 'W' : t.result === 'lost' ? 'L' : 'D', asset: t.asset, direction: t.direction,
+        tier: tier?.tier ?? null, tierName: tier?.name ?? null, indicator: tier?.indicator ?? null,
+        confidencePercent: tier?.measured.winRate ?? null }; }).reverse(),
     units: Number((won * 0.8 - lost).toFixed(2)),
     grade: winRate == null ? 'No settled trades yet'
       : winRate >= 56 ? 'At or above break-even (55.6% at 80% payout)' : 'Below break-even (55.6% at 80% payout)',
@@ -541,7 +545,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
           await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [insert.insertId]);
         stored.push({ pair: asset.pair, direction: asset.signal.direction,
           setup: asset.signal.setup, setupName: asset.signal.setupName,
-          tier: asset.signal.tier, tierName: asset.signal.tierName,
+          tier: asset.signal.tier, tierName: asset.signal.tierName, indicator: asset.signal.indicator, confidencePercent: asset.signal.confidencePercent,
           regime: asset.signal.regime, regimeLabel: asset.signal.regimeLabel,
           shadow, probability: asset.signal.probability,
           measured: asset.signal.measured, belowBreakEven: asset.signal.belowBreakEven,
@@ -581,7 +585,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
         regime: row.regime ? { id: row.regime, direction: row.regime_direction } : null,
         signal: { direction: row.direction, confidence: row.confidence,
           setup: tier.id, setupName: `Fade 1-minute · Tier ${tier.tier} ${tier.name}`,
-          tier: tier.tier, tierName: tier.name, regime: row.regime,
+          tier: tier.tier, tierName: tier.name, indicator: tier.indicator, confidencePercent: tier.measured.winRate, regime: row.regime,
           regimeDirection: row.regime_direction, measured: tier.measured,
           belowBreakEven: tierView(tier).belowBreakEven,
           probability: Number(row.calibrated_probability) || tier.calibratedProbability,
@@ -697,7 +701,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
     history: (Array.isArray(history) ? history : []).map(h => {
       const tier = tierOf(h.setup);
       return { ...h, reasons: decode(h.reasons), subminute: decode(h.subminute), shadow: Boolean(Number(h.shadow)),
-        tier: tier?.tier ?? null, tierName: tier?.name ?? null,
+        tier: tier?.tier ?? null, tierName: tier?.name ?? null, indicator: tier?.indicator ?? null, confidencePercent: tier?.measured.winRate ?? null,
         previous5m: h.setup === PREVIOUS_5M.id,
         setupLabel: tier ? `Tier ${tier.tier} ${tier.name} · 1-minute`
           : h.setup === PREVIOUS_5M.id ? 'Previous 5-minute fade (excluded from live stats)'

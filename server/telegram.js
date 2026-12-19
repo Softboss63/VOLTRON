@@ -181,17 +181,19 @@ export function formatKillSwitchMessage(until) {
 // to check. Below-break-even tiers say so before the reasons, not after.
 export function formatBinarySignalMessage({ pair, price, signal, regime, entryAt, expiresAt, delaySeconds }) {
   const call = signal.direction === 'CALL';
-  const pct = Math.round((signal.probability ?? 0.57) * 100);
+  const pct = signal.confidencePercent ?? signal.measured?.winRate ?? Math.round((signal.probability ?? 0.57) * 100);
+  const tierEmoji = signal.indicator?.emoji || (signal.tier === 1 ? '🟢' : signal.tier === 2 ? '🟢🟡' : signal.tier === 3 ? '🟡' : '⚪');
+  const colorName = signal.indicator?.colorName || '';
   const measured = signal.measured;
   const regimeLabel = signal.regimeLabel || regime?.label || signal.regime || null;
   const clock = value => new Date(value).toLocaleTimeString('en-GB',
     { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
   return [
-    `${call ? '🟢' : '🔴'} <b>Voltron Binary Expert Trader · 1 minute</b>`,
+    `${tierEmoji} <b>Voltron Binary Expert Trader · 1 minute</b>`,
     '',
-    `<b>${escapeTelegramHtml(pair)}</b> · <b>${escapeTelegramHtml(signal.direction)}</b> ${call ? '⬆️' : '⬇️'} · <b>Tier ${escapeTelegramHtml(signal.tier ?? '—')} ${escapeTelegramHtml(signal.tierName || '')}</b>`,
+    `<b>${escapeTelegramHtml(pair)}</b> · <b>${escapeTelegramHtml(signal.direction)}</b> ${call ? '⬆️' : '⬇️'} · ${tierEmoji} <b>Tier ${escapeTelegramHtml(signal.tier ?? '—')} ${escapeTelegramHtml(signal.tierName || '')}${colorName ? ` (${escapeTelegramHtml(colorName)})` : ''} · ${pct}% confidence</b>`,
     regimeLabel ? `Regime: <b>${escapeTelegramHtml(regimeLabel)}</b>${signal.regimeDirection ? ` (${escapeTelegramHtml(signal.regimeDirection)})` : ''} — context only, it doesn't gate the signal` : null,
-    `Calibrated probability: <b>${pct}%</b>${measured ? ` (this tier measured ${measured.winRate}% over ${Number(measured.n).toLocaleString('en-US')} backtested trades on Coinbase spot)` : ''}. Break-even at an 80% payout is 55.6%${signal.belowBreakEven ? ' — <b>this tier is below break-even at that payout</b>, so it needs roughly 85%+ payout or the 2-minute expiry to be worth taking' : ''}.`,
+    `Confidence (measured tier win rate): <b>${pct}%</b>${measured ? ` (this tier measured ${measured.winRate}% over ${Number(measured.n).toLocaleString('en-US')} backtested trades on Coinbase spot)` : ''}. Break-even at an 80% payout is 55.6%${signal.belowBreakEven ? ' — <b>this tier is below break-even at that payout</b>, so it needs roughly 85%+ payout or the 2-minute expiry to be worth taking' : ''}.`,
     `Entry reference: <b>${escapeTelegramHtml(price)}</b> (Coinbase spot close at the 5-minute boundary)`,
     entryAt ? `Entry: <b>${clock(entryAt)} WAT</b> · Expiry: <b>${clock(expiresAt)} WAT</b> (1 minute)` : `Expiry: <b>1 minute</b> (${clock(expiresAt)} WAT)`,
     delaySeconds != null ? `Act now if you're taking it — this went out ${delaySeconds}s after the boundary, and a 1-minute signal acted on a minute late measured 53.9% instead of 57.6%.` : null,
