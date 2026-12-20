@@ -137,15 +137,15 @@ export default function Automation({ accountId, request }) {
       <h2 id="auto-mode-title">Automated bookings</h2>
       {state && <button type="button" className="outline-button" role="switch" aria-label="Automated bookings"
         aria-checked={state.sportyBetAutomation?.enabled === false ? false : state.enabled} disabled={busy || state.sportyBetAutomation?.enabled === false}
-        onClick={() => update({ enabled: !state.enabled })}>{state.sportyBetAutomation?.enabled === false ? 'Off — awaiting SportyBet access' : state.enabled ? 'On' : 'Off'}</button>}
+        onClick={() => update({ enabled: !state.enabled })}>{state.sportyBetAutomation?.enabled === false ? 'Scans off · codes daily' : state.enabled ? 'On' : 'Off'}</button>}
     </div>
     {state?.sportyBetAutomation && !state.sportyBetAutomation.enabled
-      ? <p className="accounting-warning" role="status"><strong>Automated SportyBet booking is off</strong> until SportyBet grants official API access — no sync, scans, staking attempts or routine GitHub failure mail. Voltron instead gives you daily bet slips below to choose from and enter manually. When access lands, one switch (<code>SPORTYBET_AUTOMATION=on</code>) brings the automation back.</p>
+      ? <p className="accounting-warning" role="status"><strong>Booking codes are on; bet placement isn't automated.</strong> Once a day Voltron matches its stored fixtures against SportyBet, builds the slips and odds-ladder tickets below from games SportyBet actually offers, and gets a real booking code for each one. Paste a code into SportyBet, review the ticket, and place any bet yourself. The old boards, booking scans and staking stay off (<code>SPORTYBET_AUTOMATION</code>), and the code sync has its own switch.</p>
       : <p className="accounting-hint">Syncs with SportyBet every 10 minutes. Builds multi-game tickets at minimum 3.00 combined odds — pre-match and live games always on separate tickets, never mixed. No straight home/away win selections; other markets are allowed.</p>}
     {error && <p className="accounting-warning" role="alert">{error}</p>}
 
     {state && <>
-      <p role="status">{state.sportyBetAutomation?.enabled === false ? 'SportyBet automation off. Daily slips refresh about once a day within the free odds quota.' : !state.enabled ? 'Automatic scans off.' :
+      <p role="status">{state.sportyBetAutomation?.enabled === false ? 'Daily SportyBet codes, generated once a day after the fixture sync. Scans and staking stay off.' : !state.enabled ? 'Automatic scans off.' :
         state.checkedAt ? dateTime(state.checkedAt) + ' · ' + state.status : 'Waiting for the first scan…'}
         {' '}<RefreshCountdown nextRefreshAt={state.nextRefreshAt}/></p>
 
@@ -348,21 +348,53 @@ export function BookingHistory({ bookings, openTicket, setOpenTicket, accountId,
 
 function BridgeSelections() {
   const [data, setData] = useState(null);
-  const [copied, setCopied] = useState('');
   useEffect(() => {
     let active = true;
     fetch('/api/bridge').then(r => r.json()).then(d => active && setData(d)).catch(() => {});
     return () => { active = false; };
   }, []);
   if (!data) return null;
+  return <SlipsView data={data}/>;
+}
+
+// The code is the product, so it leads the ticket: big enough to read off
+// the screen, one tap to copy, one tap to open it loaded in SportyBet. A
+// ticket without a verified code says exactly why instead of hiding it.
+function BookingCode({ ticket, id, copied, onCopy }) {
+  if (!ticket.bookingCode) {
+    return <p className="accounting-warning booking-code-missing" role="status">
+      No verified SportyBet code for this ticket{ticket.codeError ? ` — ${ticket.codeError}` : '.'} The selections below are yours to enter yourself.</p>;
+  }
+  return <div className="booking-code">
+    <div className="booking-code-main">
+      <span className="booking-code-label">SportyBet code</span>
+      <code className="booking-code-value">{ticket.bookingCode}</code>
+      {ticket.codeExpiresAt && <small>Code expires {kickoffTime(ticket.codeExpiresAt)} · odds are SportyBet's, checked when the code was made</small>}
+    </div>
+    <span className="booking-code-actions">
+      <button type="button" className="outline-button booking-code-copy"
+        onClick={() => onCopy('code-' + id, ticket.bookingCode)}>
+        {copied === 'code-' + id ? 'Copied ✓' : 'Copy code'}</button>
+      <a className="outline-button" target="_blank" rel="noreferrer"
+        href={ticket.codeUrl || ('https://www.sportybet.com/ng/?c=ng&shareCode=' + ticket.bookingCode)}>
+        Open in SportyBet ↗</a>
+    </span>
+  </div>;
+}
+
+export function SlipsView({ data }) {
+  const [copied, setCopied] = useState('');
   const slips = data.selections?.slips || [];
-  async function copy(slip) {
-    try { await navigator.clipboard.writeText(slip.copyText); setCopied(slip.id); }
+  const codes = data.selections?.codes;
+  const live = codes?.status === 'live';
+  async function copy(id, text) {
+    try { await navigator.clipboard.writeText(text); setCopied(id); }
     catch { setCopied(''); }
   }
   return <div className="auto-staking bridge-selections">
     <div className="auto-line"><strong>Today's bet slips — pick yours</strong>
-      <span className="ticket-status status-pending">Manual entry · no booking code</span></div>
+      <span className={`ticket-status ${live ? 'status-won' : 'status-pending'}`}>
+        {live ? 'SportyBet codes ready' : 'Manual entry · no code right now'}</span></div>
     {data.oddspapi && <p className="accounting-hint">
       {data.oddspapi.configured
         ? <>OddsPapi: {data.oddspapi.usage.requestsThisMonth} of {data.oddspapi.usage.requestLimit} requests used this month
@@ -370,19 +402,22 @@ function BridgeSelections() {
           {data.oddspapi.fallbackReason ? ` · showing the bridge fallback (${data.oddspapi.fallbackReason})` : ''}
           {data.oddspapi.lastError ? ` · last sync problem: ${data.oddspapi.lastError}` : ''}</>
         : <>OddsPapi isn't configured yet — add <code>ODDSPAPI_KEY</code> in Vercel Production and Voltron will sync daily fixtures into its own database. Until then these slips come from The Odds API bridge.</>}
+      {live && codes.sync && <> Codes generated {dateTime(codes.generatedAt)} from {codes.sync.bookableFixtures} of {codes.sync.storedFixtures} stored fixtures SportyBet listed ({codes.sync.codes} verified codes, {codes.sync.upstreamCalls} SportyBet calls).</>}
     </p>}
     {!data.configured.selections
       ? <p className="accounting-hint">Not configured yet. Add a free <code>ODDS_API_KEY</code> and <code>FOOTBALL_DATA_TOKEN</code> in Vercel, and Voltron will show daily slips here.</p>
-      : !slips.length
-        ? <p className="accounting-hint">No slip clears the rules right now (at least 5 games, combined odds 3.00+, no straight home/away). {data.selections?.note || ''}</p>
-        : <>
-          <p className="accounting-hint">{data.selections.source} · updated {dateTime(data.selections.fetchedAt)}. {data.selections.note}</p>
+      : <>
+          {data.selections && <p className="accounting-hint">{data.selections.source} · updated {dateTime(data.selections.fetchedAt)}. {data.selections.note}</p>}
+          {!slips.length && <p className="accounting-hint">{live
+            ? 'Today\'s slips have kicked off or couldn\'t be built under the rules, so their codes aren\'t shown as usable. The ladder below may still have live tickets, and the next daily sync rebuilds everything.'
+            : 'No slip clears the rules right now (at least 5 games, combined odds 3.00+, no straight home/away).'}</p>}
           {slips.map(slip => <div key={slip.id} className="daily-slip">
             <div className="auto-line">
-              <strong>{slip.label} · combined {slip.combinedOdds.toFixed(2)}</strong>
-              <button type="button" className="outline-button" onClick={() => copy(slip)}>
+              <strong>{slip.label} · combined {slip.combinedOdds.toFixed(2)}{live ? ' on SportyBet' : ''}</strong>
+              <button type="button" className="outline-button" onClick={() => copy(slip.id, slip.copyText)}>
                 {copied === slip.id ? 'Copied ✓' : 'Copy selections'}</button>
             </div>
+            <BookingCode ticket={slip} id={slip.id} copied={copied} onCopy={copy}/>
             <p className="accounting-hint">{slip.blurb} {slip.legs.length} games, all pre-match · {slip.window}{slip.reusesGames ? ' · reuses some games — the day was too thin for a fully distinct slip' : ''}.</p>
             <ul className="auto-staking-attempts">
               {slip.legs.map(leg => <li key={leg.fixtureId + leg.label}>
@@ -392,7 +427,7 @@ function BridgeSelections() {
               </li>)}
             </ul>
           </div>)}
-          <OddsLadder ladder={data.selections.ladder} copied={copied} onCopy={copy}/>
+          <OddsLadder ladder={data.selections?.ladder} live={live} copied={copied} onCopy={copy}/>
         </>}
   </div>;
 }
@@ -400,13 +435,16 @@ function BridgeSelections() {
 const ticketChance = p => p >= 1 ? p.toFixed(1) + '%' : p >= 0.01 ? p.toFixed(2) + '%'
   : 'about 1 in ' + Math.round(100 / p).toLocaleString('en-NG');
 
-function OddsLadder({ ladder, copied, onCopy }) {
+function OddsLadder({ ladder, live, copied, onCopy }) {
   const [open, setOpen] = useState(null);
   if (!Array.isArray(ladder) || !ladder.length) return null;
   return <div className="odds-ladder">
     <div className="auto-line"><strong>Tickets by odds — 5 to 1000</strong>
-      <span className="ticket-status status-pending">Manual entry · no booking code</span></div>
-    <p className="accounting-hint">Each ticket is built from the strongest legs in the stored pool under the same rules — no straight home/away, one leg per game, pre-match only, today first. A booking code only exists when SportyBet's own system creates it, so these are selections you copy and enter yourself; SportyBet's odds will differ slightly. The chance shown is the whole ticket's, from the market's own estimates — the big tiers are long shots, not plans.</p>
+      <span className={`ticket-status ${live ? 'status-won' : 'status-pending'}`}>
+        {live ? 'SportyBet codes ready' : 'Manual entry · no code right now'}</span></div>
+    <p className="accounting-hint">Each ticket is built from the strongest legs in the {live ? 'bookable SportyBet pool' : 'stored pool'} under the same rules — no straight home/away, one leg per game, pre-match only, today first. {live
+      ? 'Every code came from SportyBet itself and was reloaded to check each selection is really on it; paste it in, review the ticket, and place any bet yourself.'
+      : 'No usable SportyBet code right now, so these are selections you copy and enter yourself; SportyBet\'s odds will differ slightly.'} The chance shown is the whole ticket's, from the market's own estimates — the big tiers are long shots, not plans.</p>
     <ul className="ladder-tiers">
       {ladder.map(tier => tier.unavailable
         ? <li key={tier.target} className="ladder-tier ladder-unavailable">
@@ -416,17 +454,18 @@ function OddsLadder({ ladder, copied, onCopy }) {
           </li>
         : <li key={tier.target} className="ladder-tier">
             <div className="auto-line">
-              <strong>{tier.label} · combined {tier.combinedOdds.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</strong>
+              <strong>{tier.label} · combined {tier.combinedOdds.toLocaleString('en-NG', { minimumFractionDigits: 2 })}{live ? ' on SportyBet' : ''}</strong>
               {tier.longShot && <span className="ticket-status status-pending">Long shot</span>}
               <span className="ladder-actions">
                 <button type="button" className="outline-button" aria-expanded={open === tier.target}
                   onClick={() => setOpen(open === tier.target ? null : tier.target)}>
                   {open === tier.target ? 'Hide games' : `Show ${tier.legs.length} games`}</button>
                 <button type="button" className="outline-button"
-                  onClick={() => onCopy({ ...tier, id: 'ladder-' + tier.target })}>
+                  onClick={() => onCopy('ladder-' + tier.target, tier.copyText)}>
                   {copied === 'ladder-' + tier.target ? 'Copied ✓' : 'Copy selections'}</button>
               </span>
             </div>
+            <BookingCode ticket={tier} id={'ladder-' + tier.target} copied={copied} onCopy={onCopy}/>
             <p className="accounting-hint">{tier.legs.length} games, all pre-match · {tier.window} · market estimates put the whole ticket at {ticketChance(tier.ticketProbability)}.</p>
             {open === tier.target && <ul className="auto-staking-attempts">
               {tier.legs.map(leg => <li key={leg.fixtureId + leg.label}>

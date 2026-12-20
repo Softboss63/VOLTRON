@@ -184,7 +184,7 @@ export function buildBridgeTicket(legs, { minLegs = 5, maxLegs = 8, minCombinedO
       note: (window.tier === 0
         ? 'All legs kick off today (Africa/Lagos). '
         : `A today-only ticket could not reach ${minLegs} games at ${minCombinedOdds.toFixed(2)}+ combined odds, so this is the best near-term alternative (${window.label.toLowerCase()}); check each kickoff date before booking. `)
-        + 'Selections only — enter them manually in SportyBet. No booking code until SportyBet grants official access. Odds will differ slightly on SportyBet.' };
+        + 'Selections only on this fallback ticket — enter them manually in SportyBet, and its odds will differ slightly.' };
   }
   return null;
 }
@@ -276,7 +276,7 @@ export function buildDailySlips(legs, { now = Date.now() } = {}) {
   }
   return { slips,
     note: 'Daily manual slips from the licensed bridge (spreads + totals, pre-match odds snapshot; the free tier has no usable in-play odds, so nothing here is a live slip). '
-      + 'No straight home/away, combined 3.00+, today-first. Enter your choice manually in SportyBet — no booking code until SportyBet grants official access, and its odds will differ slightly.'
+      + 'No straight home/away, combined 3.00+, today-first. Enter your choice manually in SportyBet when no verified code is shown; its odds will differ slightly from these.'
       + (missing.length ? ` No ${missing.join(' or ')} slip today: the bridge leagues do not have enough qualifying games for another distinct slip under the rules.` : '') };
 }
 
@@ -344,7 +344,7 @@ export function buildOddsLadder(legs, { now = Date.now(), targets = LADDER_TARGE
         legs: sorted.map(({ tier, ...leg }) => leg),
         kind: 'prematch', bookingCode: null, window: window.label,
         todayLegs: chosen.filter(l => l.tier === 0).length,
-        copyText: [`Voltron ${target}-odds ticket — combined ${combinedOdds.toFixed(2)}, ${chosen.length} games (enter manually in SportyBet; no booking code, odds will differ slightly)`,
+        copyText: [`Voltron ${target}-odds ticket — combined ${combinedOdds.toFixed(2)}, ${chosen.length} games (enter manually in SportyBet; no verified code on this fallback, odds will differ slightly)`,
           ...sorted.map((l, i) => `${i + 1}. ${watTime(l.kickoff)} · ${l.home} vs ${l.away} (${l.league}) — ${l.label} @ ${l.odds.toFixed(2)}`)].join('\n') };
     }
     return { target, label: `${target} odds`, unavailable: true, bookingCode: null,

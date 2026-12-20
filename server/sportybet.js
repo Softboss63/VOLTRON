@@ -22,7 +22,7 @@ const soccerOutcomes = {
   btts: ['29', 'GG/NG', 'Yes'],
 };
 
-function marketFor(pick) {
+export function marketFor(pick) {
   const key = pick.id.split(':').at(-1);
   const live = pick.kind === 'live';
   if (pick.sport === 'soccer') {
@@ -99,7 +99,7 @@ function fixturesFrom(tournaments) {
   return tournaments.flatMap(t => t.events);
 }
 
-function matchFixture(pick, events, now) {
+export function matchFixture(pick, events, now) {
   const home = teamName(pick.home), away = teamName(pick.away);
   const kickoff = Date.parse(pick.kickoff);
   const live = pick.kind === 'live';
@@ -114,15 +114,33 @@ function matchFixture(pick, events, now) {
   return unique.size === 1 ? unique.values().next().value : null;
 }
 
-function matchOutcome(event, pick, specification) {
+// A whole totals line can be spelled total=2, total=2.0, "Over 2" or
+// "Over 2.0" depending on which feed wrote it. Those are the same market,
+// so compare the number, not the spelling — and submit SportyBet's own
+// specifier back to it, never our rendering of it.
+const totalLine = text => {
+  const m = /^(?:total=)?(\d+(?:\.\d+)?)$/.exec(String(text || '').trim());
+  return m ? Number(m[1]) : null;
+};
+const sameSpecifier = (wanted, actual) => wanted === actual
+  || (wanted.startsWith('total=') && actual.startsWith('total=')
+    && totalLine(wanted) != null && totalLine(wanted) === totalLine(actual));
+const sameOutcomeLabel = (wanted, actual) => {
+  if (wanted === actual) return true;
+  const w = /^(Over|Under) (\d+(?:\.\d+)?)$/.exec(wanted);
+  const a = /^(Over|Under) (\d+(?:\.\d+)?)$/.exec(String(actual || '').trim());
+  return Boolean(w && a && w[1] === a[1] && Number(w[2]) === Number(a[2]));
+};
+
+export function matchOutcome(event, pick, specification) {
   const [marketId, name, label, specifier = ''] = specification;
   const product = pick.kind === 'live' ? 1 : 3;
   const matches = (event.markets || []).flatMap(market => {
     if (String(market.id) !== marketId || market.name !== name || Number(market.product) !== product ||
-        market.banned === true || Number(market.status) !== 0 || (market.specifier || '') !== specifier) return [];
-    return (market.outcomes || []).filter(outcome => outcome.desc === label && Number(outcome.isActive) === 1 &&
+        market.banned === true || Number(market.status) !== 0 || !sameSpecifier(specifier, market.specifier || '')) return [];
+    return (market.outcomes || []).filter(outcome => sameOutcomeLabel(label, outcome.desc) && Number(outcome.isActive) === 1 &&
       Number.isFinite(Number(outcome.odds)) && Number(outcome.odds) > 1 && /^\d+$/.test(outcome.id))
-      .map(outcome => ({ eventId: event.eventId, marketId, specifier, outcomeId: String(outcome.id), product, odds: Number(outcome.odds) }));
+      .map(outcome => ({ eventId: event.eventId, marketId, specifier: market.specifier || '', outcomeId: String(outcome.id), product, odds: Number(outcome.odds) }));
   });
   return matches.length === 1 ? matches[0] : null;
 }
@@ -152,6 +170,7 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
   // upstream. Hammering through a timeout only extends it — the first
   // GitHub Actions run made ~40 doomed calls after the first 19411.
   let rateLimitedUntil = 0;
+  let upstreamCalls = 0;
 
   async function request(route, params, payload) {
     if (now() < rateLimitedUntil) {
@@ -162,6 +181,7 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
     url.search = new URLSearchParams(params);
     const options = payload ? { method: 'POST', body: JSON.stringify(payload) } : {};
     let response, body;
+    upstreamCalls++;
     try {
       response = await fetcher(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(12000),
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Current-Country': 'NG' } });
@@ -266,6 +286,16 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
       if (!selection) fail(422, `SportyBet does not currently offer ${pick.label} for ${pick.home} vs ${pick.away}.`);
       selections.push(selection);
     }
+    const shared = await shareSelections(selections);
+    return { code: shared.code, url: shared.url, expiresAt: shared.expiresAt,
+      selections: picks.map((pick, index) => ({ id: pick.id, odds: shared.odds[index] })) };
+  }
+
+  // The only place a booking code can come from: SportyBet's own
+  // orders/share response, then reloaded and checked leg by leg. If the
+  // reload is missing a selection, carries an unavailable one, or has
+  // already expired, there is no code — Voltron never invents one.
+  async function shareSelections(selections) {
     const submitted = selections.map(({ eventId, marketId, specifier, outcomeId }) => ({ eventId, marketId, specifier, outcomeId }));
     const reservation = await request('orders/share', undefined, { selections: submitted });
     const code = reservation.shareCode;
@@ -280,7 +310,7 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
     }
     const url = new URL('https://www.sportybet.com/ng/');
     url.search = new URLSearchParams({ c: 'ng', shareCode: code });
-    return { code, url: url.href, expiresAt, selections: picks.map((pick, index) => ({ id: pick.id, odds: odds[index] })) };
+    return { code, url: url.href, expiresAt, odds };
   }
 
   async function inspect(code) {
@@ -460,7 +490,10 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
       fixtures, errors, source: 'SportyBet live fixtures', fetchedAt: new Date(now()).toISOString(), timezone: 'Africa/Lagos' };
   }
 
-  return { book, daily, live, liveOdds, inspect, check };
+  return { book, daily, live, liveOdds, inspect, check, shareSelections,
+    catalogue: catalog,
+    event: eventId => request('factsCenter/event', { eventId }),
+    upstreamCalls: () => upstreamCalls };
 }
 
 // One honest access probe, at Franklin's order on 2026-12-20: a single

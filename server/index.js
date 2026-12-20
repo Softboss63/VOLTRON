@@ -27,6 +27,7 @@ import { createBoardSnapshots } from './board-snapshots.js';
 import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS, sportyBetAutomationEnabled } from './sportybet-sync.js';
 import { bridgeFixtures, bridgeSelections, bridgeConfigured, mergeBridgeBoard } from './bridge.js';
 import { dailySelections, syncOddspapi, loadOddspapiState, oddspapiStatus } from './oddspapi.js';
+import { applySportyBetCodes, loadCodeState, syncSportyBetCodes } from './sportybet-codes.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -205,11 +206,17 @@ app.get('/api/bridge', wrap(async (_req, res) => {
   // Slips read OddsPapi fixtures from the database when they're fresh; this
   // route never calls OddsPapi itself. The bridge stays as the labelled
   // fallback until the key lands and whenever stored data goes stale.
-  const { selections, oddspapi } = await dailySelections(pool,
+  const { selections: stored, oddspapi } = await dailySelections(pool,
     { bridge: configured.selections ? () => bridgeSelections() : null });
+  // Verified SportyBet codes from the daily code sync when they're still
+  // usable; otherwise the stored-pool selections plus the real reason.
+  // This read never calls SportyBet, whatever it finds.
+  const selections = applySportyBetCodes(await loadCodeState(pool).catch(() => ({})), stored);
   res.json({ configured: { ...configured, selections: configured.selections || Boolean(selections) },
     selections, oddspapi,
-    note: 'Daily slips from stored OddsPapi fixtures, with the free licensed-API bridge as fallback, while official SportyBet access is pursued. Selections only, no booking code.' });
+    note: selections?.codes?.status === 'live'
+      ? 'Daily slips and odds-ladder tickets with real SportyBet booking codes, generated once a day and verified leg by leg. You review each ticket in SportyBet and place any bet yourself.'
+      : 'Daily slips from stored OddsPapi fixtures, with the free licensed-API bridge as fallback. No usable SportyBet code right now — the reason travels with the selections.' });
 }));
 // The only route that spends OddsPapi quota, and it refuses to run more
 // than once a day however often it's poked. Public like the binary cycle
@@ -233,6 +240,17 @@ app.get('/api/sportybet/access', rateLimit({ windowMs: 60000, limit: 10,
   const probe = await probeSportyBetAccess();
   await cacheSet('sportybet:access-probe', probe, 6 * 3600);
   res.json({ ...probe, cached: false });
+}));
+// The only route that talks to SportyBet for booking codes, and a TiDB
+// claim lets it run at most once per Lagos day however often it's poked —
+// failures keep the claim, so a 19411 backs off until tomorrow across every
+// instance. Schedule it once a day, shortly after the OddsPapi sync. It
+// reads fixtures and creates share codes only: no login, no bet placement,
+// no staking, and SPORTYBET_AUTOMATION still governs the old boards/scans.
+app.get('/api/sportybet/codes', rateLimit({ windowMs: 60000, limit: 6,
+  message: { error: 'Too many code sync attempts. Try again in a minute.' } }), wrap(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(await syncSportyBetCodes(pool));
 }));
 app.get('/api/fixtures/live', wrap(async (_req, res) => {
   res.set('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=600');

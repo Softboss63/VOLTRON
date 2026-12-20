@@ -22,7 +22,7 @@ export const sportyBetPaused = (now = Date.now()) => now < PAUSED_UNTIL;
 export const sportyBetAutomationEnabled = (env = process.env) =>
   String(env.SPORTYBET_AUTOMATION || '').toLowerCase() === 'on';
 export const SPORTYBET_OFF_REASON =
-  'Automated SportyBet booking is off until SportyBet grants official API access. Daily bet slips below are yours to choose from and enter manually.';
+  'The old SportyBet boards, booking scans and staking are off. Voltron still makes a real SportyBet booking code for each daily slip and ladder ticket below, and you review the ticket and place any bet yourself.';
 export const SYNC_MS = SYNC_SECONDS * 1000;
 export const nextRefreshAt = (from = Date.now()) => {
   // A stale snapshot's window already passed; the next sync is the next
@@ -66,5 +66,13 @@ export function gatedSportyBet(client, { snapshots = null, enabled = sportyBetAu
     check: (code, stake) => gate('check', keyFor('check', [code, stake]), () => client.check(code, stake)),
     inspect: code => gate('inspect', keyFor('inspect', [code]), () => client.inspect(code)),
     liveOdds: fixture => gate('liveOdds', keyFor('liveOdds', [fixture.id]), () => client.liveOdds(fixture)),
+    // Raw primitives the daily code sync uses on its own client, behind its
+    // own once-a-day claim (server/sportybet-codes.js). Through this gate
+    // they obey the same switch as everything else, so spreading the client
+    // can never become a side door around SPORTYBET_AUTOMATION.
+    catalogue: (...args) => gate('catalogue', keyFor('catalogue', args), () => client.catalogue(...args)),
+    event: eventId => gate('event', keyFor('event', [eventId]), () => client.event(eventId)),
+    shareSelections: selections => enabled ? client.shareSelections(selections)
+      : gate('shareSelections', 'never', () => client.shareSelections(selections)),
   };
 }
