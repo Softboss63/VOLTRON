@@ -183,6 +183,7 @@ test('19411 stops the whole sync, caches the failure and keeps last good codes',
   assert.equal(eventCalls, 3, 'no calls after the 19411');
   assert.equal(pool.state.codes.generatedAt, good.generatedAt, 'real codes survive a failed run');
   assert.match(pool.state.lastFailure.backoffUntil, /2026-12-20T23:00:00/); // next Lagos midnight
+  assert.match(pool.state.lastFailure.message, /won't call it again today/);
 });
 
 test('a ticket whose code fails keeps its selections and the reason', async () => {

@@ -186,7 +186,11 @@ export async function syncSportyBetCodes(pool, {
   const fail = async (error, extra = {}) => {
     const rateLimited = error?.code === 'SPORTYBET_RATE_LIMITED';
     const lastFailure = { at: new Date(now).toISOString(), date,
-      message: String(error?.message || error), rateLimited,
+      // The client's circuit breaker says 10 minutes; this sync's real
+      // backoff is the rest of the Lagos day, and the page should say that.
+      message: rateLimited
+        ? 'SportyBet rate-limited the code sync (19411), so Voltron stopped and won\'t call it again today.'
+        : String(error?.message || error), rateLimited,
       upstreamCalls: upstreamCalls(),
       backoffUntil: new Date(nextLagosMidnight(date)).toISOString() };
     // The failure is cached across instances and today's claim stays taken,
@@ -378,8 +382,11 @@ export function applySportyBetCodes(state, selections, { now = Date.now() } = {}
       sync, lastFailure: state.lastFailure || null } };
   }
   if (!selections) return selections;
+  const failureMessage = state?.lastFailure?.rateLimited
+    ? 'SportyBet rate-limited the code sync (19411), so Voltron stopped and won\'t call it again today'
+    : state?.lastFailure?.message;
   const reason = state?.lastFailure
-    ? `The last code sync didn't produce usable codes (${state.lastFailure.message})`
+    ? `The last code sync didn't produce usable codes (${failureMessage})`
     : state?.codes ? 'The stored codes have expired or their games have kicked off'
     : 'No code sync has run yet';
   return { ...selections,
