@@ -311,3 +311,15 @@ test('a thin first bookmaker walks to the next, and says what each returned', as
   assert.ok(result.bookAttempts[1].gamesPriced >= 10);
   assert.ok(result.legsStored > 50);
 });
+
+test('quarter totals lines stay out — SportyBet doesn\'t offer them', () => {
+  const catalogue = trimCatalogue([...MARKETS,
+    { marketId: 150, marketName: 'Over Under Full Time', playerProp: false, sportId: 10,
+      handicap: 2.75, period: 'fulltime', marketType: 'totals',
+      outcomes: [{ outcomeId: 150, outcomeName: 'Over' }, { outcomeId: 151, outcomeName: 'Under' }] },
+    { marketId: 152, marketName: 'Over Under Full Time', playerProp: false, sportId: 10,
+      handicap: 3, period: 'fulltime', marketType: 'totals',
+      outcomes: [{ outcomeId: 152, outcomeName: 'Over' }, { outcomeId: 153, outcomeName: 'Under' }] }]);
+  assert.ok(!catalogue.some(m => m.marketId === 150));
+  assert.ok(catalogue.some(m => m.marketId === 152));
+});
