@@ -490,7 +490,7 @@ export async function dailySelections(pool, { bridge, now = Date.now(), configur
           fetchedAt: status.lastSyncAt,
           source: `OddsPapi daily fixtures stored in Voltron's database (${status.bookmaker || 'one bookmaker'} odds, synced once a day; ${status.usage.requestsThisMonth}/${status.usage.requestLimit} requests used this month)`,
           note: 'Daily manual slips from OddsPapi fixtures and odds held in the database (totals, both teams to score, double chance — pre-match only, so nothing here is a live slip). '
-            + 'No straight home/away, combined 3.00+, today-first. Enter your choice manually in SportyBet — no booking code until SportyBet grants official access, and its odds will differ slightly.'
+            + 'No straight home/away, combined 3.00+, today-first. Enter your choice manually in SportyBet when no verified code is shown; its odds will differ slightly from these.'
             + (missing.length ? ` No ${missing.join(' or ')} slip today: the stored leagues do not have enough qualifying games for another distinct slip under the rules.` : ''),
         } };
       }

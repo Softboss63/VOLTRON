@@ -130,3 +130,21 @@
 .ladder-tier .auto-staking-attempts li { flex-wrap: nowrap; }
 .ladder-tier .auto-staking-attempts li > span:first-child { min-width: 0; }
 .ladder-tier .auto-history-stake { margin-left: auto; font-size: 15px; color: #075b3e; }
+
+/* Booking code: the thing Franklin came for, so it leads every ticket. */
+.booking-code {
+  display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center;
+  padding: 14px 16px; border-radius: 12px;
+  background: linear-gradient(115deg, #064b35, #0c6b4c); color: #f5faf6;
+}
+.booking-code-main { display: grid; gap: 2px; min-width: 0; }
+.booking-code-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: #b9d8c6; }
+.booking-code-value {
+  font: 700 26px/1.1 'Space Grotesk', monospace; letter-spacing: .12em; color: #cdf65c;
+  overflow-wrap: anywhere;
+}
+.booking-code-main small { font-size: 12px; color: #b9d8c6; }
+.booking-code-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+.booking-code .outline-button { background: transparent; border-color: rgba(245,250,246,.45); color: #f5faf6; font-weight: 600; }
+.booking-code .booking-code-copy { background: #cdf65c; border-color: transparent; color: #064b35; font-weight: 700; }
+.booking-code-missing { margin: 0; }

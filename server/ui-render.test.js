@@ -60,3 +60,48 @@ test('bookings styles do not depend on visiting Accounting first, and only the p
   assert.match(bookings, /\.auto-mode > \.auto-line:first-child \{/);
   assert.doesNotMatch(bookings, /\.auto-mode \.auto-line:first-child/);
 });
+
+test('slips render a real code prominently, and the fallback says why there is none', async t => {
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null } });
+  t.after(() => vite.close());
+  const { SlipsView } = await vite.ssrLoadModule('/src/Automation.jsx');
+  const leg = i => ({ fixtureId: 'f' + i, home: 'Home ' + i, away: 'Away ' + i, league: 'Premier League',
+    label: 'Both teams to score: Yes', probability: 61.2, odds: 1.65, kickoff: '2026-12-20T17:30:00Z' });
+  const slip = { id: 'safer', label: 'Safer', blurb: 'Strongest legs.', combinedOdds: 7.4,
+    window: 'Today (Africa/Lagos)', legs: [1, 2, 3, 4, 5].map(leg), copyText: 'x' };
+  const tier = { target: 5, label: '5 odds', combinedOdds: 7.4, ticketProbability: 8.4,
+    window: 'Today (Africa/Lagos)', legs: slip.legs, copyText: 'x' };
+  const base = { configured: { selections: true }, oddspapi: null,
+    selections: { source: 'SportyBet booking codes', fetchedAt: '2026-12-20T07:30:00Z',
+      note: 'Every code came from SportyBet itself.', slips: [slip], ladder: [tier,
+        { target: 1000, label: '1000 odds', unavailable: true, reason: 'The pool only reaches 400.' }] } };
+  const coded = { bookingCode: 'AB12CD', codeUrl: 'https://www.sportybet.com/ng/?c=ng&shareCode=AB12CD',
+    codeExpiresAt: '2026-12-21T07:30:00Z' };
+  const live = renderToStaticMarkup(createElement(SlipsView, { data: { ...base, selections: { ...base.selections,
+    slips: [{ ...slip, ...coded }], ladder: [{ ...tier, ...coded }, base.selections.ladder[1]],
+    codes: { status: 'live', generatedAt: '2026-12-20T07:30:00Z',
+      sync: { bookableFixtures: 30, storedFixtures: 37, codes: 11, upstreamCalls: 68 } } } } }));
+  assert.match(live, /SportyBet codes ready/);
+  assert.match(live, /AB12CD/);
+  assert.match(live, /Copy code/);
+  assert.match(live, /Open in SportyBet/);
+  assert.match(live, /Code expires/);
+  assert.match(live, /combined 7\.40 on SportyBet/);
+  assert.match(live, /Not reachable today/);
+  assert.doesNotMatch(live, /NaN|no booking code until/);
+
+  const fallback = renderToStaticMarkup(createElement(SlipsView, { data: { ...base, selections: { ...base.selections,
+    note: 'The last code sync didn\'t produce usable codes (SportyBet rate limit exceeded), so these are copyable selections.',
+    slips: [{ ...slip, bookingCode: null, codeError: 'SportyBet rate-limited the sync partway through, so this ticket was not booked.' }],
+    codes: { status: 'fallback', reason: 'rate limited' } } } }));
+  assert.match(fallback, /Manual entry · no code right now/);
+  assert.match(fallback, /No verified SportyBet code for this ticket — SportyBet rate-limited/);
+  assert.match(fallback, /Home 1/);
+  assert.doesNotMatch(fallback, /Copy code|NaN/);
+
+  // Slips kicked off but the ladder still has live tickets: the ladder shows.
+  const ladderOnly = renderToStaticMarkup(createElement(SlipsView, { data: { ...base, selections: { ...base.selections,
+    slips: [], ladder: [{ ...tier, ...coded }], codes: { status: 'live', generatedAt: '2026-12-20T07:30:00Z' } } } }));
+  assert.match(ladderOnly, /kicked off/);
+  assert.match(ladderOnly, /AB12CD/);
+});
