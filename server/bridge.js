@@ -280,6 +280,80 @@ export function buildDailySlips(legs, { now = Date.now() } = {}) {
       + (missing.length ? ` No ${missing.join(' or ')} slip today: the bridge leagues do not have enough qualifying games for another distinct slip under the rules.` : '') };
 }
 
+// --- Odds ladder (Franklin, 2026-12-20): tickets from 5 to 1000 odds ----
+// Same stored pool and same rules as the slips. Each tier adds the legs the
+// market rates best until the target clears, today-first, and shows the
+// whole-ticket probability so a 1000-odds ticket reads as the long shot it
+// is. No booking code exists for any of these: codes only come from
+// SportyBet's own system, and that automation stays off until official
+// access. These are copyable selections for manual entry.
+export const LADDER_TARGETS = [5, 10, 20, 50, 100, 250, 500, 1000];
+
+export function buildOddsLadder(legs, { now = Date.now(), targets = LADDER_TARGETS } = {}) {
+  const pool = legs
+    .filter(l => l.kind === 'prematch' && l.odds >= 1.25 && l.odds <= 2.2 && l.probability >= 44)
+    .map(l => ({ ...l, tier: kickoffTier(l.kickoff, now) }))
+    .filter(l => l.tier >= 0 && l.tier <= 2);
+  const usedCount = new Map();
+  return targets.map(target => {
+    let best = null;
+    for (const window of WINDOWS.slice(0, 3)) {
+      const perGame = new Map();
+      for (const leg of pool.filter(l => l.tier <= window.tier)) {
+        const current = perGame.get(leg.fixtureId);
+        if (!current || leg.probability > current.probability) perGame.set(leg.fixtureId, leg);
+      }
+      // Strongest market estimates first, with a small penalty for games
+      // earlier tiers already used, so tiers are not one ticket growing.
+      const ranked = [...perGame.values()].sort((a, b) =>
+        (b.probability - 3 * (usedCount.get(b.fixtureId) || 0))
+        - (a.probability - 3 * (usedCount.get(a.fixtureId) || 0))
+        || Date.parse(a.kickoff) - Date.parse(b.kickoff));
+      const maxCombined = ranked.reduce((a, l) => a * l.odds, 1);
+      if (!best || maxCombined > best.maxCombined) best = { maxCombined, games: ranked.length, window: window.label };
+      if (maxCombined < target || ranked.length < 3) continue;
+      const chosen = [];
+      const combined = () => chosen.reduce((a, l) => a * l.odds, 1);
+      for (const leg of ranked) {
+        chosen.push(leg);
+        if (chosen.length >= 3 && combined() >= target) break;
+      }
+      // Trim the overshoot: swap the last leg for the strongest remaining
+      // leg that still clears the target, if one exists.
+      // Any swap that still clears the target with a better whole-ticket
+      // probability wins, so a tier lands near its target instead of
+      // overshooting on one long last leg.
+      for (let pass = 0; pass < 3; pass++) {
+        const rest = ranked.filter(l => !chosen.includes(l));
+        let improved = false;
+        for (let i = 0; i < chosen.length; i++) {
+          const base = combined() / chosen[i].odds;
+          const better = rest.filter(l => base * l.odds >= target && l.probability > chosen[i].probability)
+            .sort((a, b) => b.probability - a.probability)[0];
+          if (better) { chosen[i] = better; improved = true; break; }
+        }
+        if (!improved) break;
+      }
+      chosen.forEach(l => usedCount.set(l.fixtureId, (usedCount.get(l.fixtureId) || 0) + 1));
+      const sorted = [...chosen].sort((a, b) => Date.parse(a.kickoff) - Date.parse(b.kickoff));
+      const combinedOdds = Number(combined().toFixed(2));
+      const ticketProbability = chosen.reduce((a, l) => a * l.probability / 100, 1) * 100;
+      return { target, label: `${target} odds`, combinedOdds,
+        ticketProbability: Number(ticketProbability.toPrecision(3)),
+        longShot: target >= 100,
+        legs: sorted.map(({ tier, ...leg }) => leg),
+        kind: 'prematch', bookingCode: null, window: window.label,
+        todayLegs: chosen.filter(l => l.tier === 0).length,
+        copyText: [`Voltron ${target}-odds ticket — combined ${combinedOdds.toFixed(2)}, ${chosen.length} games (enter manually in SportyBet; no booking code, odds will differ slightly)`,
+          ...sorted.map((l, i) => `${i + 1}. ${watTime(l.kickoff)} · ${l.home} vs ${l.away} (${l.league}) — ${l.label} @ ${l.odds.toFixed(2)}`)].join('\n') };
+    }
+    return { target, label: `${target} odds`, unavailable: true, bookingCode: null,
+      reason: best && best.games
+        ? `The stored pool has ${best.games} qualifying games in the next 7 days, and even every one of them together only reaches ${best.maxCombined >= 10 ? Math.round(best.maxCombined) : best.maxCombined.toFixed(2)} combined odds under the rules. No junk legs added to fake it.`
+        : 'No qualifying pre-match games are stored right now.' };
+  });
+}
+
 export async function bridgeSelections({ fetcher = fetch, key = process.env.ODDS_API_KEY, now = Date.now() } = {}) {
   if (!key) return null;
   // Cache the legs, not the finished ticket: the ticket is rebuilt on every
@@ -304,5 +378,5 @@ export async function bridgeSelections({ fetcher = fetch, key = process.env.ODDS
     }).catch(() => null);
   if (!snapshot) return null;
   const { legs, ...rest } = snapshot;
-  return { ...rest, ticket: buildBridgeTicket(legs, { now }), ...buildDailySlips(legs, { now }) };
+  return { ...rest, ticket: buildBridgeTicket(legs, { now }), ladder: buildOddsLadder(legs, { now }), ...buildDailySlips(legs, { now }) };
 }

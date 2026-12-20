@@ -117,3 +117,16 @@
 .auto-history-table td { white-space: normal; }
 .auto-history-table td.auto-history-games { min-width: 200px; }
 .auto-history-table td:last-child { min-width: 0; }
+
+/* Odds ladder */
+.odds-ladder { display: grid; gap: 12px; border-top: 2px solid #e3ebe5; padding-top: 18px; margin-top: 10px; }
+.odds-ladder > .auto-line { justify-content: space-between; }
+.ladder-tiers { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ladder-tier { border: 1px solid #dfe6e8; border-radius: 12px; padding: 14px 16px; display: grid; gap: 8px; }
+.ladder-tier > .auto-line { gap: 10px; }
+.ladder-tier > .auto-line strong { font-size: 16px; }
+.ladder-actions { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+.ladder-unavailable { background: #f7f9f8; }
+.ladder-tier .auto-staking-attempts li { flex-wrap: nowrap; }
+.ladder-tier .auto-staking-attempts li > span:first-child { min-width: 0; }
+.ladder-tier .auto-history-stake { margin-left: auto; font-size: 15px; color: #075b3e; }
