@@ -241,7 +241,10 @@ export async function syncOddspapi(pool, {
   if (!key) return { configured: false, ran: false, reason: 'ODDSPAPI_KEY is not set in Vercel yet.' };
   const state = await loadOddspapiState(pool);
   const lastSync = Date.parse(state.lastSyncAt || '');
-  if (!force && Number.isFinite(lastSync) && now - lastSync < minHours * 3600000) {
+  // A sync that stored too little to use hasn't earned the daily window:
+  // allow one more attempt the same day, then the window holds regardless.
+  const thin = Number(state.lastSync?.legsStored || 0) < 20 && !state.thinRetryUsed;
+  if (!force && !thin && Number.isFinite(lastSync) && now - lastSync < minHours * 3600000) {
     return { configured: true, ran: false, reason: `Already synced ${Math.round((now - lastSync) / 3600000)}h ago; the daily window protects the quota.`,
       lastSyncAt: state.lastSyncAt, requestsThisMonth: state.requestsThisMonth || 0 };
   }
@@ -282,7 +285,9 @@ export async function syncOddspapi(pool, {
     const catalogueStale = !state.catalogue?.markets?.length || !state.catalogue?.leagues?.length
       || now - Date.parse(state.catalogue.fetchedAt || 0) > ODDSPAPI_CATALOGUE_MAX_AGE_DAYS * 86400000;
     const leagueCount = catalogueStale ? ODDSPAPI_LEAGUES.length : state.catalogue.leagues.length;
-    const planned = (catalogueStale ? 2 : 0) + leagueCount + 1; // fixtures per league + one batched odds call
+    // Fixtures per league + up to 3 batched odds calls (one per bookmaker
+    // tried until a book yields a real pool; usually the first one does).
+    const planned = (catalogueStale ? 2 : 0) + leagueCount + 3;
     if (used + planned > limit) {
       const stopped = { ...base, requestsThisMonth: used, requestLimit: subscription?.request_limit || ODDSPAPI_FREE_LIMIT,
         bookmaker, lastError: `Quota guard: ${used} used, a full sync needs ${planned}, ceiling ${limit}. Waiting for the reset on the 1st; slips fall back to the bridge.`,
@@ -329,18 +334,42 @@ export async function syncOddspapi(pool, {
         fixturesStored += 1;
       }
     }
+    let chosenBook = bookmaker;
+    const bookAttempts = [];
     if (leaguesWithFixtures.length) {
       // One call prices every league that has games (max 5 tournamentIds).
-      const odds = await call('/odds-by-tournaments',
-        { tournamentIds: leaguesWithFixtures.map(l => l.tournamentId).join(','),
-          bookmaker, language: 'en' });
-      const legs = (Array.isArray(odds) ? odds : odds?.fixtures || [])
-        .filter(f => known.has(f.fixtureId))
-        .flatMap(f => legsFromOddspapiFixture(f, catalogue.markets, bookmaker));
+      // First live sync (2026-12-20) taught us why this loops: SportyBet is
+      // on Franklin's key, which is ideal, but it priced only 12 legs across
+      // 38 fixtures — too thin to build a slip. So we walk the preference
+      // list until a book yields a real pool, one request per extra book,
+      // and record what each book actually returned.
+      const candidates = [...BOOKMAKER_PREFERENCE.filter(s => available.includes(s)),
+        ...available.filter(s => !BOOKMAKER_PREFERENCE.includes(s))].slice(0, 3);
+      let legs = [];
+      for (const candidate of candidates) {
+        const odds = await call('/odds-by-tournaments',
+          { tournamentIds: leaguesWithFixtures.map(l => l.tournamentId).join(','),
+            bookmaker: candidate, language: 'en' });
+        const rows = Array.isArray(odds) ? odds : odds?.fixtures || [];
+        const matched = rows.filter(f => known.has(f.fixtureId));
+        const found = matched.flatMap(f => legsFromOddspapiFixture(f, catalogue.markets, candidate));
+        const marketIds = new Set(matched.flatMap(f =>
+          Object.keys(f.bookmakerOdds?.[candidate]?.markets || {})));
+        bookAttempts.push({ bookmaker: candidate, fixturesReturned: rows.length,
+          fixturesMatched: matched.length,
+          fixturesWithBook: matched.filter(f => f.bookmakerOdds?.[candidate]).length,
+          marketIdsSeen: marketIds.size,
+          catalogueMarketsSeen: [...marketIds].filter(id =>
+            catalogue.markets.some(m => String(m.marketId) === id)).length,
+          legs: found.length,
+          gamesPriced: new Set(found.map(l => l.fixtureId)).size });
+        if (found.length > legs.length) { legs = found; chosenBook = candidate; }
+        if (new Set(legs.map(l => l.fixtureId)).size >= 10) break; // a real pool; stop spending
+      }
       if (!legs.length) {
         // Fixtures without a single usable price is a failure to name, not
         // a sync to celebrate — and yesterday's odds stay exactly as they are.
-        throw new Error(`OddsPapi returned ${fixturesStored} fixtures but no usable totals/BTTS/double-chance odds from ${bookmaker}.`);
+        throw new Error(`OddsPapi returned ${fixturesStored} fixtures but no usable totals/BTTS/double-chance odds from ${candidates.join(', ')}.`);
       }
       // Replace odds only for fixtures this sync actually priced, so a
       // thin response can't wipe yesterday's still-valid legs elsewhere.
@@ -365,14 +394,15 @@ export async function syncOddspapi(pool, {
     await pool.execute('DELETE FROM oddspapi_fixtures WHERE kickoff < ?',
       [new Date(now - 2 * 86400000)]).catch(() => {});
 
-    const next = { ...base, catalogue, bookmaker, bookmakersAvailable: available,
+    const next = { ...base, catalogue, bookmaker: chosenBook, bookmakersAvailable: available,
+      thinRetryUsed: thin && Number.isFinite(lastSync) && now - lastSync < minHours * 3600000,
       requestsThisMonth: used + spent,
       requestLimit: subscription?.request_limit || ODDSPAPI_FREE_LIMIT,
       lastSyncAt: fetchedAt.toISOString(), lastError: null,
-      lastSync: { fixturesStored, legsStored, requestsSpent: spent, emptyLeagues,
+      lastSync: { fixturesStored, legsStored, requestsSpent: spent, emptyLeagues, bookAttempts,
         leagues: catalogue.leagues.map(l => l.name) } };
     await saveOddspapiState(pool, next);
-    return { configured: true, ran: true, ...next.lastSync, bookmaker,
+    return { configured: true, ran: true, ...next.lastSync, bookmaker: chosenBook,
       requestsThisMonth: next.requestsThisMonth, requestLimit: next.requestLimit,
       lastSyncAt: next.lastSyncAt };
   } catch (error) {
@@ -411,6 +441,7 @@ export function oddspapiStatus(state, { configured = oddspapiConfigured(), now =
   return { configured,
     note: configured ? undefined : 'ODDSPAPI_KEY is not set in Vercel yet — slips are coming from The Odds API bridge.',
     bookmaker: state?.bookmaker || null,
+    bookmakersAvailable: state?.bookmakersAvailable || [],
     leagues: state?.catalogue?.leagues?.map(l => l.name) || [],
     lastSyncAt,
     dataAgeHours: lastSyncAt ? Number(((now - Date.parse(lastSyncAt)) / 3600000).toFixed(1)) : null,
@@ -449,11 +480,11 @@ export async function dailySelections(pool, { bridge, now = Date.now(), configur
     }
   }
   const selections = bridge ? await bridge() : null;
-  return { oddspapi: { ...status,
-      fallbackReason: !configured ? 'ODDSPAPI_KEY not set yet'
-        : !status.lastSyncAt ? 'no OddsPapi sync has stored data yet'
-        : !fresh ? `stored OddsPapi data is ${status.dataAgeHours}h old`
-        : 'stored OddsPapi data could not build a slip under the rules' },
+  const fallbackReason = !configured ? 'ODDSPAPI_KEY not set yet'
+    : !status.lastSyncAt ? 'no OddsPapi sync has stored data yet'
+    : !fresh ? `stored OddsPapi data is ${status.dataAgeHours}h old`
+    : 'stored OddsPapi data could not build a slip under the rules';
+  return { oddspapi: { ...status, fallbackReason },
     selections: selections ? { ...selections,
-      source: `${selections.source} — fallback while OddsPapi data ${!configured ? 'waits on the Vercel key' : 'isn\'t fresh enough'}` } : null };
+      source: `${selections.source} — fallback (${fallbackReason})` } : null };
 }

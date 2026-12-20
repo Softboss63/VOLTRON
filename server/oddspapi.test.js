@@ -247,7 +247,7 @@ test('slips read only the database, today-first, and the bridge is the labelled 
 
   // No key yet: bridge serves, and says why.
   const before = await dailySelections(pool, { bridge, now: NOW, configured: false });
-  assert.match(before.selections.source, /fallback while OddsPapi data waits on the Vercel key/);
+  assert.match(before.selections.source, /fallback \(ODDSPAPI_KEY not set yet\)/);
   assert.equal(before.oddspapi.fallbackReason, 'ODDSPAPI_KEY not set yet');
   assert.equal(bridgeCalls, 1);
 
@@ -282,4 +282,32 @@ test('no key means no calls at all, and legs come back in slip shape', async () 
   const legs = await oddspapiLegs(pool, { now: NOW });
   assert.ok(legs.every(l => l.fixtureId.startsWith('oddspapi:') && l.kind === 'prematch'
     && l.odds > 1 && l.probability > 0 && l.home && l.league));
+});
+
+test('a thin first bookmaker walks to the next, and says what each returned', async () => {
+  // The first live sync: SportyBet priced 12 legs across 38 fixtures.
+  const pool = fakePool();
+  const account = { subscriptions: [{ is_active: true, request_limit: 250, request_count: 0,
+    bookmakers: { sportybet: {}, 'pinnacle+30': {} }, sport_ids: [10] }] };
+  const calls = [];
+  const fetcher = async (url) => {
+    const u = new URL(url);
+    calls.push(u.pathname + (u.searchParams.get('bookmaker') ? `:${u.searchParams.get('bookmaker')}` : ''));
+    const thin = [{ ...oddsFixture(PL[0]), bookmakerOdds: { sportybet: oddsFixture(PL[0]).bookmakerOdds['pinnacle+30'] } }];
+    const body = u.pathname.endsWith('/account') ? account
+      : u.pathname.endsWith('/tournaments') ? TOURNAMENTS
+      : u.pathname.endsWith('/markets') ? MARKETS
+      : u.pathname.endsWith('/fixtures') ? ({ 17: [...PL, FAR], 8: LL }[u.searchParams.get('tournamentId')] || [])
+      : u.searchParams.get('bookmaker') === 'sportybet' ? thin
+      : [...PL, FAR, ...LL].map((f, i) => oddsFixture(f, i % 5));
+    return { ok: true, status: 200, json: async () => body, text: async () => '' };
+  };
+  const result = await sync(pool, fetcher);
+  assert.equal(result.ran, true, JSON.stringify(result));
+  assert.equal(result.bookmaker, 'pinnacle+30');
+  assert.equal(result.bookAttempts.length, 2);
+  assert.equal(result.bookAttempts[0].bookmaker, 'sportybet');
+  assert.ok(result.bookAttempts[0].gamesPriced < 10);
+  assert.ok(result.bookAttempts[1].gamesPriced >= 10);
+  assert.ok(result.legsStored > 50);
 });

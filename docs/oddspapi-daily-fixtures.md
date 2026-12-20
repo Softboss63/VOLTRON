@@ -101,6 +101,16 @@ carries rather than guessed: SportyBet first if the plan has it, then
 irrelevant at a daily cadence), then Pinnacle, bet365, 1xbet, then whatever
 the plan offers.
 
+The first live sync on 2026-12-20 found SportyBet on Franklin's key, which
+sounds ideal, but it priced only 12 usable legs across 38 fixtures — too
+thin to build a slip. So the sync walks the preference list, at most three
+books, until one yields at least ten priced games, and records what each
+book actually returned (`bookAttempts` in the state and health output).
+That makes a realistic day seven requests when the first book is thin, and
+the absolute worst month 31 × 8 + 2 = 250, which the 240 ceiling would trim
+at the very end. In practice quiet leagues and cached catalogues keep it
+well under; watch the usage line on the Bookings page for the first month.
+
 ## Running it
 
 `GET /api/oddspapi/sync` is the only route that spends quota. It's public
