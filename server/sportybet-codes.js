@@ -16,8 +16,11 @@
 // The hard lines don't move: no login, session, OTP or captcha, no proxy or
 // IP rotation, no bet placement or staking, and never an invented code. A
 // ticket whose code fails shows its selections and the reason. This sync
-// has its own switch and its own once-a-day claim — SPORTYBET_AUTOMATION
-// still governs the old boards, scans and staking, and stays off.
+// has its own switch and its own shared claim — SPORTYBET_AUTOMATION
+// still governs the old boards, scans and staking, and stays off. A 19411
+// or a success ends SportyBet calls for the Lagos day; only a failure that
+// was not a rate limit may be tried again, at least two hours later and
+// never more than four attempts in the day.
 import { buildDailySlips, buildOddsLadder } from './bridge.js';
 import { oddspapiLegs } from './oddspapi.js';
 import { createSportyBetBooking, marketFor, matchFixture, matchOutcome, teamName } from './sportybet.js';
@@ -26,6 +29,8 @@ import { createSportyBetBooking, marketFor, matchFixture, matchOutcome, teamName
 // carries the version, so a deliberate redeploy can re-run today while a
 // scheduler poking the route all afternoon still can't.
 export const CODE_SYNC_VERSION = 1;
+export const CODE_SYNC_MAX_ATTEMPTS = 4;
+export const CODE_SYNC_RETRY_GAP_MS = 2 * 3600000;
 export const bookingCodesEnabled = (env = process.env) =>
   String(env.SPORTYBET_BOOKING_CODES || '').toLowerCase() !== 'off';
 const CALL_GAP_MS = 300; // polite pacing between upstream calls
@@ -139,16 +144,98 @@ export async function ensureCodeTables(pool) {
     updated_at DATETIME(3) NOT NULL
   ) ENGINE=InnoDB`);
 }
-export async function loadCodeState(pool) {
+export async function loadCodeState(pool, { now = Date.now() } = {}) {
   await ensureCodeTables(pool);
   const [rows] = await pool.execute('SELECT payload FROM sportybet_codes_state WHERE id=1');
-  return rows.length ? decode(rows[0].payload) : {};
+  const state = rows.length ? decode(rows[0].payload) : {};
+  // Today's claim rows ride along for the status copy. Reads stay reads:
+  // this is TiDB only, and page loads never call SportyBet.
+  return { ...state, claimRows: await loadClaimRows(pool, lagosDate(now)).catch(() => []) };
 }
-async function saveCodeState(pool, state) {
+async function saveCodeState(pool, { claimRows, ...state }) {
   await pool.execute(
     `INSERT INTO sportybet_codes_state (id, payload, updated_at) VALUES (?, ?, ?)
      ON DUPLICATE KEY UPDATE payload=VALUES(payload), updated_at=VALUES(updated_at)`,
     [1, JSON.stringify(state), new Date()]);
+}
+
+// --- The shared claim ---------------------------------------------------
+// One claim row per attempt, in TiDB, so every instance sees the same
+// count. Attempt 1 keeps the original key shape from PR #61
+// ("2026-12-20:v1"), which means the row already in production from the
+// 14:14 WAT run on 2026-12-20 reads as attempt 1 with its real claimed_at
+// — no migration, no CODE_SYNC_VERSION bump by hand. Later attempts add
+// ":a2", ":a3", ":a4", and INSERT IGNORE on that key is what makes two
+// instances racing for the same attempt produce exactly one runner.
+const claimKey = (date, attempt) =>
+  `${date}:v${CODE_SYNC_VERSION}` + (attempt > 1 ? `:a${attempt}` : '');
+const claimTime = v => v instanceof Date ? v.getTime()
+  : typeof v === 'number' ? v : Date.parse(String(v).replace(' ', 'T'));
+
+export function parseClaimRows(rows = [], date) {
+  const pattern = new RegExp(`^${date}:v${CODE_SYNC_VERSION}(?::a(\\d+))?$`);
+  return (rows || []).flatMap(row => {
+    const m = pattern.exec(String(row?.claim_key || ''));
+    const at = claimTime(row?.claimed_at);
+    return m && Number.isFinite(at) ? [{ attempt: m[1] ? Number(m[1]) : 1, at }] : [];
+  }).sort((a, b) => a.attempt - b.attempt || a.at - b.at);
+}
+
+async function loadClaimRows(pool, date) {
+  const [rows] = await pool.execute(
+    'SELECT claim_key, claimed_at FROM sportybet_code_claims WHERE claim_key LIKE ?',
+    [`${date}:v${CODE_SYNC_VERSION}%`]);
+  return rows;
+}
+
+// The one place that decides whether another attempt may run, and the
+// wording the route and the Bookings page both show. Keeping them together
+// means the page can't promise a retry the claim would refuse.
+//
+// A 19411 ends the day. That error is SportyBet saying the shared
+// datacenter IPs are rate-limited, and Franklin's standing order keeps
+// SportyBet automation off until official access is granted, so Voltron
+// does not keep knocking later the same day to see if the limit lifted.
+// The retry gap and daily cap cover failures that weren't a rate limit —
+// a stored pool that wasn't ready, an upstream 5xx, a crash before the
+// outcome was recorded.
+export function codeSyncStatus(state = {}, claimRows = [], now = Date.now()) {
+  const date = lagosDate(now);
+  const claims = parseClaimRows(claimRows, date);
+  const attemptsUsed = claims.length ? Math.max(...claims.map(c => c.attempt)) : 0;
+  const lastAt = claims.length ? Math.max(...claims.map(c => c.at)) : null;
+  const midnight = nextLagosMidnight(date);
+  const failure = state?.lastFailure?.date === date ? state.lastFailure : null;
+  const succeeded = state?.codes?.date === date;
+  const base = { date, attemptsUsed, maxAttempts: CODE_SYNC_MAX_ATTEMPTS,
+    retryGapHours: CODE_SYNC_RETRY_GAP_MS / 3600000,
+    lastAttemptAt: lastAt ? new Date(lastAt).toISOString() : null,
+    rateLimited: Boolean(failure?.rateLimited), succeeded };
+  const used = attemptsUsed
+    ? `Attempt ${attemptsUsed} of ${CODE_SYNC_MAX_ATTEMPTS} ran at ${watTime(new Date(lastAt).toISOString())}.`
+    : 'No code sync attempt has run today.';
+  const done = (status, reason, next = midnight) => ({ ...base, status, eligible: false,
+    nextAttemptAt: new Date(next).toISOString(), reason,
+    message: `${used} ${reason} Next attempt: ${watTime(new Date(next).toISOString())}.` });
+  if (succeeded) return done('succeeded',
+    'It produced verified codes, so Voltron makes no more SportyBet calls today.');
+  if (failure?.rateLimited) return done('rate-limited',
+    'SportyBet rate-limited it (19411) on an upstream call, so Voltron stopped there and won\'t call SportyBet again today — retrying a rate limit later the same day is exactly the hammering the claim exists to prevent, and official SportyBet access hasn\'t been granted yet.');
+  if (attemptsUsed >= CODE_SYNC_MAX_ATTEMPTS) return done('cap-reached',
+    `That reaches the hard cap of ${CODE_SYNC_MAX_ATTEMPTS} attempts for the Lagos day, so no more attempts run today.`);
+  if (lastAt && now < lastAt + CODE_SYNC_RETRY_GAP_MS) {
+    const next = Math.min(lastAt + CODE_SYNC_RETRY_GAP_MS, midnight);
+    return done('waiting',
+      `It failed without a rate limit${failure?.message ? ` (${failure.message})` : ''}, and attempts stay at least two hours apart.`,
+      next);
+  }
+  return { ...base, status: attemptsUsed ? 'eligible' : 'not-run', eligible: true,
+    nextAttemptAt: new Date(now).toISOString(),
+    reason: attemptsUsed ? 'The two-hour gap has passed and the daily cap hasn\'t been reached.'
+      : 'The daily code sync hasn\'t run yet.',
+    message: attemptsUsed
+      ? `${used} It failed without a rate limit, the two-hour gap has passed, and attempt ${attemptsUsed + 1} of ${CODE_SYNC_MAX_ATTEMPTS} may run the next time the sync route is called.`
+      : `${used} It may run the next time the sync route is called, ideally once around 07:35 WAT after the OddsPapi sync.` };
 }
 
 // --- The sync -----------------------------------------------------------
@@ -169,35 +256,52 @@ export async function syncSportyBetCodes(pool, {
   if (!enabled) return { enabled: false, ran: false, date,
     reason: 'SPORTYBET_BOOKING_CODES=off, so no SportyBet calls were made.' };
   await ensureCodeTables(pool);
+  const before = await loadCodeState(pool, { now });
+  let claimRows = before.claimRows || [];
+  const refuse = status => ({ enabled: true, ran: false, upstreamCalls: 0,
+    alreadyRanToday: status.attemptsUsed > 0, date,
+    attemptsUsed: status.attemptsUsed, maxAttempts: status.maxAttempts,
+    nextAttemptAt: status.nextAttemptAt, syncStatus: status,
+    reason: status.message,
+    generatedAt: before.codes?.generatedAt || null,
+    lastFailure: before.lastFailure || null,
+    sync: before.codes?.sync || before.lastAttempt || null });
+  const status = codeSyncStatus(before, claimRows, now);
+  if (!status.eligible) return refuse(status);
+  const attempt = status.attemptsUsed + 1;
   const [claim] = await pool.execute(
     'INSERT IGNORE INTO sportybet_code_claims (claim_key, claimed_at) VALUES (?, ?)',
-    [`${date}:v${CODE_SYNC_VERSION}`, new Date(now)]);
-  const before = await loadCodeState(pool);
+    [claimKey(date, attempt), new Date(now)]);
   if (!claim.affectedRows) {
-    return { enabled: true, ran: false, alreadyRanToday: true, date,
-      reason: 'Today\'s code sync already ran (one claimed run per Lagos day).',
-      generatedAt: before.codes?.generatedAt || null,
-      lastFailure: before.lastFailure || null,
-      sync: before.codes?.sync || before.lastAttempt || null };
+    // Another instance won this attempt between our read and our insert.
+    claimRows = await loadClaimRows(pool, date).catch(() => claimRows);
+    return refuse(codeSyncStatus(before, claimRows, now));
   }
+  claimRows = [...claimRows, { claim_key: claimKey(date, attempt), claimed_at: new Date(now) }];
 
   const callsBefore = client.upstreamCalls();
   const upstreamCalls = () => client.upstreamCalls() - callsBefore;
   const fail = async (error, extra = {}) => {
     const rateLimited = error?.code === 'SPORTYBET_RATE_LIMITED';
-    const lastFailure = { at: new Date(now).toISOString(), date,
+    const backoffUntil = rateLimited || attempt >= CODE_SYNC_MAX_ATTEMPTS
+      ? nextLagosMidnight(date)
+      : Math.min(now + CODE_SYNC_RETRY_GAP_MS, nextLagosMidnight(date));
+    const lastFailure = { at: new Date(now).toISOString(), date, attempt,
+      attemptsUsed: attempt, maxAttempts: CODE_SYNC_MAX_ATTEMPTS,
       // The client's circuit breaker says 10 minutes; this sync's real
-      // backoff is the rest of the Lagos day, and the page should say that.
+      // backoff is what the claim enforces, and the page should say that.
       message: rateLimited
         ? 'SportyBet rate-limited the code sync (19411), so Voltron stopped and won\'t call it again today.'
         : String(error?.message || error), rateLimited,
       upstreamCalls: upstreamCalls(),
-      backoffUntil: new Date(nextLagosMidnight(date)).toISOString() };
-    // The failure is cached across instances and today's claim stays taken,
-    // so polls can't turn a 19411 into hammering. Last good codes stay.
+      backoffUntil: new Date(backoffUntil).toISOString(),
+      nextAttemptAt: new Date(backoffUntil).toISOString() };
+    // The failure and the attempt count live in TiDB, so polls on any
+    // instance can't turn a 19411 into hammering. Last good codes stay.
     await saveCodeState(pool, { ...before, lastFailure, lastAttempt: { ...extra, ...lastFailure } })
       .catch(() => {});
     return { enabled: true, ran: true, ok: false, date, ...extra, ...lastFailure,
+      syncStatus: codeSyncStatus({ ...before, lastFailure }, claimRows, now),
       keptLastGoodCodes: Boolean(before.codes),
       generatedAt: before.codes?.generatedAt || null };
   };
@@ -262,7 +366,8 @@ export async function syncSportyBetCodes(pool, {
     }
   }
   const bookableFixtures = new Set(bookable.map(l => l.fixtureId)).size;
-  const sync = { date, version: CODE_SYNC_VERSION, horizonHours: horizon,
+  const sync = { date, version: CODE_SYNC_VERSION, attempt, attemptsUsed: attempt,
+    maxAttempts: CODE_SYNC_MAX_ATTEMPTS, horizonHours: horizon,
     storedFixtures: fixtures.length, matchedFixtures: matched, bookableFixtures,
     storedLegs: stored.length, bookableLegs: offered,
     catalogueEvents: events.length, mismatches,
@@ -333,6 +438,9 @@ export async function syncSportyBetCodes(pool, {
         upstreamCalls: sync.upstreamCalls, backoffUntil: new Date(nextLagosMidnight(date)).toISOString() }
     : null, lastAttempt: sync });
   return { enabled: true, ran: true, ok: true, date, generatedAt, ...sync,
+    nextAttemptAt: new Date(nextLagosMidnight(date)).toISOString(),
+    syncStatus: codeSyncStatus({ codes, lastFailure: rateLimitedDuringCodes
+      ? { date, rateLimited: true } : null }, claimRows, now),
     slipCodes: codedSlips.map(s => ({ id: s.id, code: s.bookingCode, combinedOdds: s.combinedOdds,
       legs: s.legs.length, window: s.window, codeExpiresAt: s.codeExpiresAt, codeError: s.codeError })),
     ladderCodes: codedLadder.map(t => t.unavailable
@@ -375,11 +483,12 @@ export function sanitizeCodes(codes, now = Date.now()) {
 
 export function applySportyBetCodes(state, selections, { now = Date.now() } = {}) {
   const usable = sanitizeCodes(state?.codes, now);
+  const syncStatus = codeSyncStatus(state || {}, state?.claimRows || [], now);
   if (usable) {
     const { sync, date, ...rest } = usable;
     return { ...rest, codes: { status: 'live', generatedAt: usable.generatedAt, date,
       ageHours: Number(((now - Date.parse(usable.generatedAt)) / 3600000).toFixed(1)),
-      sync, lastFailure: state.lastFailure || null } };
+      sync, syncStatus, lastFailure: state.lastFailure || null } };
   }
   if (!selections) return selections;
   const failureMessage = state?.lastFailure?.rateLimited
@@ -391,6 +500,6 @@ export function applySportyBetCodes(state, selections, { now = Date.now() } = {}
     : 'No code sync has run yet';
   return { ...selections,
     note: `${reason}, so these are copyable selections from the stored pool without a SportyBet code. ${selections.note || ''}`,
-    codes: { status: 'fallback', reason, lastFailure: state?.lastFailure || null,
+    codes: { status: 'fallback', reason, syncStatus, lastFailure: state?.lastFailure || null,
       generatedAt: state?.codes?.generatedAt || null } };
 }

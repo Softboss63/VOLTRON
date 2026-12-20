@@ -404,6 +404,8 @@ export function SlipsView({ data }) {
         : <>OddsPapi isn't configured yet — add <code>ODDSPAPI_KEY</code> in Vercel Production and Voltron will sync daily fixtures into its own database. Until then these slips come from The Odds API bridge.</>}
       {live && codes.sync && <> Codes generated {dateTime(codes.generatedAt)} from {codes.sync.bookableFixtures} of {codes.sync.storedFixtures} stored fixtures SportyBet listed ({codes.sync.codes} verified codes, {codes.sync.upstreamCalls} SportyBet calls).</>}
     </p>}
+    {codes?.syncStatus?.message && <p className="accounting-hint code-sync-status" role="status">
+      <strong>SportyBet code sync:</strong> {codes.syncStatus.message}</p>}
     {!data.configured.selections
       ? <p className="accounting-hint">Not configured yet. Add a free <code>ODDS_API_KEY</code> and <code>FOOTBALL_DATA_TOKEN</code> in Vercel, and Voltron will show daily slips here.</p>
       : <>

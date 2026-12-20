@@ -241,10 +241,12 @@ app.get('/api/sportybet/access', rateLimit({ windowMs: 60000, limit: 10,
   await cacheSet('sportybet:access-probe', probe, 6 * 3600);
   res.json({ ...probe, cached: false });
 }));
-// The only route that talks to SportyBet for booking codes, and a TiDB
-// claim lets it run at most once per Lagos day however often it's poked —
-// failures keep the claim, so a 19411 backs off until tomorrow across every
-// instance. Schedule it once a day, shortly after the OddsPapi sync. It
+// The only route that talks to SportyBet for booking codes. A TiDB claim
+// shared across instances records every attempt: a 19411 or a success
+// ends SportyBet calls for the Lagos day, and only a failure that wasn't
+// a rate limit may be tried again, at least two hours later, four attempts
+// at most. Refusals make zero upstream calls and say when the next attempt
+// opens. Schedule it once a day, shortly after the OddsPapi sync. It
 // reads fixtures and creates share codes only: no login, no bet placement,
 // no staking, and SPORTYBET_AUTOMATION still governs the old boards/scans.
 app.get('/api/sportybet/codes', rateLimit({ windowMs: 60000, limit: 6,

@@ -93,11 +93,15 @@ test('slips render a real code prominently, and the fallback says why there is n
   const fallback = renderToStaticMarkup(createElement(SlipsView, { data: { ...base, selections: { ...base.selections,
     note: 'The last code sync didn\'t produce usable codes (SportyBet rate limit exceeded), so these are copyable selections.',
     slips: [{ ...slip, bookingCode: null, codeError: 'SportyBet rate-limited the sync partway through, so this ticket was not booked.' }],
-    codes: { status: 'fallback', reason: 'rate limited' } } } }));
+    codes: { status: 'fallback', reason: 'rate limited', syncStatus: { attemptsUsed: 1, maxAttempts: 4,
+      message: "Attempt 1 of 4 ran at 20 Dec, 14:14 WAT. SportyBet rate-limited it (19411), so Voltron stopped there and won't call SportyBet again today. Next attempt: 21 Dec, 00:00 WAT." } } } } }));
   assert.match(fallback, /Manual entry · no code right now/);
   assert.match(fallback, /No verified SportyBet code for this ticket — SportyBet rate-limited/);
   assert.match(fallback, /Home 1/);
-  assert.doesNotMatch(fallback, /Copy code|NaN/);
+  assert.match(fallback, /SportyBet code sync:/);
+  assert.match(fallback, /Attempt 1 of 4 ran at 20 Dec, 14:14 WAT/);
+  assert.match(fallback, /Next attempt: 21 Dec, 00:00 WAT/);
+  assert.doesNotMatch(fallback, /Copy code|NaN|16:14/);
 
   // Slips kicked off but the ladder still has live tickets: the ladder shows.
   const ladderOnly = renderToStaticMarkup(createElement(SlipsView, { data: { ...base, selections: { ...base.selections,

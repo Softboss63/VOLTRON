@@ -8,10 +8,13 @@ code sync runs — once a day, politely, and only for share codes.
 ## How a code is made
 
 `GET /api/sportybet/codes` is the only route that talks to SportyBet for
-codes. A TiDB claim (`sportybet_code_claims`, one row per Lagos day and
-sync version) lets it run at most once a day however often it's poked.
-Schedule it once a day shortly after the OddsPapi sync, for example around
-07:35 WAT.
+codes. A TiDB claim (`sportybet_code_claims`, one row per attempt) records
+every attempt across instances, so however often the route is poked the
+claim decides whether an attempt may run. Schedule it once a day shortly
+after the OddsPapi sync, for example around 07:35 WAT. Attempt 1 keeps the
+original `YYYY-MM-DD:v1` key, so the row taken at 14:14 WAT on 2026-12-20
+reads as attempt 1 with its real time; later attempts add `:a2` and so on,
+and `INSERT IGNORE` on that key gives racing instances exactly one runner.
 
 The sync is pool-first, because booking finished tickets leg by leg would
 kill a whole ticket on one team-name mismatch:
@@ -43,11 +46,29 @@ the page both report the exact upstream call count.
 
 ## Failure behaviour
 
-A 19411 stops the whole sync. The failure is cached in TiDB and today's
-claim stays taken, so polls can't turn a rate limit into hammering, and the
-backoff runs to the next Lagos midnight. A run that produces no verified
-code never overwrites real codes; a run rate-limited partway through keeps
-the codes it verified and labels the rest.
+A 19411 stops the whole sync and ends SportyBet calls for the Lagos day.
+That error is SportyBet saying the shared datacenter IPs are rate-limited,
+and Franklin's standing order keeps SportyBet automation off until official
+access is granted — nothing in the project record shows that access arriving
+or the order being lifted, so Voltron doesn't knock again later the same day
+to see whether the limit lifted. A success also ends the day.
+
+A failure that wasn't a rate limit — a stored pool that wasn't ready, an
+upstream 5xx, a crash before the outcome was recorded — may be tried again,
+at least two hours later and never more than four attempts in the day. The
+attempt count and failure live in TiDB, refusals make zero upstream calls,
+and both the route response and Bookings show the same wording from
+`codeSyncStatus`: attempts used, what happened, and when the next attempt
+opens. A run that produces no verified code never overwrites real codes; a
+run rate-limited partway through keeps the codes it verified and labels the
+rest.
+
+Scheduling: call the route once a day around 07:35 WAT. A couple of later
+calls only matter after a non-rate-limit failure, because the claim refuses
+everything inside the two-hour gap, after a success, after a 19411, and past
+the cap — but there's no reason to poke it hourly, and no schedule changes
+what happens after a rate limit. The real fix for codes is the official
+SportyBet access request, which is still unsent.
 
 Page loads never call SportyBet. `/api/bridge` reads stored codes and
 checks them at read time: an expired code with future games keeps the

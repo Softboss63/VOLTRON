@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applySportyBetCodes, bookingCodesEnabled, legPick, matchPoolFixture,
+import { applySportyBetCodes, bookingCodesEnabled, codeSyncStatus, legPick, matchPoolFixture, parseClaimRows,
   sanitizeCodes, syncSportyBetCodes, teamTokens } from './sportybet-codes.js';
 import { marketFor, matchOutcome } from './sportybet.js';
 
@@ -11,10 +11,10 @@ const H = 3600000;
 // Fake pool that counts INSERT columns/placeholders like MySQL — PR #53
 // shipped 26 columns with 25 placeholders because the fake didn't.
 function fakePool() {
-  const claims = new Set();
+  const claims = new Map();
   let state = null;
   return {
-    claims, get state() { return state; },
+    claims, get state() { return state; }, setState(v) { state = v; },
     query: async () => [[]],
     execute: async (sql, args = []) => {
       const insert = /INSERT(?: IGNORE)? INTO \w+ \(([^)]+)\) VALUES \(([^)]+)\)/.exec(sql);
@@ -24,9 +24,14 @@ function fakePool() {
         assert.equal(placeholders, columns, `Column count doesn't match: ${columns} columns, ${placeholders} placeholders`);
         assert.equal(args.length, placeholders, `${placeholders} placeholders, ${args.length} args`);
       }
+      if (sql.startsWith('SELECT claim_key, claimed_at FROM sportybet_code_claims')) {
+        const prefix = args[0].replace(/%$/, '');
+        return [[...claims.entries()].filter(([k]) => k.startsWith(prefix))
+          .map(([claim_key, claimed_at]) => ({ claim_key, claimed_at }))];
+      }
       if (sql.includes('sportybet_code_claims')) {
         if (claims.has(args[0])) return [{ affectedRows: 0 }];
-        claims.add(args[0]); return [{ affectedRows: 1 }];
+        claims.set(args[0], args[1]); return [{ affectedRows: 1 }];
       }
       if (sql.startsWith('SELECT payload FROM sportybet_codes_state')) {
         return [state ? [{ payload: JSON.stringify(state) }] : []];
@@ -134,7 +139,7 @@ test('fixture matching handles club furniture but never merges different clubs',
     [ev(7, 'Freiburg', 'Stuttgart'), ev(8, 'Freiburg', 'Stuttgart')], NOW), null);
 });
 
-test('sync: pool first, SportyBet odds on coded tickets, one claim per Lagos day', async () => {
+test('sync: pool first, SportyBet odds on coded tickets, success ends the day', async () => {
   const pool = fakePool();
   const events = Array.from({ length: 12 }, (_, i) => event(i));
   // One stored fixture SportyBet doesn't list, one leg it doesn't offer.
@@ -171,7 +176,8 @@ test('19411 stops the whole sync, caches the failure and keeps last good codes',
   const events = Array.from({ length: 12 }, (_, i) => event(i));
   await run(pool, fakeClient(events), poolOf(12));
   const good = pool.state.codes;
-  pool.claims.clear(); // tomorrow's claim
+  pool.claims.clear(); // tomorrow: fresh claim, and the good codes are yesterday's
+  pool.state.codes.date = '2026-12-19';
   const limited = Object.assign(new Error('SportyBet rate limit exceeded; backing off 10 minutes.'),
     { code: 'SPORTYBET_RATE_LIMITED', status: 429 });
   let eventCalls = 0;
@@ -240,4 +246,119 @@ test('the code sync has its own switch, separate from SPORTYBET_AUTOMATION', asy
     client: fakeClient([], { catalogue: async () => { touched = true; return []; } }) });
   assert.equal(result.ran, false);
   assert.equal(touched, false);
+});
+
+const limitedError = () => Object.assign(
+  new Error('SportyBet rate limit exceeded; backing off 10 minutes.'),
+  { code: 'SPORTYBET_RATE_LIMITED', status: 429 });
+
+test('the 14:14 WAT claim row from PR #61 reads as attempt 1, and its 19411 ends the day', async () => {
+  const pool = fakePool();
+  // Exactly what production holds: the original key shape, claimed at
+  // 14:14 WAT on 2026-12-20, plus the cached rate-limit failure. No
+  // CODE_SYNC_VERSION bump, no migration.
+  pool.claims.set('2026-12-20:v1', new Date('2026-12-20T13:14:00Z'));
+  pool.setState({ lastFailure: { at: '2026-12-20T13:14:00.000Z', date: '2026-12-20',
+      message: "SportyBet rate-limited the code sync (19411), so Voltron stopped and won't call it again today.",
+      rateLimited: true, upstreamCalls: 1, backoffUntil: '2026-12-20T23:00:00.000Z' },
+    lastAttempt: { storedFixtures: 37 } });
+  let touched = false;
+  const client = fakeClient([], { catalogue: async () => { touched = true; return []; } });
+  // 16:30 WAT, well past a two-hour gap: still refused, because a rate
+  // limit isn't a transient failure to retry around.
+  const refused = await run(pool, client, poolOf(12), { now: Date.parse('2026-12-20T15:30:00Z') });
+  assert.equal(refused.ran, false);
+  assert.equal(refused.upstreamCalls, 0);
+  assert.equal(touched, false, 'a refusal makes no SportyBet call');
+  assert.equal(refused.attemptsUsed, 1);
+  assert.equal(refused.maxAttempts, 4);
+  assert.equal(refused.syncStatus.status, 'rate-limited');
+  assert.equal(refused.nextAttemptAt, '2026-12-20T23:00:00.000Z'); // 21 Dec 00:00 WAT
+  assert.match(refused.reason, /Attempt 1 of 4 ran at 20 Dec, 14:14 WAT/);
+  assert.match(refused.reason, /19411/);
+  assert.match(refused.reason, /Next attempt: 21 Dec, 00:00 WAT/);
+  assert.deepEqual([...pool.claims.keys()], ['2026-12-20:v1'], 'no second claim was taken');
+  // The Bookings fallback carries the same wording the claim enforces.
+  const served = applySportyBetCodes(
+    { ...pool.state, claimRows: [{ claim_key: '2026-12-20:v1', claimed_at: new Date('2026-12-20T13:14:00Z') }] },
+    { slips: [{ id: 'safer' }], note: 'stored pool note' }, { now: Date.parse('2026-12-20T15:30:00Z') });
+  assert.equal(served.codes.syncStatus.attemptsUsed, 1);
+  assert.match(served.codes.syncStatus.message, /won't call SportyBet again today/);
+  assert.match(served.note, /copyable selections/);
+  // Tomorrow opens fresh: yesterday's rows and failure don't carry over.
+  const tomorrow = codeSyncStatus(pool.state,
+    [{ claim_key: '2026-12-20:v1', claimed_at: new Date('2026-12-20T13:14:00Z') }],
+    Date.parse('2026-12-21T06:35:00Z')); // 07:35 WAT
+  assert.equal(tomorrow.eligible, true);
+  assert.equal(tomorrow.attemptsUsed, 0);
+});
+
+test('a failure that was not a rate limit waits two hours, and the day caps at four attempts', async () => {
+  const pool = fakePool();
+  let catalogueCalls = 0;
+  const client = fakeClient([], { catalogue: async () => { catalogueCalls++; throw new Error('SportyBet returned 503.'); } });
+  const at = hours => run(pool, client, poolOf(12), { now: NOW + hours * H });
+  const first = await at(0);
+  assert.equal(first.ok, false);
+  assert.equal(first.attempt, 1);
+  assert.equal(first.nextAttemptAt, new Date(NOW + 2 * H).toISOString());
+  const tooSoon = await at(1);
+  assert.equal(tooSoon.ran, false);
+  assert.equal(tooSoon.upstreamCalls, 0);
+  assert.equal(tooSoon.syncStatus.status, 'waiting');
+  assert.equal(catalogueCalls, 1, 'the gap refusal made no upstream call');
+  assert.equal((await at(2)).attempt, 2);
+  assert.equal((await at(4)).attempt, 3);
+  const fourth = await at(6);
+  assert.equal(fourth.attempt, 4);
+  assert.equal(fourth.nextAttemptAt, '2026-12-20T23:00:00.000Z', 'cap sends the next attempt to tomorrow');
+  const capped = await at(9);
+  assert.equal(capped.ran, false);
+  assert.equal(capped.syncStatus.status, 'cap-reached');
+  assert.equal(capped.attemptsUsed, 4);
+  assert.equal(catalogueCalls, 4);
+  assert.deepEqual([...pool.claims.keys()],
+    ['2026-12-20:v1', '2026-12-20:v1:a2', '2026-12-20:v1:a3', '2026-12-20:v1:a4']);
+  // Poking the route every hour all day can't beat the claim.
+  for (let h = 10; h < 15; h++) assert.equal((await at(h)).ran, false);
+  assert.equal(catalogueCalls, 4);
+});
+
+test('success ends the day, and claim parsing ignores other days and versions', async () => {
+  const pool = fakePool();
+  const events = Array.from({ length: 12 }, (_, i) => event(i));
+  const ok = await run(pool, fakeClient(events), poolOf(12));
+  assert.equal(ok.ok, true);
+  assert.equal(ok.attempt, 1);
+  assert.equal(ok.syncStatus.status, 'succeeded');
+  let touched = false;
+  const later = await run(pool, fakeClient(events,
+    { catalogue: async () => { touched = true; return events; } }), poolOf(12), { now: NOW + 5 * H });
+  assert.equal(later.ran, false);
+  assert.equal(later.syncStatus.status, 'succeeded');
+  assert.equal(later.nextAttemptAt, '2026-12-20T23:00:00.000Z');
+  assert.equal(touched, false);
+  const rows = [
+    { claim_key: '2026-12-20:v1:a2', claimed_at: '2026-12-20 09:30:00.000' },
+    { claim_key: '2026-12-20:v1', claimed_at: new Date(NOW) },
+    { claim_key: '2026-12-19:v1:a4', claimed_at: new Date(NOW) },
+    { claim_key: '2026-12-20:v2:a3', claimed_at: new Date(NOW) },
+    { claim_key: '2026-12-20:v1:ax', claimed_at: new Date(NOW) },
+    null, { claim_key: '2026-12-20:v1:a3', claimed_at: 'not a date' },
+  ];
+  assert.deepEqual(parseClaimRows(rows, '2026-12-20').map(c => c.attempt), [1, 2]);
+});
+
+test('a 19411 partway through codes still ends the day, and no call follows it', async () => {
+  const pool = fakePool();
+  const events = Array.from({ length: 12 }, (_, i) => event(i));
+  let catalogueCalls = 0;
+  const client = fakeClient(events, {
+    catalogue: async () => { catalogueCalls++; throw limitedError(); } });
+  const failed = await run(pool, client, poolOf(12));
+  assert.equal(failed.rateLimited, true);
+  assert.equal(failed.attempt, 1);
+  assert.equal(failed.syncStatus.status, 'rate-limited');
+  assert.equal((await run(pool, client, poolOf(12), { now: NOW + 3 * H })).ran, false);
+  assert.equal(catalogueCalls, 1);
 });
