@@ -35,6 +35,9 @@ export const ODDSPAPI_SOCCER_ID = 10; // docs: sportId 10 = Soccer
 export const ODDSPAPI_FREE_LIMIT = 250;
 export const ODDSPAPI_MONTHLY_CEILING = 240; // stop ourselves before OddsPapi does
 export const ODDSPAPI_CATALOGUE_MAX_AGE_DAYS = 30;
+// Bump when the market rules change, so a cached catalogue built under the
+// old rules refreshes on the next sync instead of living for a month.
+export const ODDSPAPI_CATALOGUE_VERSION = 2;
 export const ODDSPAPI_WINDOW_DAYS = 7;
 export const ODDSPAPI_FRESH_HOURS = 36; // DB data older than this yields to the bridge
 const MIN_CALL_GAP_MS = 600; // docs: 0.5s between calls per endpoint; RATE_LIMITED still counts
@@ -138,7 +141,11 @@ export function classifyMarket(market) {
   const name = String(market.marketName || '').toLowerCase();
   if (type === 'bothteamsscore' || name.includes('both teams to score')) return 'btts';
   if (type === 'doublechance' || name.includes('double chance')) return 'doublechance';
-  if (type === 'totals' && Number(market.handicap) > 0) return 'totals';
+  // Whole and half lines only. The first live slips carried Pinnacle
+  // quarter lines (Over 2.75, Under 3.25) that SportyBet doesn't offer,
+  // and a leg Franklin can't enter manually isn't a selection.
+  if (type === 'totals' && Number(market.handicap) > 0
+      && Number.isInteger(Number(market.handicap) * 2)) return 'totals';
   return null;
 }
 
@@ -243,7 +250,8 @@ export async function syncOddspapi(pool, {
   const lastSync = Date.parse(state.lastSyncAt || '');
   // A sync that stored too little to use hasn't earned the daily window:
   // allow one more attempt the same day, then the window holds regardless.
-  const thin = Number(state.lastSync?.legsStored || 0) < 20 && !state.thinRetryUsed;
+  const thin = (Number(state.lastSync?.legsStored || 0) < 20 && !state.thinRetryUsed)
+    || state.catalogue?.version !== ODDSPAPI_CATALOGUE_VERSION;
   if (!force && !thin && Number.isFinite(lastSync) && now - lastSync < minHours * 3600000) {
     return { configured: true, ran: false, reason: `Already synced ${Math.round((now - lastSync) / 3600000)}h ago; the daily window protects the quota.`,
       lastSyncAt: state.lastSyncAt, requestsThisMonth: state.requestsThisMonth || 0 };
@@ -283,6 +291,7 @@ export async function syncOddspapi(pool, {
     const used = requestsUsed(base, account, now);
 
     const catalogueStale = !state.catalogue?.markets?.length || !state.catalogue?.leagues?.length
+      || state.catalogue.version !== ODDSPAPI_CATALOGUE_VERSION
       || now - Date.parse(state.catalogue.fetchedAt || 0) > ODDSPAPI_CATALOGUE_MAX_AGE_DAYS * 86400000;
     const leagueCount = catalogueStale ? ODDSPAPI_LEAGUES.length : state.catalogue.leagues.length;
     // Fixtures per league + up to 3 batched odds calls (one per bookmaker
@@ -300,7 +309,8 @@ export async function syncOddspapi(pool, {
     if (catalogueStale) {
       const tournaments = await call('/tournaments', { sportId: ODDSPAPI_SOCCER_ID, language: 'en' });
       const markets = await call('/markets', { language: 'en' });
-      catalogue = { leagues: matchLeagues(tournaments), markets: trimCatalogue(markets),
+      catalogue = { version: ODDSPAPI_CATALOGUE_VERSION,
+        leagues: matchLeagues(tournaments), markets: trimCatalogue(markets),
         fetchedAt: new Date(now).toISOString() };
       if (!catalogue.leagues.length) throw new Error('None of Voltron\'s leagues matched the OddsPapi tournament catalogue by slug.');
       if (!catalogue.markets.length) throw new Error('OddsPapi market catalogue held no full-time totals/BTTS/double-chance markets.');
