@@ -462,3 +462,37 @@ export function createSportyBetBooking({ fetcher = fetch, now = Date.now } = {})
 
   return { book, daily, live, liveOdds, inspect, check };
 }
+
+// One honest access probe, at Franklin's order on 2026-12-20: a single
+// call shaped exactly like the first page of the soccer catalogue the
+// booking flow itself would request, reporting SportyBet's raw answer
+// (HTTP status, bizCode, message) instead of throwing. No login, no
+// session, no retry — the route caches the result across instances so
+// production can never turn this into hammering, whatever the answer is.
+export async function probeSportyBetAccess({ fetcher = fetch, now = Date.now } = {}) {
+  const url = new URL('factsCenter/pcUpcomingEvents', baseUrl);
+  url.search = new URLSearchParams({ sportId: sports.soccer, marketId: '1',
+    pageSize, pageNum: 1, todayGames: false, timeline: 48 });
+  const checkedAt = new Date(now()).toISOString();
+  let response, body;
+  try {
+    response = await fetcher(url, { redirect: 'error', signal: AbortSignal.timeout(12000),
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Current-Country': 'NG' } });
+    body = await response.json().catch(() => null);
+  } catch (error) {
+    return { checkedAt, reachable: false, rateLimited: false, httpStatus: response?.status ?? null,
+      bizCode: null, message: `Request failed before an answer: ${error.name}${error.cause?.code ? ' ' + error.cause.code : ''}`,
+      fixtures: null, totalNum: null };
+  }
+  const bizCode = body?.bizCode ?? null;
+  const events = Array.isArray(body?.data?.tournaments)
+    ? body.data.tournaments.reduce((sum, t) => sum + (Array.isArray(t?.events) ? t.events.length : 0), 0)
+    : null;
+  return { checkedAt,
+    reachable: Boolean(response.ok && bizCode === 10000 && body?.data),
+    rateLimited: bizCode === 19411 || response.status === 429,
+    httpStatus: response.status, bizCode,
+    message: String(body?.message || '').slice(0, 300),
+    fixtures: events,
+    totalNum: Number.isFinite(Number(body?.data?.totalNum)) ? Number(body.data.totalNum) : null };
+}

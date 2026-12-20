@@ -16,13 +16,13 @@ import { accountingRouter } from './accounting.js';
 import { telegramWebhookRouter, createBot } from './automation.js';
 import { binaryRouter, binaryCycleRouter, ensureBinaryDayReset, latestBinaryAutomation } from './binary-trader.js';
 import { authRouter, requireUser } from './auth.js';
-import { bookableLiveMarkets, createSportyBetBooking } from './sportybet.js';
+import { bookableLiveMarkets, createSportyBetBooking, probeSportyBetAccess } from './sportybet.js';
 import { rateLimit } from 'express-rate-limit';
 import 'dotenv/config';
 import { footballConfigured } from './football-provider.js';
 import { widgetRouter } from './widgets.js';
 import { isMixedTicket, pickKind } from './auto-picks.js';
-import { cached, redisConfigured } from './cache.js';
+import { cached, cacheGet, cacheSet, redisConfigured } from './cache.js';
 import { createBoardSnapshots } from './board-snapshots.js';
 import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS, sportyBetAutomationEnabled } from './sportybet-sync.js';
 import { bridgeFixtures, bridgeSelections, bridgeConfigured, mergeBridgeBoard } from './bridge.js';
@@ -218,6 +218,21 @@ app.get('/api/oddspapi/sync', rateLimit({ windowMs: 60000, limit: 6,
   message: { error: 'Too many sync attempts. Try again in a minute.' } }), wrap(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   res.json(await syncOddspapi(pool));
+}));
+
+// One cached SportyBet access probe (Franklin's order, 2026-12-20). The
+// answer — success or 19411 — is cached in Redis for six hours, so this
+// route can make at most one upstream call per window across every
+// instance, however often it's poked. It reads fixtures only; no login,
+// no booking, no bet. Automation stays off whatever this returns.
+app.get('/api/sportybet/access', rateLimit({ windowMs: 60000, limit: 10,
+  message: { error: 'Too many access checks. Try again in a minute.' } }), wrap(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const cachedProbe = await cacheGet('sportybet:access-probe');
+  if (cachedProbe) return res.json({ ...cachedProbe, cached: true });
+  const probe = await probeSportyBetAccess();
+  await cacheSet('sportybet:access-probe', probe, 6 * 3600);
+  res.json({ ...probe, cached: false });
 }));
 app.get('/api/fixtures/live', wrap(async (_req, res) => {
   res.set('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=600');
