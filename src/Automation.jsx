@@ -363,6 +363,14 @@ function BridgeSelections() {
   return <div className="auto-staking bridge-selections">
     <div className="auto-line"><strong>Today's bet slips — pick yours</strong>
       <span className="ticket-status status-pending">Manual entry · no booking code</span></div>
+    {data.oddspapi && <p className="accounting-hint">
+      {data.oddspapi.configured
+        ? <>OddsPapi: {data.oddspapi.usage.requestsThisMonth} of {data.oddspapi.usage.requestLimit} requests used this month
+          {data.oddspapi.lastSyncAt ? ` · fixtures synced ${dateTime(data.oddspapi.lastSyncAt)}` : ' · no sync has stored fixtures yet'}
+          {data.oddspapi.fallbackReason ? ` · showing the bridge fallback (${data.oddspapi.fallbackReason})` : ''}
+          {data.oddspapi.lastError ? ` · last sync problem: ${data.oddspapi.lastError}` : ''}</>
+        : <>OddsPapi isn't configured yet — add <code>ODDSPAPI_KEY</code> in Vercel Production and Voltron will sync daily fixtures into its own database. Until then these slips come from The Odds API bridge.</>}
+    </p>}
     {!data.configured.selections
       ? <p className="accounting-hint">Not configured yet. Add a free <code>ODDS_API_KEY</code> and <code>FOOTBALL_DATA_TOKEN</code> in Vercel, and Voltron will show daily slips here.</p>
       : !slips.length
