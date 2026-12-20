@@ -150,6 +150,7 @@ export default function BinaryTrader() {
             {asset.regime ? ` · efficiency ${asset.regime.er60} · EMA21−50 ${asset.regime.emaSeparation}·ATR60` : ''}
             {asset.candleCloseAt ? ` · candle closed ${wat(asset.candleCloseAt)} WAT` : ''}
           </p>
+          {asset.fundamentals && <p className="binary-fund-line">🌐 {asset.fundamentals.contextLine}</p>}
           {asset.subminute && <div className="binary-subminute">
             <span className="binary-waiting">1m RSI/regime above · sub-minute from real Coinbase trades</span>
             <span>{subCandle(asset.subminute.s15, '15s')}</span>
@@ -174,6 +175,44 @@ export default function BinaryTrader() {
           </> : <p className="accounting-hint">{asset.reason}</p>}
         </article>)}
       </div>
+
+
+      <section aria-label="Fundamental analysis" className="binary-card binary-fundamentals">
+        <div className="binary-line">
+          <strong>Fundamental analysis — Fear &amp; Greed, trade news, volatility</strong>
+          <span className="binary-waiting">{data.fundamentals ? `updated ${watShort(data.fundamentals.fetchedAt)} WAT` : 'first quiet minute fills this in'}</span>
+        </div>
+        {data.fundamentals ? <>
+          <div className="binary-fng">
+            {data.fundamentals.fearGreed ? <>
+              <div>
+                <span className={`binary-fng-value band-${data.fundamentals.fearGreed.band}`}>{data.fundamentals.fearGreed.value}</span>
+                <strong> {data.fundamentals.fearGreed.label}</strong>
+                <p className="accounting-hint">Crypto Fear &amp; Greed (alternative.me) · yesterday {data.fundamentals.fearGreed.yesterday ?? '—'} · 7-day average {data.fundamentals.fearGreed.avg7d} · 30-day {data.fundamentals.fearGreed.avg30d} · trend {data.fundamentals.fearGreed.trend}</p>
+                <div className="binary-fng-gauge" role="img" aria-label={`Fear and Greed ${data.fundamentals.fearGreed.value} of 100, ${data.fundamentals.fearGreed.label}`}>
+                  <span className="binary-fng-marker" style={{ left: `${data.fundamentals.fearGreed.value}%` }} />
+                </div>
+                <p className="binary-fng-scale"><span>0 extreme fear</span><span>50 neutral</span><span>100 extreme greed</span></p>
+              </div>
+            </> : <p className="accounting-hint">Fear &amp; Greed unavailable right now; the last good value returns on the next refresh.</p>}
+            <div>
+              <strong>Market: {data.fundamentals.market?.volatility.label}</strong>
+              <p className="accounting-hint">News flow {data.fundamentals.market?.news.intensity}, {data.fundamentals.market?.news.sentiment} · {data.fundamentals.market?.news.headlinesLastHour} headlines in the last hour · {data.fundamentals.market?.news.highImpactLast2h} high-impact in the last 2 hours{data.fundamentals.market?.volatility.reasons.length ? ` · ${data.fundamentals.market.volatility.reasons.join(' · ')}` : ''}</p>
+              <p className="accounting-hint">Per asset: {data.assets.map(a => a.fundamentals ? `${a.pair.split('/')[0]} ${a.fundamentals.volatility.state} (news ${a.fundamentals.news.intensity}, ${a.fundamentals.news.sentiment})` : `${a.pair.split('/')[0]} —`).join(' · ')}</p>
+            </div>
+          </div>
+          {data.fundamentals.market?.news.highImpact.length > 0 && <p className="accounting-warning">⚠ High-impact right now: {data.fundamentals.market.news.highImpact.map(h => `${h.title} (${h.source}, ${watShort(h.publishedAt)} WAT)`).join(' · ')}</p>}
+          <ul className="binary-news">
+            {data.fundamentals.headlines.slice(0, 12).map((h, i) => <li key={i}>
+              <span className={`binary-news-impact ${h.impact}`}>{h.impact}</span>
+              <span>{h.link ? <a href={h.link} target="_blank" rel="noreferrer">{h.title}</a> : h.title}
+                <small> {h.source} · {watShort(h.publishedAt)} WAT · {h.category} · {h.sentiment}{h.assets.length ? ` · ${h.assets.join(' ')}` : ''}{h.macro ? ' · macro' : ''}</small></span>
+            </li>)}
+          </ul>
+          <p className="accounting-hint">{data.fundamentalsNote} Sources: {data.fundamentals.sources?.map(x => `${x.name} ${x.ok ? '✓' : '✗'}`).join(' · ')} — free public feeds, refreshed on quiet minutes so news can never delay a boundary signal.</p>
+          {data.live?.byVolState && <p className="accounting-hint">Shadow A/B so far — by volatility: {Object.entries(data.live.byVolState).filter(([,t]) => t.n).map(([a,t]) => `${a} ${record(t)}`).join(' · ') || 'nothing settled with fundamentals yet'} · by Fear &amp; Greed: {Object.entries(data.live.byFearGreed || {}).filter(([,t]) => t.n).map(([a,t]) => `${a} ${record(t)}`).join(' · ') || '—'} · by news: {Object.entries(data.live.byNewsIntensity || {}).filter(([,t]) => t.n).map(([a,t]) => `${a} ${record(t)}`).join(' · ') || '—'}</p>}
+        </> : <p className="accounting-hint">No fundamentals cache yet. Quiet minutes refresh Fear &amp; Greed and the news feeds; boundary cycles never fetch news, because a slow headline mustn't cost you the 15-second signal window.</p>}
+      </section>
 
       <section aria-label="Signal tiers" className="binary-card">
         <div className="binary-line">
