@@ -353,8 +353,15 @@ export async function syncOddspapi(pool, {
       // 38 fixtures — too thin to build a slip. So we walk the preference
       // list until a book yields a real pool, one request per extra book,
       // and record what each book actually returned.
-      const candidates = [...BOOKMAKER_PREFERENCE.filter(s => available.includes(s)),
-        ...available.filter(s => !BOOKMAKER_PREFERENCE.includes(s))].slice(0, 3);
+      // Yesterday's winner goes first. SportyBet stays top of the
+      // preference list, but paying a request every morning to rediscover
+      // that it priced two games isn't judicious; if the remembered book
+      // ever goes thin, the walk re-checks the rest in preference order.
+      const ordered = [...BOOKMAKER_PREFERENCE.filter(s => available.includes(s)),
+        ...available.filter(s => !BOOKMAKER_PREFERENCE.includes(s))];
+      const remembered = state.bookmaker && available.includes(state.bookmaker)
+        && Number(state.lastSync?.legsStored || 0) >= 20 ? state.bookmaker : null;
+      const candidates = [...new Set([remembered, ...ordered].filter(Boolean))].slice(0, 3);
       let legs = [];
       for (const candidate of candidates) {
         const odds = await call('/odds-by-tournaments',
