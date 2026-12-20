@@ -35,6 +35,7 @@ import { analyzeFade, snapshotAsset, limitPerWindow, settleExact,
   FADE_1M_TIERS, FADE_1M_SETUP_IDS, PREVIOUS_5M, REGIME_EVIDENCE,
   BREAK_EVEN, ASSUMED_PAYOUT, tierView } from './binary-analysis.js';
 import { fetchTrades, subminuteReadings, confirmationFor } from './binary-subminute.js';
+import { fundamentals as loadFundamentals, assetFundamentals, newsStateFor, volatilityState } from './binary-fundamentals.js';
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
@@ -150,6 +151,13 @@ async function createBinaryTablesOnce(db) {
     'shadow BOOLEAN NOT NULL DEFAULT FALSE',
     'subminute JSON DEFAULT NULL',
     'confirmation VARCHAR(16) DEFAULT NULL',
+    'fundamentals JSON DEFAULT NULL',
+    'vol_state VARCHAR(16) DEFAULT NULL',
+    'fng_value INT DEFAULT NULL',
+    'fng_band VARCHAR(16) DEFAULT NULL',
+    'news_intensity VARCHAR(12) DEFAULT NULL',
+    'flag_fng_improving BOOLEAN DEFAULT NULL',
+    'flag_vol_above15 BOOLEAN DEFAULT NULL',
   ]) {
     try { await db.query(`ALTER TABLE binary_signals ADD COLUMN ${column}`); }
     catch (error) { if (!/duplicate|exists/i.test(error.message || '')) throw error; }
@@ -377,6 +385,7 @@ export async function latestBinaryAutomation(db) {
     summary: decode(row.summary) };
 }
 
+export const FUNDAMENTALS_NOTE = 'Backtested over all 7,226 signals in 120 days: Fear & Greed level is flat (extreme fear 55.7% vs greed 55.9%, p=0.93), volatility buckets flip sign between periods, and every gate that helped holdout failed in train while cutting a third to nine-tenths of the feed. So fundamentals are context plus a shadow A/B, not a gate. Two pre-registered flags are logged for fresh data — Fear & Greed up 10+ in 7 days, and volRatio above 1.5 in Tiers 1–2 — and news has no honest free historical backtest, so its record starts now (docs/binary-fundamentals.md).';
 const sleepReal = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const watTime = ms => new Intl.DateTimeFormat('en-GB',
@@ -477,13 +486,21 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     });
   }
 
+  // Fundamentals never sit on the signalling path: quiet minutes refresh
+  // the 10-minute cache, boundary cycles only read the cached row, because
+  // the 15s emission cutoff is worth more than a fresher headline.
+  const fundCache = await loadFundamentals(pool,
+    { fetcher, now, refresh: target == null }).catch(() => null);
   for (const asset of assets) {
+    asset.fundamentals = assetFundamentals(fundCache, asset.pair, asset.volRatio, now());
     asset.subminute = subminuteReadings(tradesByPair.get(asset.pair) || [], referenceSec);
     if (asset.signal) {
       asset.signal.confirmation = confirmationFor(asset.subminute, asset.signal.direction);
       asset.signal.subminute = asset.subminute;
       asset.signal.reasons = [...asset.signal.reasons,
-        `15s/30s confirmation (real Coinbase trades, logged for A/B — it doesn't gate the signal): ${asset.signal.confirmation.label}`];
+        `15s/30s confirmation (real Coinbase trades, logged for A/B — it doesn't gate the signal): ${asset.signal.confirmation.label}`,
+        ...(asset.fundamentals ? [`Fundamentals (context, logged for A/B — the backtest hasn't earned it a gate): ${asset.fundamentals.contextLine}.`] : [])];
+      asset.signal.fundamentals = asset.fundamentals;
     }
   }
 
@@ -528,13 +545,20 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
         `INSERT IGNORE INTO binary_signals
          (asset, direction, entry_price, confidence, reasons, window_start, created_at,
           expires_at, setup, calibrated_probability, entry_delay_seconds, rsi, vol_ratio,
-          tier, regime, regime_direction, shadow, subminute, confirmation)
-         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          tier, regime, regime_direction, shadow, subminute, confirmation, fundamentals, vol_state, fng_value, fng_band, news_intensity, flag_fng_improving, flag_vol_above15)
+         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [asset.pair, asset.signal.direction, asset.price, asset.signal.confidence,
          JSON.stringify(asset.signal.reasons), entryAt, expiresAt,
          asset.signal.setup, asset.signal.probability, delay, asset.rsi, asset.volRatio,
          asset.signal.tier, asset.signal.regime, asset.signal.regimeDirection, shadow ? 1 : 0,
-         JSON.stringify(asset.subminute), asset.signal.confirmation?.state || 'no-data']);
+         JSON.stringify(asset.subminute), asset.signal.confirmation?.state || 'no-data',
+         asset.fundamentals ? JSON.stringify(asset.fundamentals) : null,
+         asset.fundamentals?.volatility.state || null,
+         asset.fundamentals?.fearGreed?.value ?? null,
+         asset.fundamentals?.fearGreed?.band || null,
+         asset.fundamentals?.news.intensity || null,
+         asset.fundamentals ? (asset.fundamentals.shadowFlags.fngImproving10 ? 1 : 0) : null,
+         asset.fundamentals ? (asset.fundamentals.shadowFlags.volAbove15 ? 1 : 0) : null]);
       asset.signal.entryAt = entryAt.toISOString();
       asset.signal.expiresAt = expiresAt.toISOString();
       asset.signal.shadow = shadow;
@@ -552,7 +576,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
           rsi: asset.rsi, volRatio: asset.volRatio,
           entryAt: entryAt.toISOString(), expiresAt: expiresAt.toISOString(),
           entryDelaySeconds: delay, subminute: asset.subminute,
-          confirmation: asset.signal.confirmation, telegramSent: delivery.sent,
+          confirmation: asset.signal.confirmation, fundamentals: asset.fundamentals, telegramSent: delivery.sent,
           telegramAttempted: delivery.attempted, telegramErrors: delivery.errors });
       }
     }
@@ -613,7 +637,13 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
       regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null,
       subminute: a.subminute ?? null })),
-    setups: [...FADE_1M_SETUP_IDS], assets };
+    setups: [...FADE_1M_SETUP_IDS], assets,
+    fundamentals: fundCache && { fetchedAt: fundCache.fetchedAt,
+      cacheAgeSeconds: fundCache.cacheAgeSeconds ?? null,
+      fearGreed: fundCache.fearGreed, sources: fundCache.sources,
+      market: (() => { const news = newsStateFor(fundCache.headlines, { nowMs: now() });
+        return { news, volatility: volatilityState({ news, fearGreed: fundCache.fearGreed }) }; })(),
+      headlines: (fundCache.headlines || []).slice(0, 25) } };
   try {
     await pool.execute(
       `INSERT INTO binary_automation_runs
@@ -656,7 +686,7 @@ export function tallyRows(rows) {
 export async function binaryPublicStats(pool, { now = Date.now } = {}) {
   await createBinaryTables(pool);
   const [settledRows] = await pool.execute(
-    `SELECT asset, direction, result, setup, shadow, confirmation, expires_at
+    `SELECT asset, direction, result, setup, shadow, confirmation, expires_at, vol_state, fng_band, news_intensity, flag_fng_improving, flag_vol_above15
      FROM binary_signals WHERE setup IS NOT NULL AND result IS NOT NULL
      ORDER BY expires_at DESC`);
   const [pendingRows] = await pool.execute(
@@ -690,6 +720,15 @@ export async function binaryPublicStats(pool, { now = Date.now } = {}) {
     tiers,
     byTier: Object.fromEntries(tiers.map(t => [t.id, t.live])),
     byConfirmation: byConfirmation(settled),
+    fundamentals: {
+      byVolState: Object.fromEntries(['calm','elevated','event-driven','unknown'].map(k => [k, tallyRows(settled.filter(r => (r.vol_state || 'unknown') === k))])),
+      byFearGreed: Object.fromEntries(['extreme-fear','fear','neutral','greed','extreme-greed','unknown'].map(k => [k, tallyRows(settled.filter(r => (r.fng_band || 'unknown') === k))])),
+      byNewsIntensity: Object.fromEntries(['quiet','normal','busy','event','unknown'].map(k => [k, tallyRows(settled.filter(r => (r.news_intensity || 'unknown') === k))])),
+      shadowFlags: { fngImproving10: tallyRows(settled.filter(r => Number(r.flag_fng_improving) === 1)),
+        fngNotImproving: tallyRows(settled.filter(r => r.flag_fng_improving != null && Number(r.flag_fng_improving) === 0)),
+        volAbove15Tiers12: tallyRows(settled.filter(r => Number(r.flag_vol_above15) === 1 && r.setup !== 'fade-1m-t3')),
+        volAtOrBelow15Tiers12: tallyRows(settled.filter(r => r.flag_vol_above15 != null && Number(r.flag_vol_above15) === 0 && r.setup !== 'fade-1m-t3')) },
+      note: FUNDAMENTALS_NOTE },
     last10: performance(settled, 10),
     previous5m: tallyRows(previous),
     note: 'Live record of the 1-minute tiers since the rebuild, shadow signals included in the headline tallies and settled against the exact Coinbase candle that closes 60 seconds after entry. Units assume flat 1-unit stakes at 80% payout, so break-even is 55.6%. This measures spot; an OTC platform quote is a different price, and a few dozen trades can look broken or brilliant by chance alone.',
@@ -707,11 +746,11 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
     `SELECT asset, direction, entry_price, exit_price, confidence, reasons,
             window_start, created_at, expires_at, result, setup,
             calibrated_probability, entry_delay_seconds, rsi, vol_ratio,
-            tier, regime, regime_direction, shadow, subminute, confirmation
+            tier, regime, regime_direction, shadow, subminute, confirmation, fundamentals, vol_state, fng_value, fng_band, news_intensity
      FROM binary_signals WHERE setup IS NOT NULL
      ORDER BY window_start DESC LIMIT 30`);
   const [settledRows] = await pool.execute(
-    `SELECT asset, direction, result, setup, shadow, confirmation FROM binary_signals
+    `SELECT asset, direction, result, setup, shadow, confirmation, vol_state, fng_band, news_intensity FROM binary_signals
      WHERE setup IS NOT NULL AND result IS NOT NULL ORDER BY expires_at DESC`);
   const all = Array.isArray(settledRows) ? settledRows : [];
   // Live stats judge the 1-minute tiers only. The previous 5-minute fade
@@ -747,10 +786,12 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
       pair: a.pair, kind: a.kind, price: null, rsi: null, volRatio: null,
       regime: null, signal: null,
       reason: 'NO TRADE — no minute cycle has run under the 1-minute engine yet. The next minute will fill in the regime.' })),
+    fundamentals: latest?.summary?.fundamentals || null,
+    fundamentalsNote: FUNDAMENTALS_NOTE,
     platforms: ['Pocket Option', 'Binomo'],
     history: (Array.isArray(history) ? history : []).map(h => {
       const tier = tierOf(h.setup);
-      return { ...h, reasons: decode(h.reasons), subminute: decode(h.subminute), shadow: Boolean(Number(h.shadow)),
+      return { ...h, reasons: decode(h.reasons), subminute: decode(h.subminute), fundamentals: decode(h.fundamentals), shadow: Boolean(Number(h.shadow)),
         tier: tier?.tier ?? null, tierName: tier?.name ?? null, indicator: tier?.indicator ?? null, confidencePercent: tier?.measured.winRate ?? null,
         previous5m: h.setup === PREVIOUS_5M.id,
         setupLabel: tier ? `Tier ${tier.tier} ${tier.name} · 1-minute`
@@ -762,6 +803,9 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
       byDirection: group('direction'),
       byConfirmation: Object.fromEntries(['confirmed','partial','unconfirmed','no-data']
         .map(state => [state, tallyRows(settled.filter(r => (r.confirmation || 'no-data') === state))])),
+      byVolState: Object.fromEntries(['calm','elevated','event-driven','unknown'].map(k => [k, tallyRows(settled.filter(r => (r.vol_state || 'unknown') === k))])),
+      byFearGreed: Object.fromEntries(['extreme-fear','fear','neutral','greed','extreme-greed','unknown'].map(k => [k, tallyRows(settled.filter(r => (r.fng_band || 'unknown') === k))])),
+      byNewsIntensity: Object.fromEntries(['quiet','normal','busy','event','unknown'].map(k => [k, tallyRows(settled.filter(r => (r.news_intensity || 'unknown') === k))])),
       confirmationNote: 'Shadow A/B for 15s/30s confirmation: every signal logs whether the real sub-minute candles into the boundary already moved in its direction (confirmed = both, partial = one, unconfirmed = neither). The state never gates a signal until a few hundred settled trades per state say it should.',
       byTier: Object.fromEntries(tiers.map(t => [t.id, t.live])),
       previous5m: tallyRows(previous),
@@ -799,6 +843,7 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
     stored: summary?.stored || [], settledCount: summary?.settledCount || 0,
     waiting: summary?.waiting || [],
     telegramRetries: summary?.telegramRetries || [],
+    fundamentals: summary?.fundamentals || null,
     ...(note ? { note } : {}) });
   if (!claim.affectedRows) {
     const latest = await latestBinaryAutomation(pool).catch(() => null);
