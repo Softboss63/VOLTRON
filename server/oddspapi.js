@@ -28,7 +28,7 @@
 //
 // The key lives only in process.env.ODDSPAPI_KEY (Vercel Production, added
 // by Franklin). It is never logged, stored, or put in an error message.
-import { buildDailySlips, buildBridgeTicket, SLIP_PROFILES } from './bridge.js';
+import { buildDailySlips, buildBridgeTicket, buildOddsLadder, SLIP_PROFILES } from './bridge.js';
 
 export const ODDSPAPI_BASE = 'https://api.oddspapi.io/v4';
 export const ODDSPAPI_SOCCER_ID = 10; // docs: sportId 10 = Soccer
@@ -484,7 +484,7 @@ export async function dailySelections(pool, { bridge, now = Date.now(), configur
       if (slips.length) {
         const missing = SLIP_PROFILES.filter(p => !slips.some(s => s.id === p.id)).map(p => p.label);
         return { oddspapi: status, selections: {
-          slips, ticket: buildBridgeTicket(legs, { now }),
+          slips, ladder: buildOddsLadder(legs, { now }), ticket: buildBridgeTicket(legs, { now }),
           legsConsidered: legs.length,
           leagues: [...new Set(legs.map(l => l.league))],
           fetchedAt: status.lastSyncAt,

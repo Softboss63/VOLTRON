@@ -160,3 +160,43 @@ test('daily slips: thin day shows what exists and says why', () => {
   assert.equal(slips.length, 1);
   assert.match(note, /No .* slip today/);
 });
+
+test('odds ladder reaches tiers honestly and refuses to fake the rest', async () => {
+  const { buildOddsLadder } = await import('./bridge.js');
+  const now = Date.parse('2026-12-20T09:00:00Z');
+  const leg = (i, odds, hours = 5, market = 'totals') => ({
+    fixtureId: 'f' + i, sport: 'soccer', league: 'Test League', home: 'Home ' + i, away: 'Away ' + i,
+    kickoff: new Date(now + hours * 3600000).toISOString(), kind: 'prematch', market,
+    label: 'Over 2.5 goals', odds, probability: Number((92 / odds).toFixed(2)) });
+  // 25 games today at 1.6: 25 legs reach far past 1000 (1.6^15 ~ 1153).
+  const pool = Array.from({ length: 25 }, (_, i) => leg(i, 1.6, 3 + i % 8));
+  pool.push(leg(99, 3.5)); // too long a leg: never used
+  pool.push({ ...leg(98, 1.6), kind: 'live' }); // live never mixes in
+  const ladder = buildOddsLadder(pool, { now });
+  assert.deepEqual(ladder.map(t => t.target), [5, 10, 20, 50, 100, 250, 500, 1000]);
+  for (const tier of ladder) {
+    assert.ok(!tier.unavailable, tier.label);
+    assert.ok(tier.combinedOdds >= tier.target, `${tier.label} got ${tier.combinedOdds}`);
+    assert.ok(tier.combinedOdds < tier.target * 1.7, `${tier.label} overshot to ${tier.combinedOdds}`);
+    assert.equal(new Set(tier.legs.map(l => l.fixtureId)).size, tier.legs.length, 'one leg per game');
+    assert.ok(tier.legs.every(l => l.kind === 'prematch' && l.odds <= 2.2));
+    assert.equal(tier.bookingCode, null);
+    assert.equal(tier.window, 'Today (Africa/Lagos)');
+    const p = tier.legs.reduce((a, l) => a * l.probability / 100, 1) * 100;
+    assert.ok(Math.abs(tier.ticketProbability - Number(p.toPrecision(3))) < 1e-9);
+    assert.match(tier.copyText, /enter manually/);
+  }
+  assert.ok(ladder.at(-1).ticketProbability < 0.2, '1000 odds must read as a long shot');
+  assert.ok(ladder.at(-1).longShot);
+  // Thin day: 6 games can't reach the big tiers, and the ladder says so.
+  const thin = buildOddsLadder(pool.slice(0, 6), { now });
+  assert.ok(!thin[0].unavailable);
+  assert.ok(thin.at(-1).unavailable);
+  assert.match(thin.at(-1).reason, /only reaches/);
+  // Today can't, the week can: the window label must admit it.
+  const spread = buildOddsLadder(
+    [...Array.from({ length: 6 }, (_, i) => leg(i, 1.6, 4)),
+     ...Array.from({ length: 14 }, (_, i) => leg(20 + i, 1.6, 72 + i))], { now });
+  assert.equal(spread[0].window, 'Today (Africa/Lagos)');
+  assert.equal(spread.at(-1).window, 'Next 7 days');
+});

@@ -392,6 +392,50 @@ function BridgeSelections() {
               </li>)}
             </ul>
           </div>)}
+          <OddsLadder ladder={data.selections.ladder} copied={copied} onCopy={copy}/>
         </>}
+  </div>;
+}
+
+const ticketChance = p => p >= 1 ? p.toFixed(1) + '%' : p >= 0.01 ? p.toFixed(2) + '%'
+  : 'about 1 in ' + Math.round(100 / p).toLocaleString('en-NG');
+
+function OddsLadder({ ladder, copied, onCopy }) {
+  const [open, setOpen] = useState(null);
+  if (!Array.isArray(ladder) || !ladder.length) return null;
+  return <div className="odds-ladder">
+    <div className="auto-line"><strong>Tickets by odds — 5 to 1000</strong>
+      <span className="ticket-status status-pending">Manual entry · no booking code</span></div>
+    <p className="accounting-hint">Each ticket is built from the strongest legs in the stored pool under the same rules — no straight home/away, one leg per game, pre-match only, today first. A booking code only exists when SportyBet's own system creates it, so these are selections you copy and enter yourself; SportyBet's odds will differ slightly. The chance shown is the whole ticket's, from the market's own estimates — the big tiers are long shots, not plans.</p>
+    <ul className="ladder-tiers">
+      {ladder.map(tier => tier.unavailable
+        ? <li key={tier.target} className="ladder-tier ladder-unavailable">
+            <div className="auto-line"><strong>{tier.label}</strong>
+              <span className="ticket-status status-void">Not reachable today</span></div>
+            <p className="accounting-hint">{tier.reason}</p>
+          </li>
+        : <li key={tier.target} className="ladder-tier">
+            <div className="auto-line">
+              <strong>{tier.label} · combined {tier.combinedOdds.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</strong>
+              {tier.longShot && <span className="ticket-status status-pending">Long shot</span>}
+              <span className="ladder-actions">
+                <button type="button" className="outline-button" aria-expanded={open === tier.target}
+                  onClick={() => setOpen(open === tier.target ? null : tier.target)}>
+                  {open === tier.target ? 'Hide games' : `Show ${tier.legs.length} games`}</button>
+                <button type="button" className="outline-button"
+                  onClick={() => onCopy({ ...tier, id: 'ladder-' + tier.target })}>
+                  {copied === 'ladder-' + tier.target ? 'Copied ✓' : 'Copy selections'}</button>
+              </span>
+            </div>
+            <p className="accounting-hint">{tier.legs.length} games, all pre-match · {tier.window} · market estimates put the whole ticket at {ticketChance(tier.ticketProbability)}.</p>
+            {open === tier.target && <ul className="auto-staking-attempts">
+              {tier.legs.map(leg => <li key={leg.fixtureId + leg.label}>
+                <span><strong>{leg.home} vs {leg.away}</strong> · {leg.league}<br/>
+                <small>{leg.label} · {leg.probability.toFixed(1)}% market estimate · {kickoffTime(leg.kickoff)}</small></span>
+                <span className="auto-history-stake">{leg.odds.toFixed(2)}</span>
+              </li>)}
+            </ul>}
+          </li>)}
+    </ul>
   </div>;
 }
