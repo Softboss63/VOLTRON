@@ -638,6 +638,64 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     nextBoundaryAt: summary.nextBoundaryAt, enabledUsers, regimes: summary.regimes };
 }
 
+// One tally shape for the page and the public stats, so the two can't drift.
+export function tallyRows(rows) {
+  const won = rows.filter(r => r.result === 'won').length;
+  const lost = rows.filter(r => r.result === 'lost').length;
+  const draws = rows.filter(r => r.result === 'draw').length;
+  const winRate = won + lost ? Number((won / (won + lost) * 100).toFixed(1)) : null;
+  return { won, lost, draws, n: won + lost, winRate,
+    aboveBreakEven: winRate == null ? null : winRate > BREAK_EVEN * 100,
+    units: Number((won * ASSUMED_PAYOUT - lost).toFixed(2)) };
+}
+
+// Aggregate live record, no account data: anyone can check whether the
+// trader's numbers match its claims without a login. Shadow signals are
+// in the headline tallies (that's the engine's record); `delivered` is
+// the subset that actually went to Telegram while a switch was on.
+export async function binaryPublicStats(pool, { now = Date.now } = {}) {
+  await createBinaryTables(pool);
+  const [settledRows] = await pool.execute(
+    `SELECT asset, direction, result, setup, shadow, confirmation, expires_at
+     FROM binary_signals WHERE setup IS NOT NULL AND result IS NOT NULL
+     ORDER BY expires_at DESC`);
+  const [pendingRows] = await pool.execute(
+    `SELECT setup FROM binary_signals WHERE result IS NULL AND setup IS NOT NULL`);
+  const all = Array.isArray(settledRows) ? settledRows : [];
+  const settled = all.filter(r => FADE_1M_SETUP_IDS.includes(r.setup));
+  const previous = all.filter(r => r.setup === PREVIOUS_5M.id);
+  const delivered = settled.filter(r => !Number(r.shadow));
+  const pending = (Array.isArray(pendingRows) ? pendingRows : [])
+    .filter(r => FADE_1M_SETUP_IDS.includes(r.setup)).length;
+  const byConfirmation = rows => Object.fromEntries(
+    ['confirmed', 'partial', 'unconfirmed', 'no-data']
+      .map(state => [state, tallyRows(rows.filter(r => (r.confirmation || 'no-data') === state))]));
+  const tiers = FADE_1M_TIERS.map(t => ({ tier: t.tier, id: t.id, name: t.name,
+    indicator: t.indicator, confidencePercent: t.measured.winRate,
+    backtest: t.measured,
+    live: tallyRows(settled.filter(r => r.setup === t.id)),
+    delivered: tallyRows(delivered.filter(r => r.setup === t.id)) }));
+  const iso = v => v == null ? null : new Date(v).toISOString();
+  return {
+    generatedAt: new Date(now()).toISOString(),
+    expiryMinutes: EXPIRY_MINUTES,
+    breakEven: Number((BREAK_EVEN * 100).toFixed(1)),
+    assumedPayout: ASSUMED_PAYOUT,
+    since: settled.length ? iso(settled.at(-1).expires_at) : null,
+    latestSettledAt: settled.length ? iso(settled[0].expires_at) : null,
+    pending,
+    overall: tallyRows(settled),
+    delivered: tallyRows(delivered),
+    shadow: tallyRows(settled.filter(r => Number(r.shadow))),
+    tiers,
+    byTier: Object.fromEntries(tiers.map(t => [t.id, t.live])),
+    byConfirmation: byConfirmation(settled),
+    last10: performance(settled, 10),
+    previous5m: tallyRows(previous),
+    note: 'Live record of the 1-minute tiers since the rebuild, shadow signals included in the headline tallies and settled against the exact Coinbase candle that closes 60 seconds after entry. Units assume flat 1-unit stakes at 80% payout, so break-even is 55.6%. This measures spot; an OTC platform quote is a different price, and a few dozen trades can look broken or brilliant by chance alone.',
+  };
+}
+
 // The page's read model. Reads only — no fetches, no signal writes, no
 // settlement, and no settings row created for someone who never touched
 // the switch. The deduped minute cycle writes; the page shows its work.
@@ -661,18 +719,10 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
   // 1-minute record would flatter exactly the number Franklin needs raw.
   const settled = all.filter(r => FADE_1M_SETUP_IDS.includes(r.setup));
   const previous = all.filter(r => r.setup === PREVIOUS_5M.id);
-  const tally = rows => {
-    const won = rows.filter(r => r.result === 'won').length;
-    const lost = rows.filter(r => r.result === 'lost').length;
-    const draws = rows.filter(r => r.result === 'draw').length;
-    return { won, lost, draws, n: won + lost,
-      winRate: won + lost ? Number((won / (won + lost) * 100).toFixed(1)) : null,
-      units: Number((won * ASSUMED_PAYOUT - lost).toFixed(2)) };
-  };
   const group = key => Object.fromEntries(
-    [...new Set(settled.map(r => r[key]))].map(v => [v, tally(settled.filter(r => r[key] === v))]));
+    [...new Set(settled.map(r => r[key]))].map(v => [v, tallyRows(settled.filter(r => r[key] === v))]));
   const tiers = FADE_1M_TIERS.map(t => ({ ...tierView(t),
-    live: tally(settled.filter(r => r.setup === t.id)) }));
+    live: tallyRows(settled.filter(r => r.setup === t.id)) }));
   const nextBoundary = Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS;
   const tierOf = setup => FADE_1M_TIERS.find(t => t.id === setup) || null;
   return {
@@ -708,13 +758,13 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
           : h.setup };
     }),
     last10: performance(settled, 10),
-    live: { overall: tally(settled), byAsset: group('asset'),
+    live: { overall: tallyRows(settled), byAsset: group('asset'),
       byDirection: group('direction'),
       byConfirmation: Object.fromEntries(['confirmed','partial','unconfirmed','no-data']
-        .map(state => [state, tally(settled.filter(r => (r.confirmation || 'no-data') === state))])),
+        .map(state => [state, tallyRows(settled.filter(r => (r.confirmation || 'no-data') === state))])),
       confirmationNote: 'Shadow A/B for 15s/30s confirmation: every signal logs whether the real sub-minute candles into the boundary already moved in its direction (confirmed = both, partial = one, unconfirmed = neither). The state never gates a signal until a few hundred settled trades per state say it should.',
       byTier: Object.fromEntries(tiers.map(t => [t.id, t.live])),
-      previous5m: tally(previous),
+      previous5m: tallyRows(previous),
       note: 'Live record of the 1-minute tiers only, shadow signals included, settled against the exact Coinbase candle that closes 60 seconds after entry. Judge a tier after a few hundred trades, not ten — at a true 57%, the last 10 will often look broken or brilliant by chance alone. This measures spot; your platform\'s OTC quote is a different price.' },
     honesty: { ...REGIME_EVIDENCE,
       target8020: 'An 80% win rate was not reachable at any useful frequency, at 1 minute or 5. The strictest filter combination in 120 days of data hit 80.0% on 15 trades, which is noise. Tier 1 at 57.6% (95% interval 55.1–60.1%, which includes break-even) is the strongest honest number here, and it finished +78 units flat-staked over 120 days with a 35-unit drawdown and a 12-trade losing streak along the way.',
@@ -776,6 +826,9 @@ export function binaryCycleRouter({ pool, telegram = null, fetcher = fetch, now 
     .catch(next);
   router.get('/cycle', handler);
   router.post('/cycle', handler);
+  router.get('/stats', (req, res, next) => binaryPublicStats(pool, { now })
+    .then(stats => { res.set('Cache-Control', 'no-store'); res.json(stats); })
+    .catch(next));
   return router;
 }
 

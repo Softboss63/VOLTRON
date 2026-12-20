@@ -4,7 +4,7 @@ import express from 'express';
 import request from 'supertest';
 import { evaluateAsset, binaryRouter, performance, ensureBinaryDayReset,
   BINARY_DAY_RESET, runBinaryCycle, runThrottledBinaryCycle, binaryCycleRouter,
-  cyclePlan, cycleTarget, fetchCandles, readBinaryState, BINARY_ASSETS,
+  cyclePlan, cycleTarget, fetchCandles, readBinaryState, binaryPublicStats, BINARY_ASSETS,
   EARLY_MS, EMISSION_CUTOFF_MS, DEFAULT_BINARY_SETTINGS } from './binary-trader.js';
 import { analyzeFade, settleExact, limitPerWindow, tierForRsi, FADE_1M_TIERS,
   BREAK_EVEN, expectancyPerUnit } from './binary-analysis.js';
@@ -550,4 +550,22 @@ test('tier indicators: deep green, light green-yellow, yellow, with exact measur
   assert.equal(perf.entries[0].indicator.colorName, 'light green-yellow');
   assert.equal(perf.entries[0].confidencePercent, 54.8);
   assert.equal(DEFAULT_BINARY_SETTINGS.frequentTier, true, 'all tiers in by default once on');
+});
+
+test('public stats aggregate tiers without account data', async () => {
+  const row = (setup,result,shadow=0,confirmation='confirmed')=>({asset:'BTC/USD',direction:'CALL',result,setup,shadow,confirmation,expires_at:new Date('2026-12-20T00:00:00Z')});
+  const pool=fakePool({settled:[
+    row('fade-1m-t1','won'),row('fade-1m-t1','won',0,'partial'),row('fade-1m-t1','lost',1,'unconfirmed'),
+    row('fade-1m-t2','lost',0,null),row('fade-1m-t3','won',1),row('fade-1m-t3','draw'),
+    row('rsi-fade-expanding-vol','won')], pending:[{setup:'fade-1m-t1'}]});
+  const s=await binaryPublicStats(pool,{now:()=>Date.parse('2026-12-20T06:00:00Z')});
+  assert.deepEqual(s.overall,{won:3,lost:2,draws:1,n:5,winRate:60,aboveBreakEven:true,units:0.4});
+  assert.equal(s.delivered.n,3); assert.equal(s.pending,1);
+  assert.equal(s.tiers[0].name,'Strong'); assert.equal(s.tiers[0].live.winRate,66.7);
+  assert.equal(s.byConfirmation['no-data'].n,1);
+  assert.equal(s.previous5m.n,1); assert.equal(s.last10.trades,6);
+  assert.equal(JSON.stringify(s).includes('telegram'),false);
+  const app=express(); app.use('/api/binary',binaryCycleRouter({pool}));
+  const res=await request(app).get('/api/binary/stats');
+  assert.equal(res.status,200); assert.equal(res.body.overall.winRate,60);
 });
