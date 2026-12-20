@@ -323,3 +323,31 @@ test('quarter totals lines stay out — SportyBet doesn\'t offer them', () => {
   assert.ok(!catalogue.some(m => m.marketId === 150));
   assert.ok(catalogue.some(m => m.marketId === 152));
 });
+
+test('the book that priced yesterday goes first, so a normal day is one odds call', async () => {
+  const pool = fakePool();
+  const account = { subscriptions: [{ is_active: true, request_limit: 250, request_count: 0,
+    bookmakers: { sportybet: {}, 'pinnacle+30': {} }, sport_ids: [10] }] };
+  const make = () => {
+    const calls = [];
+    const fetcher = async (url) => {
+      const u = new URL(url);
+      calls.push(u.pathname + (u.searchParams.get('bookmaker') ? `:${u.searchParams.get('bookmaker')}` : ''));
+      const thin = [{ ...oddsFixture(PL[0]), bookmakerOdds: { sportybet: oddsFixture(PL[0]).bookmakerOdds['pinnacle+30'] } }];
+      const body = u.pathname.endsWith('/account') ? account
+        : u.pathname.endsWith('/tournaments') ? TOURNAMENTS
+        : u.pathname.endsWith('/markets') ? MARKETS
+        : u.pathname.endsWith('/fixtures') ? ({ 17: [...PL, FAR], 8: LL }[u.searchParams.get('tournamentId')] || [])
+        : u.searchParams.get('bookmaker') === 'sportybet' ? thin
+        : [...PL, FAR, ...LL].map((f, i) => oddsFixture(f, i % 5));
+      return { ok: true, status: 200, json: async () => body, text: async () => '' };
+    };
+    return { fetcher, calls };
+  };
+  await sync(pool, make().fetcher);
+  const day2 = make();
+  const result = await sync(pool, day2.fetcher, { force: true });
+  assert.equal(result.bookmaker, 'pinnacle+30');
+  assert.equal(result.bookAttempts.length, 1);
+  assert.ok(!day2.calls.some(c => c.includes('sportybet')));
+});
