@@ -74,3 +74,13 @@ with reliable timestamps), so its record starts now, plainly.
 A flat result means no large effect in a sample with essentially one regime
 change — not proof none exists. A two-point conditioning effect would also
 sit inside the unknown spot-versus-OTC gap, still the bigger open question.
+
+## Incident: boundary signals lost on deploy day (2026-12-20)
+
+The signal INSERT gained seven fundamentals columns and seven parameters
+but only six placeholders, so MySQL rejected every boundary signal with
+`ER_WRONG_VALUE_COUNT_ON_ROW` while quiet minutes (no signal, no insert)
+succeeded — the 11:15 and 11:20 WAT boundaries that fired a signal stored
+and sent nothing. The test fake pool now counts INSERT columns, values,
+placeholders and args like the real server, so this class of mismatch
+fails tests instead of production.

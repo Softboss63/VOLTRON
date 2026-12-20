@@ -546,7 +546,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
          (asset, direction, entry_price, confidence, reasons, window_start, created_at,
           expires_at, setup, calibrated_probability, entry_delay_seconds, rsi, vol_ratio,
           tier, regime, regime_direction, shadow, subminute, confirmation, fundamentals, vol_state, fng_value, fng_band, news_intensity, flag_fng_improving, flag_vol_above15)
-         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [asset.pair, asset.signal.direction, asset.price, asset.signal.confidence,
          JSON.stringify(asset.signal.reasons), entryAt, expiresAt,
          asset.signal.setup, asset.signal.probability, delay, asset.rsi, asset.volRatio,
