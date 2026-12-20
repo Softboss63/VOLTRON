@@ -26,6 +26,7 @@ import { cached, redisConfigured } from './cache.js';
 import { createBoardSnapshots } from './board-snapshots.js';
 import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS, sportyBetAutomationEnabled } from './sportybet-sync.js';
 import { bridgeFixtures, bridgeSelections, bridgeConfigured, mergeBridgeBoard } from './bridge.js';
+import { dailySelections, syncOddspapi, loadOddspapiState, oddspapiStatus } from './oddspapi.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -187,7 +188,9 @@ app.get('/api/health', wrap(async (_req, res) => {
   const binaryAutomation = await cached('health:db:binary-automation',
     { ttlSeconds: 30, staleSeconds: 30 }, () => latestBinaryAutomation(pool))
     .catch(() => null);
-  res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory', sportyBetAutomationEnabled: sportyBetAutomationEnabled(), binaryReset, binaryAutomation });
+  const oddspapi = await cached('health:db:oddspapi', { ttlSeconds: 30, staleSeconds: 30 },
+    async () => oddspapiStatus(await loadOddspapiState(pool))).catch(() => null);
+  res.json({ ok: true, database: 'connected', cache: redisConfigured() ? 'redis' : 'memory', sportyBetAutomationEnabled: sportyBetAutomationEnabled(), binaryReset, binaryAutomation, oddspapi });
 }));
 app.get('/api/providers', (_req, res) => res.json({ football: { name: 'API-Football', configured: footballConfigured() }, upcoming: 'SportyBet available fixtures', live: 'SportyBet in-play fixtures' }));
 const withSync = board => ({ ...board, syncIntervalSeconds: SYNC_SECONDS,
@@ -199,9 +202,22 @@ app.get('/api/fixtures', wrap(async (req, res) => {
 app.get('/api/bridge', wrap(async (_req, res) => {
   res.set('Cache-Control', 'public, max-age=300, s-maxage=600');
   const configured = bridgeConfigured();
-  res.json({ configured,
-    selections: configured.selections ? await bridgeSelections() : null,
-    note: 'Free licensed-API bridge while official SportyBet access is pursued. Selections only, no booking code.' });
+  // Slips read OddsPapi fixtures from the database when they're fresh; this
+  // route never calls OddsPapi itself. The bridge stays as the labelled
+  // fallback until the key lands and whenever stored data goes stale.
+  const { selections, oddspapi } = await dailySelections(pool,
+    { bridge: configured.selections ? () => bridgeSelections() : null });
+  res.json({ configured: { ...configured, selections: configured.selections || Boolean(selections) },
+    selections, oddspapi,
+    note: 'Daily slips from stored OddsPapi fixtures, with the free licensed-API bridge as fallback, while official SportyBet access is pursued. Selections only, no booking code.' });
+}));
+// The only route that spends OddsPapi quota, and it refuses to run more
+// than once a day however often it's poked. Public like the binary cycle
+// so a scheduler can drive it; the response carries counts, never the key.
+app.get('/api/oddspapi/sync', rateLimit({ windowMs: 60000, limit: 6,
+  message: { error: 'Too many sync attempts. Try again in a minute.' } }), wrap(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(await syncOddspapi(pool));
 }));
 app.get('/api/fixtures/live', wrap(async (_req, res) => {
   res.set('Cache-Control', 'public, max-age=60, s-maxage=120, stale-while-revalidate=600');

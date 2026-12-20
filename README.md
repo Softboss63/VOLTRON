@@ -124,7 +124,8 @@ again the moment it succeeds.
 | Env var | Source | Free limits | How Voltron uses it |
 | --- | --- | --- | --- |
 | `FOOTBALL_DATA_TOKEN` | https://www.football-data.org/client/register | 12 competitions, 10 calls/min, delayed scores, no odds | Current fixtures when the SportyBet board is stale (>30 min) or missing, cached 15 min, labelled as bridge/delayed |
-| `ODDS_API_KEY` | https://the-odds-api.com/ | 500 credits/month; 1 credit per market per region | Spreads+totals for Premier League, La Liga, Serie A, Bundesliga, Championship and NBA (6 leagues x 2 markets = 12 credits a refresh), 20-hour cache = ~1.2 refreshes/day, ~14.4 credits/day, ~432/month inside the 500 free quota |
+| `ODDS_API_KEY` | https://the-odds-api.com/ | 500 credits/month; 1 credit per market per region | Spreads+totals for Premier League, La Liga, Serie A, Bundesliga, Championship and NBA (6 leagues x 2 markets = 12 credits a refresh), 20-hour cache = ~1.2 refreshes/day, ~14.4 credits/day, ~432/month inside the 500 free quota. Now the labelled fallback behind OddsPapi |
+| `ODDSPAPI_KEY` | https://oddspapi.io/ | 250 requests/month; 1 call = 1 request, errors count, `/account` unmetered | Primary daily fixtures: one sync a day (fixtures per league + one batched `/odds-by-tournaments` call = at most 6 requests, worst month 188/250) stores fixtures and totals/BTTS/double-chance odds in TiDB, and slips read only the database. See `docs/oddspapi-daily-fixtures.md` |
 
 Add both in Vercel (project Settings -> Environment Variables, Production)
 and redeploy, or wait for the next deploy. GitHub secrets are not needed:
