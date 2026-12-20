@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import './accounting.css';
 import PanelBoundary from './PanelBoundary.jsx';
 import { journeyStyles, journeyStages, suggestedUnit } from './stake.js';
 import { request } from './request.js';

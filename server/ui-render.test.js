@@ -41,3 +41,22 @@ test('history survives refresh with legacy and incomplete saved records', async 
   // No manual settlement controls: tickets settle automatically.
   assert.doesNotMatch(page, /Auto-settle|settle-btn|>Won<|>Lost</);
 });
+
+test('bookings styles do not depend on visiting Accounting first, and only the page header is a hero', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const [main, accounting, bookings] = await Promise.all([
+    readFile(new URL('../src/main.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/Accounting.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/bookings.css', import.meta.url), 'utf8'),
+  ]);
+  // Bookings (and the Binary Trader) use accounting-panel/table/hint classes.
+  // Those styles must ship with the entry bundle, not the lazy Accounting
+  // chunk, or opening Bookings first renders an unstyled page.
+  assert.match(main, /import '\.\/accounting\.css';/);
+  assert.doesNotMatch(accounting, /accounting\.css/);
+  // Slip and panel headers are .auto-line:first-child inside their own cards.
+  // The hero selector must stay scoped to the page header, or every slip
+  // title gets painted near-black on dark green.
+  assert.match(bookings, /\.auto-mode > \.auto-line:first-child \{/);
+  assert.doesNotMatch(bookings, /\.auto-mode \.auto-line:first-child/);
+});

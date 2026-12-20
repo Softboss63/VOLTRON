@@ -3,19 +3,23 @@
 .auto-mode { display: grid; gap: 20px; padding: 0; overflow: hidden; }
 .auto-mode > * { margin-inline: 28px; }
 .auto-mode > *:last-child { margin-bottom: 28px; }
-.auto-mode .auto-line:first-child {
+/* Direct child only: slip and panel headers are also .auto-line:first-child
+   inside their own cards, and the unscoped selector painted every one of
+   them as a dark-green hero with near-black titles on top. */
+.auto-mode > .auto-line:first-child {
   margin: 0; padding: 28px; align-items: center;
   background: radial-gradient(ellipse at 92% 0%, rgba(205,246,92,.25), transparent 42%),
     linear-gradient(115deg, #064b35, #0c6b4c);
   color: #f5faf6;
 }
+.auto-mode > .auto-line:first-child h2 { color: #f5faf6; }
 .auto-mode h2 { font: 700 28px/1.1 'Space Grotesk', sans-serif; letter-spacing: -.02em; margin: 0; }
 .auto-mode h2::after {
   content: 'Multi-game tickets · minimum 3.00 combined odds · settled automatically';
   display: block; margin-top: 8px;
   font: 500 13px/1.4 'DM Sans', sans-serif; letter-spacing: 0; color: #b9d8c6;
 }
-.auto-mode .auto-line:first-child .outline-button {
+.auto-mode > .auto-line:first-child .outline-button {
   background: #cdf65c; border-color: transparent; color: #064b35;
   font-weight: 700; padding: 10px 22px; border-radius: 99px; font-size: 14px;
 }
@@ -87,7 +91,7 @@
 }
 @media (max-width: 720px) {
   .auto-mode > * { margin-inline: 18px; }
-  .auto-mode .auto-line:first-child { padding: 22px 18px; }
+  .auto-mode > .auto-line:first-child { padding: 22px 18px; }
   .auto-mode h2 { font-size: 23px; }
   .telegram-connect { grid-template-columns: 1fr auto; }
   .auto-mode > p[role=status] [role=timer] { margin-left: 0; }
@@ -95,3 +99,21 @@
 
 .daily-slip { border-top: 1px solid var(--border, #e5e7eb); padding: 1rem 0 .25rem; margin-top: 1rem; }
 .daily-slip:first-of-type { border-top: 0; }
+
+/* Daily slips: title and copy action on one row, odds in their own column. */
+.bridge-selections > .auto-line { justify-content: space-between; }
+.daily-slip { display: grid; gap: 10px; }
+.daily-slip > .auto-line { justify-content: space-between; }
+.daily-slip > .auto-line strong { font-size: 16px; }
+.daily-slip .auto-staking-attempts li { flex-wrap: nowrap; }
+.daily-slip .auto-staking-attempts li > span:first-child { min-width: 0; }
+.daily-slip .auto-history-stake { margin-left: auto; font-size: 15px; color: #075b3e; }
+@media (max-width: 520px) {
+  .daily-slip .auto-staking-attempts li { align-items: flex-start; }
+}
+
+/* History fits the panel instead of pushing Actions off the right edge. */
+.auto-history-table { min-width: 0; }
+.auto-history-table td { white-space: normal; }
+.auto-history-table td.auto-history-games { min-width: 200px; }
+.auto-history-table td:last-child { min-width: 0; }
