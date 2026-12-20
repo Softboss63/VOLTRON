@@ -191,6 +191,25 @@ function fakePool({ pending = [], history = [], settled = [], runs = [],
     async query() { return [[]]; },
     async execute(sql, args = []) {
       if (/^\s*(INSERT|UPDATE|DELETE)/.test(sql)) state.writes.push(sql.slice(0, 70));
+      // MySQL rejects an INSERT whose column and value counts differ
+      // (ER_WRONG_VALUE_COUNT_ON_ROW) — the fundamentals columns shipped
+      // one placeholder short and every boundary signal died on it while
+      // this fake happily stored the row. Count like the real server.
+      const insert = sql.match(/INSERT(?: IGNORE)? INTO \w+\s*\(([^)]*)\)\s*VALUES\s*\(/);
+      if (insert) {
+        let depth = 1, values = 1, placeholders = 0;
+        for (let i = insert.index + insert[0].length; i < sql.length && depth; i++) {
+          if (sql[i] === '(') depth++;
+          else if (sql[i] === ')') depth--;
+          else if (depth === 1 && sql[i] === ',') values++;
+          else if (sql[i] === '?') placeholders++;
+        }
+        const columns = insert[1].split(',').length;
+        if (values !== columns || placeholders !== args.length)
+          throw Object.assign(new Error(
+            `Column count doesn't match value count: ${columns} columns, ${values} values, ${placeholders} placeholders, ${args.length} args`),
+            { code: 'ER_WRONG_VALUE_COUNT_ON_ROW' });
+      }
       if (sql.includes('FROM binary_signal_resets'))
         return [[{ lagos_date: '2026-12-18', deleted_count: 0, remaining_today_count: 0, reset_at: '2026-12-18 07:55:00.000' }]];
       if (sql.includes('INSERT IGNORE INTO binary_cycle_claims')) {
