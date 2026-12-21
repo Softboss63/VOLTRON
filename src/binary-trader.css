@@ -90,3 +90,26 @@
 .binary-news-impact.high { background:#922c24; color:#fff; }
 .binary-news-impact.medium { background:#fdf0e4; color:#8a5416; }
 .binary-fund-line { font-size:13px; margin:10px 0 0; padding:8px 11px; border-radius:10px; background:rgba(20,112,94,.07); }
+
+/* Forex shadow: same design system as crypto, visibly its own engine.
+   The state chip does the talking — awaiting feed, closed, rollover or
+   proving itself — so honesty never looks like an empty section. */
+.forex-shadow { margin:18px 0; }
+.forex-state { flex:none; border-radius:999px; padding:4px 12px; font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:.5px; background:#eceff0; color:#5b6b72; border:1px solid var(--line,#dfe6e8); }
+.forex-state.state-active { background:#eaf4d7; border-color:#b9d189; color:#3f6212; }
+.forex-state.state-rollover { background:#fdf0e4; border-color:#f0cfa8; color:#8a5416; }
+.forex-feed-note { margin:12px 0 0; padding:10px 12px; border-radius:10px; background:rgba(20,112,94,.07); font-size:14px; }
+.forex-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:14px; margin:14px 0; }
+.forex-pair { border:1px solid var(--line,#dfe6e8); border-radius:12px; padding:14px; min-width:0; }
+.forex-pair .binary-tier-rate small { display:block; margin-top:2px; }
+.forex-pair.call .binary-direction { color:#14705e; }
+.forex-pair.put .binary-direction { color:#922c24; }
+.forex-promotion { border-top:1px solid var(--line,#dfe6e8); padding-top:14px; margin-top:4px; }
+.forex-progress { height:10px; border-radius:999px; background:#eceff0; overflow:hidden; margin:10px 0; }
+.forex-progress span { display:block; height:100%; background:#14705e; border-radius:999px; min-width:0; transition:width .3s ease; }
+.forex-history { margin-top:10px; }
+@media (max-width: 560px) {
+  .forex-shadow .binary-line { flex-wrap:wrap; }
+  .forex-grid { grid-template-columns:1fr; }
+}
+@media (prefers-reduced-motion: reduce) { .forex-progress span { transition:none; } }

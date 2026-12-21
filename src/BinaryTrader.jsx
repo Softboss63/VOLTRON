@@ -53,6 +53,112 @@ const RecordTable = ({ title, entries }) => {
       <td className="num">{t.n}</td><td className={`num ${t.units > 0 ? 'net-up' : t.units < 0 ? 'net-down' : ''}`}>{units(t.units)}</td></tr>)}</tbody></table></div>;
 };
 
+// Forex runs as its own shadow engine beside crypto: two pairs, Strong
+// only, their own measured labels, and a promotion bar that advises rather
+// than switches anything on. Every state — awaiting feed, market closed,
+// rollover, live shadow — renders deliberately, because an empty-looking
+// section reads as broken even when it's being honest.
+const fxPrice = (value, digits) => value == null ? '—' : Number(value).toFixed(digits);
+export function ForexSection({ forex, now = Date.now() }) {
+  if (!forex) return null;
+  const stateLabel = { 'awaiting-feed': 'Awaiting data feed', closed: 'Market closed',
+    rollover: 'Daily rollover', active: 'Shadow — proving itself' }[forex.state] || forex.state;
+  const p = forex.promotion;
+  const progress = Math.min(100, p.settled / p.needed * 100);
+  return <section aria-label="Forex shadow signals" className="binary-card forex-shadow">
+    <div className="binary-line">
+      <h2>Forex — shadow, proving itself</h2>
+      <span className={`forex-state state-${forex.state}`}>{stateLabel}</span>
+    </div>
+    <p className="accounting-hint">
+      Two pairs earned a trial and the rest didn't, so this isn't crypto's tiers on forex pairs.
+      GBP/USD and USD/JPY run Strong only, with their own measured labels, and nothing here goes to Telegram
+      until the forward record earns it.
+    </p>
+    <p className="forex-feed-note" role="status">{forex.feedNote}
+      {forex.state === 'closed' && forex.reopensAt ? ` Trading reopens ${watShort(forex.reopensAt)} WAT.` : ''}
+      {forex.state !== 'awaiting-feed' && forex.state !== 'closed' ? ` ${forex.sessionLabel} now.` : ''}
+    </p>
+
+    <div className="forex-grid">
+      {forex.pairs.map(pair => <article key={pair.pair}
+        className={`forex-pair ${pair.signal ? pair.signal.direction.toLowerCase() : ''}`}
+        style={pair.signal?.indicator ? { borderColor: pair.signal.indicator.border, boxShadow: `inset 0 6px 0 ${pair.signal.indicator.fill}` } : undefined}>
+        <div className="binary-line">
+          <strong>{pair.pair}</strong>
+          {pair.signal
+            ? <span className="binary-direction">{pair.signal.direction} {pair.signal.direction === 'CALL' ? '⬆' : '⬇'} · shadow</span>
+            : <span className="binary-waiting">{forex.state === 'closed' ? 'MARKET CLOSED' : forex.state === 'awaiting-feed' ? 'AWAITING FEED' : 'NO TRADE'}</span>}
+        </div>
+        <p className="binary-tier-rate">{pct(pair.measured.winRate)}<small>measured Strong · {pair.measured.n} backtested trades</small></p>
+        <dl className="tier-facts">
+          <div><dt>Evidence</dt><dd>train {pct(pair.measured.train)} · holdout {pct(pair.measured.holdout)} · about {pair.measured.perDay} signals a calendar day</dd></div>
+          <div><dt>Forward record</dt><dd>{record(pair.record)}</dd></div>
+          {pair.price != null && <div><dt>Last boundary</dt><dd>{fxPrice(pair.price, pair.digits)} · RSI {pair.rsi ?? '—'} · volatility ratio {pair.volRatio ?? '—'}{pair.candleCloseAt ? ` · candle closed ${wat(pair.candleCloseAt)} WAT` : ''}</dd></div>}
+        </dl>
+        {pair.signal
+          ? <><ul className="binary-reasons">{pair.signal.reasons.map(r => <li key={r}>{r}</li>)}</ul>
+              <p className="accounting-hint">Shadow signal — shown here, not sent to Telegram.
+                {pair.signal.expiresAt ? ` Expires ${wat(pair.signal.expiresAt)} WAT; settlement lands with the next boundary's series.` : ''}</p></>
+          : pair.reason && forex.state !== 'closed' && forex.state !== 'awaiting-feed'
+            ? <p className="accounting-hint">{plainCopy(pair.reason)}</p> : null}
+      </article>)}
+    </div>
+
+    <div className="forex-promotion">
+      <div className="binary-line">
+        <strong>Path to Telegram</strong>
+        <span className="binary-waiting">{p.settled} of {p.needed} settled · break-even {p.breakEven}%</span>
+      </div>
+      <div className="forex-progress" role="progressbar" aria-valuenow={p.settled} aria-valuemin="0" aria-valuemax={p.needed}
+        aria-label={`${p.settled} of ${p.needed} settled shadow signals`}>
+        <span style={{ width: `${progress}%` }}/>
+      </div>
+      <p className="accounting-hint">
+        {forex.record.n
+          ? <>Forward record so far: <strong>{record(forex.record)}</strong>{forex.pending ? ` · ${forex.pending} pending settlement` : ''}. </>
+          : 'No settled shadow signals yet. '}
+        {p.eligible
+          ? 'The bar is cleared — forex has earned a promotion decision, and that decision is yours. Nothing switched itself on.'
+          : p.criteria}
+      </p>
+      <div className="record-grid">
+        <RecordTable title="By session (shadow)" entries={Object.fromEntries(
+          Object.entries(forex.bySession || {}).map(([k, v]) =>
+            [{ asian: 'Asian', london: 'London', overlap: 'Overlap', 'new-york': 'New York' }[k] || k, v]))}/>
+      </div>
+      {forex.rolloverLog?.n > 0 && <p className="accounting-hint">Rollover log, kept separate: {record(forex.rolloverLog)}. {forex.rolloverLog.note}</p>}
+    </div>
+
+    <p className="accounting-warning">{forex.otcNote}</p>
+
+    {forex.history?.length > 0 && <>
+      <div className="binary-line"><strong>Recent shadow signals</strong>
+        <span className="binary-waiting">settled on the exact expiry candle</span></div>
+      <ul className="binary-history forex-history">
+        {forex.history.slice(0, 10).map((h, i) => <li key={i}>
+          <span className="hist-asset"><strong>{h.asset}</strong> {h.direction}</span>
+          <span className="hist-tier"><span className="tier-tag">Strong · {h.measured_win_rate}% (n={h.measured_n})</span>
+            <span className="binary-shadow">shadow</span>{h.rollover ? <span className="binary-shadow">rollover</span> : ''}</span>
+          <span className="hist-meta">RSI {h.rsi ?? '—'} · {h.session}</span>
+          <span className="hist-time">{watShort(h.window_start)} WAT</span>
+          <span className={h.result ? `hist-result binary-result ${h.result}` : 'hist-result binary-waiting'}>
+            {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result ? 'DRAW' : 'pending'}
+          </span>
+        </li>)}
+      </ul>
+    </>}
+
+    <details className="how-it-works"><summary>What didn't earn a place, and why</summary>
+      <ul className="binary-reasons">
+        {forex.rejected.map(r => <li key={r.pair}><strong>{r.pair}:</strong> {r.reason}</li>)}
+        <li><strong>Rollover:</strong> {forex.rolloverLog.note}</li>
+      </ul>
+      <p className="accounting-hint">103 days of real 1-minute history, the exact shipped rule, no threshold tuning. Pooled forex Strong won 54.8% and fell to 52.6% in holdout, so the board as a whole doesn't clear break-even — two pairs do, thinly, and the interval still includes break-even. Shadow is how a thin edge proves it's real.</p>
+    </details>
+  </section>;
+}
+
 export default function BinaryTrader() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -223,6 +329,8 @@ export default function BinaryTrader() {
       </div>
 
 
+      <ForexSection forex={data.forex} now={now}/>
+
       <section aria-label="Fundamental analysis" className="binary-card binary-fundamentals">
         <div className="binary-line">
           <h2>Market context</h2>
@@ -335,7 +443,7 @@ export default function BinaryTrader() {
           <li>{data.honesty?.oldEngine}</li>
         </ul>
         <p className="accounting-hint">
-          The regime label is the backtest's combined classifier: trend needs a 60-minute efficiency ratio of at least 0.25 with EMA21 separated from EMA50 by 0.3·ATR60 in the same direction, swing/range needs efficiency at most 0.15 with the EMAs close together, and everything else is transitional. Forex stays out. {data.droppedAssets?.map(d => `${d.pair}: ${d.reason}`).join(' ')}
+          The regime label is the backtest's combined classifier: trend needs a 60-minute efficiency ratio of at least 0.25 with EMA21 separated from EMA50 by 0.3·ATR60 in the same direction, swing/range needs efficiency at most 0.15 with the EMAs close together, and everything else is transitional. Forex runs separately above, in shadow, because its old Yahoo feed was degenerate and its evidence is thinner. {data.droppedAssets?.map(d => `${d.pair}: ${d.reason}`).join(' ')}
         </p>
       </details>
 
