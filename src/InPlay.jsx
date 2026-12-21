@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { dateTime } from './format.js';
 
 const statLabels = {
   possession: 'Possession %', shots: 'Shots attempted', shotsOnTarget: 'Shots on target', corners: 'Corners',
@@ -11,7 +12,7 @@ function LiveScore({ fixture }) {
   return <div className="live-score">
     <div className="score-row"><h3>{fixture.home}</h3><strong>{fixture.homeScore ?? '—'}</strong></div>
     <div className="score-row"><h3>{fixture.away}</h3><strong>{fixture.awayScore ?? '—'}</strong></div>
-    <p className="kickoff">{fixture.status}</p>
+    <p className="live-clock">{fixture.status}</p>
   </div>;
 }
 
@@ -127,8 +128,8 @@ export default function InPlay({ fixture, onStatusChange, onAddPick, selected, s
   const priceKey = market => market.id.endsWith(':home_win') ? 'home' : market.id.endsWith(':away_win') ? 'away' : 'draw';
   return <><LiveScore fixture={!stale && s.fixture.state === 'in' ? s.fixture : fixture}/><section className="inplay-panel" aria-label="In-play analysis">
     <h4>{p.kind === 'bookmaker-fallback' ? 'Live market only' : 'Live prediction'}</h4>
-    <p className="snapshot-stamp">Match details updated {new Date(s.fetchedAt).toLocaleTimeString('en-GB', { timeZone: 'Africa/Lagos' })} WAT</p>
-    {!fresh && <p role="status">{stale ? 'Waiting for a fresh match update before showing a forecast.' : p.reason}</p>}
+    {!fresh && <p className="snapshot-stamp">Last update {dateTime(s.fetchedAt)}</p>}
+    {!fresh && <p role="status">{stale ? 'This snapshot is too old to forecast from, so no forecast or odds are shown. Fresh data replaces it automatically.' : p.reason}</p>}
     {fresh && <>
       {p.clock && <div className="live-call">
         <span>≈ {p.clock.remaining.toFixed(1)} min left {soccer ? '· includes estimated stoppage time' : '· regulation'}</span>
@@ -142,7 +143,7 @@ export default function InPlay({ fixture, onStatusChange, onAddPick, selected, s
         {prices => markets.filter(m => m !== nextGoal && ['totals', 'goals'].includes(m.category)).map(m => showMarket(m, prices))}
       </LiveEstimates>}
     </>}
-    {fixture.sport === 'soccer' && <section className="live-bet-market" aria-label="SportyBet live odds">
+    {fixture.sport === 'soccer' && fresh && <section className="live-bet-market" aria-label="SportyBet live odds">
       <div className="live-bet-heading"><strong>Live 1X2 odds</strong><small>SportyBet · refresh before booking</small></div>
       {liveMarkets.length ? <div className="live-odds-grid">{liveMarkets.map(market => {
         const price = bookmakerOdds[priceKey(market)];

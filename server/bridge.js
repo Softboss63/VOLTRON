@@ -5,6 +5,7 @@
 // are entered manually in SportyBet: this module never issues a booking code.
 // No keys configured = graceful no-op, existing behaviour unchanged.
 import { cached } from './cache.js';
+import { ago } from './board-snapshots.js';
 
 export const BRIDGE_LEAGUES = [
   { key: 'soccer_epl', sport: 'soccer', name: 'Premier League' },
@@ -61,7 +62,7 @@ export function mergeBridgeBoard(saved, bridge, { live = false } = {}) {
   const kept = (saved?.fixtures || []).filter(f => f.sport !== 'soccer');
   const errors = [...(bridge.errors || [])];
   if (kept.length && saved?.snapshotAgeMinutes != null) {
-    errors.push(`Basketball below is the last saved SportyBet board from ${saved.snapshotAgeMinutes} minute${saved.snapshotAgeMinutes === 1 ? '' : 's'} ago — SportyBet is rate-limiting us.`);
+    errors.push(`Basketball below is the last saved SportyBet board from ${ago(saved.snapshotAgeMinutes)} — SportyBet is rate-limiting us.`);
   }
   return { ...bridge, fixtures: [...bridgeRows, ...kept], errors,
     source: kept.length ? 'football-data.org bridge soccer + saved SportyBet basketball'

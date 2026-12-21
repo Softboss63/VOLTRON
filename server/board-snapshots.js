@@ -2,6 +2,13 @@
 // because SportyBet rate-limits Vercel's shared IPs: every successful board
 // is saved to the database, refreshed at most every 3-5 minutes, and served
 // from the database (labelled with its age) whenever upstream fails.
+// "2 days ago", never "3197 minutes ago".
+export const ago = minutes => {
+  const m = Math.max(0, Math.round(Number(minutes) || 0));
+  if (m < 60) return `${m} minute${m === 1 ? '' : 's'} ago`;
+  if (m < 1440) { const h = Math.round(m / 60); return `${h} hour${h === 1 ? '' : 's'} ago`; }
+  const d = Math.round(m / 1440); return `${d} day${d === 1 ? '' : 's'} ago`;
+};
 const decode = value => typeof value === 'string' ? JSON.parse(value) : value;
 
 export function createBoardSnapshots(pool) {
@@ -37,7 +44,7 @@ export function createBoardSnapshots(pool) {
         snapshot: true,
         snapshotAgeMinutes: ageMinutes,
         errors: [...(board.errors || []),
-          `SportyBet is rate-limiting us right now — showing the last saved board from ${ageMinutes} minute${ageMinutes === 1 ? '' : 's'} ago. It refreshes automatically.`],
+          `SportyBet is rate-limiting us right now — showing the last saved board from ${ago(ageMinutes)}. It refreshes automatically.`],
       };
     },
     // Last resort before any snapshot exists: fixtures already stored in the
