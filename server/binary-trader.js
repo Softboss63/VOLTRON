@@ -385,7 +385,7 @@ export async function latestBinaryAutomation(db) {
     summary: decode(row.summary) };
 }
 
-export const FUNDAMENTALS_NOTE = 'Backtested over all 7,226 signals in 120 days: Fear & Greed level is flat (extreme fear 55.7% vs greed 55.9%, p=0.93), volatility buckets flip sign between periods, and every gate that helped holdout failed in train while cutting a third to nine-tenths of the feed. So fundamentals are context plus a shadow A/B, not a gate. Two pre-registered flags are logged for fresh data — Fear & Greed up 10+ in 7 days, and volRatio above 1.5 in Tiers 1–2 — and news has no honest free historical backtest, so its record starts now (docs/binary-fundamentals.md).';
+export const FUNDAMENTALS_NOTE = 'Backtested over all 7,226 signals in 120 days: Fear & Greed level is flat (extreme fear 55.7% vs greed 55.9%), volatility buckets flip sign between periods, and every gate that helped holdout failed in train while cutting a third to nine-tenths of the feed. So fundamentals are context plus a shadow A/B, not a gate. Two pre-registered flags are logged for fresh data — Fear & Greed up 10+ in 7 days, and volRatio above 1.5 in Tiers 1–2 — and news has no honest free historical backtest, so its record starts now.';
 const sleepReal = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const watTime = ms => new Intl.DateTimeFormat('en-GB',

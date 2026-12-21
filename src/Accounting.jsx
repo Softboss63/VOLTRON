@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import PanelBoundary from './PanelBoundary.jsx';
-import { journeyStyles, journeyStages, suggestedUnit } from './stake.js';
+import { journeyStyles, journeyStages, suggestedUnitDetail } from './stake.js';
+import RefreshCountdown from './RefreshCountdown.jsx';
+import { money, signedMoney, netClass, dateOnly } from './format.js';
 import { request } from './request.js';
 
 const pageSize = 100;
-const currency = new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN' });
-const money = cents => currency.format(cents / 100);
 const amount = cents => (cents / 100).toFixed(2);
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lagos' }).format(new Date());
 const newTicket = () => ({ id: crypto.randomUUID(), date: today(), status: 'pending', stake: '', payout: '', note: '', bookingCode: '' });
@@ -75,7 +75,7 @@ function GoalJourney({ data, busy, onBuild, feedback }) {
   const targetReached = progress >= 100;
   const stylePlan = journeyStyles[style] || journeyStyles.balanced;
   const stakeRate = stylePlan[phase.id];
-  const suggestedStake = suggestedUnit(data);
+  const { amount: suggestedStake, reason: stakeReason } = suggestedUnitDetail(data);
   const recentSettledStakes = data.recentSettledStakes || [];
   function submit(event) {
     event.preventDefault();
@@ -87,8 +87,10 @@ function GoalJourney({ data, busy, onBuild, feedback }) {
 
   return <section className="accounting-journey" aria-labelledby="journey-title">
     <div className="journey-intro">
-      <div><span className="journey-kicker">Your bankroll journey</span><h2 id="journey-title">A plan that adapts at each milestone.</h2>
-        <p>Set the bankroll you’re willing to risk, your profit target, and the pace you prefer. The plan changes as your recorded results move forward.</p></div>
+      {setupRequired
+        ? <div><span className="journey-kicker">Your bankroll journey</span><h2 id="journey-title">A plan that adapts at each milestone.</h2>
+            <p>Set the bankroll you’re willing to risk, your profit target, and the pace you prefer. The plan changes as your recorded results move forward.</p></div>
+        : <div><span className="journey-kicker">Your bankroll journey</span><h2 id="journey-title">{targetReached ? 'Target reached' : phase.label}</h2></div>}
       <div className="journey-balance"><span>Current bankroll</span><strong>{money(data.balance)}</strong></div>
     </div>
     {setupRequired ? <form className="journey-form journey-setup" onSubmit={submit}>
@@ -110,7 +112,7 @@ function GoalJourney({ data, busy, onBuild, feedback }) {
         <div className="journey-track" role="progressbar" aria-label="Profit target progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow={progress}><span style={{ width: `${progress}%` }}/></div>
         <div className="journey-milestones">{[25, 50, 75, 100].map(mark => <div key={mark} className={progress >= mark ? 'reached' : ''}><span>{mark}%</span><small>{money(Math.round(data.settings.targetProfit * mark / 100))}</small></div>)}</div>
       </div>
-      <div className="journey-active-phase"><div className="phase-index">{journeyStages.findIndex(item => item.id === phase.id) + 1}<small>/4</small></div><div className="phase-copy"><span>{targetReached ? 'Journey complete' : `Current phase · ${stylePlan.label}`}</span><h3>{targetReached ? 'Target reached' : phase.label}</h3><p>{targetReached ? 'Your recorded net profit has reached this target. Review your limits before setting another journey.' : phase.action}</p></div><div className="phase-stake"><span>{targetReached ? 'Suggested next unit' : 'Suggested next stake'}</span><strong>{money(suggestedStake)}</strong><small>{targetReached ? 'No stake is suggested for a completed goal.' : !recentSettledStakes.length ? `Strategy-based · ${stakeRate}% unit, capped at 2%` : `History-based · median of ${recentSettledStakes.length} recent settled tickets, scaled to bankroll`}</small></div></div>
+      <div className="journey-active-phase"><div className="phase-index">{journeyStages.findIndex(item => item.id === phase.id) + 1}<small>/4</small></div><div className="phase-copy"><span>{targetReached ? 'Journey complete' : `Current phase · ${stylePlan.label}`}</span><h3>{targetReached ? 'Target reached' : phase.label}</h3><p>{targetReached ? 'Your recorded net profit has reached this target. Review your limits before setting another journey.' : phase.action}</p></div><div className="phase-stake"><span>{targetReached ? 'Suggested next unit' : 'Suggested next stake'}</span><strong>{money(suggestedStake)}</strong><small>{targetReached ? 'No stake is suggested for a completed goal.' : stakeReason ? `Set by ${stakeReason}.` : 'No stake fits your limits right now.'}</small></div></div>
       <div className="journey-stage-list">{journeyStages.map((stage, index) => <div key={stage.id} className={`journey-stage ${phase.id === stage.id ? 'current' : progress >= stage.to ? 'complete' : ''}`}><span className="stage-number">{progress >= stage.to ? '✓' : String(index + 1).padStart(2, '0')}</span><div><strong>{stage.from}%–{stage.to}% · {stage.label}</strong><span>{stage.method} · {stylePlan[stage.id]}% unit</span></div>{stage.id === 'compound' && <small>Switches on at 50%</small>}</div>)}</div>
       <div className="journey-math"><div><span>Required compounded pace</span><strong>{(requiredDailyGrowth * 100).toFixed(2)}% / day</strong></div><div><span>Target bankroll multiple</span><strong>{finalMultiple.toFixed(2)}×</strong></div><div><span>Remaining target</span><strong>{money(Math.round(remainingProfit * 100))}</strong></div></div>
       {requiredDailyGrowth > .1 && <p className="accounting-warning journey-risk">This target needs extreme daily compounding. The figure is mathematical pace—not a forecast. Consider a longer timeframe or smaller target; do not raise stakes to chase it.</p>}
@@ -126,21 +128,26 @@ function Totals({ data }) {
   return <>
     <dl className="accounting-totals">
       <div><dt>Available balance</dt><dd>{money(balance)}</dd></div>
-      <div><dt>Lifetime net profit / loss</dt><dd>{money(lifetime.net)}</dd></div>
+      <div><dt>Lifetime net</dt><dd className={netClass(lifetime.net)}>{signedMoney(lifetime.net)}</dd></div>
       <div><dt>Pending stake</dt><dd>{money(lifetime.pendingStake)}</dd></div>
       <div><dt>Lifetime settled ROI</dt><dd>{lifetime.roi == null ? '—' : `${lifetime.roi.toFixed(1)}%`}</dd></div>
     </dl>
     <section className="accounting-panel accounting-limits" aria-labelledby="accounting-limits">
       <h2 id="accounting-limits">Monthly limits and profit target</h2>
-      <dl>
-        <div><dt>Stake this month</dt><dd>{money(monthly.stakeUsed)}{settings.monthlyStakeBudget > 0 && ` / ${money(settings.monthlyStakeBudget)}`}</dd></div>
-        <div><dt>Net loss this month</dt><dd>{money(Math.max(0, -monthly.net))}{settings.monthlyLossLimit > 0 && ` / ${money(settings.monthlyLossLimit)}`}</dd></div>
-        {settings.targetProfit > 0 && <div><dt>Net profit in target period</dt><dd>{money(goal.net)} / {money(settings.targetProfit)}</dd></div>}
+      <dl className="guardrails">
+        <div><dt>Stake this month</dt><dd>{money(monthly.stakeUsed)}{settings.monthlyStakeBudget > 0 && <small> of {money(settings.monthlyStakeBudget)}</small>}</dd>
+          {settings.monthlyStakeBudget > 0 && <span className="guard-bar"><span style={{ width: `${Math.min(100, monthly.stakeUsed / settings.monthlyStakeBudget * 100)}%` }}/></span>}</div>
+        <div><dt>{monthly.net >= 0 ? 'This month' : 'Net loss this month'}</dt>
+          <dd>{monthly.net >= 0 ? <span className="net-up">In profit {signedMoney(monthly.net)}</span>
+            : <>{money(-monthly.net)}{settings.monthlyLossLimit > 0 && <small> of {money(settings.monthlyLossLimit)} limit</small>}</>}</dd>
+          {monthly.net < 0 && settings.monthlyLossLimit > 0 && <span className="guard-bar danger"><span style={{ width: `${Math.min(100, -monthly.net / settings.monthlyLossLimit * 100)}%` }}/></span>}</div>
+        {settings.targetProfit > 0 && <div><dt>Target period</dt><dd className={netClass(goal.net)}>{signedMoney(goal.net)}<small> of {money(settings.targetProfit)}</small></dd>
+          <span className="guard-bar"><span style={{ width: `${Math.max(0, Math.min(100, goal.net / settings.targetProfit * 100))}%` }}/></span></div>}
       </dl>
       {limits.stakeBudgetReached && <p className="accounting-warning">Monthly stake budget reached.</p>}
       {limits.lossLimitReached && <p className="accounting-warning">Monthly net loss limit reached.</p>}
       {settings.targetProfit > 0 && <p className="accounting-hint">
-        {settings.goalStart} {settings.goalEnd ? `to ${settings.goalEnd}` : 'onward'} · {goal.net >= settings.targetProfit ? 'Target reached' : data.goalExpired ? 'Target period ended' : 'Target in progress'}
+        {dateOnly(settings.goalStart)} {settings.goalEnd ? `to ${dateOnly(settings.goalEnd)}` : 'onward'} · {goal.net >= settings.targetProfit ? 'Target reached' : data.goalExpired ? 'Target period ended' : 'Target in progress'}
       </p>}
     </section>
   </>;
@@ -280,9 +287,10 @@ export default function Accounting({ accountId }) {
   }
 
   return <div className="accounting">
-    <header className="accounting-header">
-      <div><h1>Accounting</h1><p>Track stakes, payouts and available balance in naira.</p></div>
-      <button className="outline-button" onClick={refresh} disabled={loading || busy}>Refresh</button>
+    <header className="match-header">
+      <div><h1>Accounting</h1><p>Your bankroll, guardrails and ticket history in naira.</p></div>
+      <div className="match-header-status"><RefreshCountdown/>
+        <button className="outline-button" onClick={refresh} disabled={loading || busy}>Refresh</button></div>
     </header>
     {loading && <p className="accounting-hint" role="status">{data ? 'Refreshing accounting…' : 'Loading accounting…'}</p>}
     {readError && <p className="accounting-warning" role="alert">{readError}</p>}
@@ -290,7 +298,7 @@ export default function Accounting({ accountId }) {
       <PanelBoundary key={accountId}></PanelBoundary>
       <GoalJourney data={data} busy={busy} feedback={feedback}
         onBuild={fields => save('journey', '/settings', { method: 'PUT', body: fields }, 'Your goal journey is saved.')}/>
-      <details className="accounting-secondary"><summary>Bankroll overview &amp; monthly guardrails</summary><div className="accounting-secondary-content"><Totals data={data}/></div></details>
+      <Totals data={data}/>
       <details className="accounting-secondary"><summary>{ticket.revision ? 'Edit ticket' : 'Record a ticket'}</summary><section className="accounting-panel" aria-labelledby="accounting-ticket">
         <h2 id="accounting-ticket">{ticket.revision ? 'Edit ticket' : 'Record a ticket'}</h2>
         <p className="accounting-panel-intro">Enter your SportyBet booking code to save its games and track results. Stake and any verified gross payout are saved to your accounting database.</p>
@@ -334,24 +342,24 @@ export default function Accounting({ accountId }) {
           </fieldset>
         </form>
         <Feedback feedback={feedback} section="history"/>
-        <p className="accounting-history-summary"><strong>{data.totalRecords} {data.totalRecords === 1 ? 'ticket' : 'tickets'}</strong><span>Staked <b>{money(data.summary.staked)}</b></span><span>Returned <b>{money(data.summary.returned)}</b></span><span>Net <b>{money(data.summary.net)}</b></span></p>
+        <p className="accounting-history-summary"><strong>{data.totalRecords} {data.totalRecords === 1 ? 'ticket' : 'tickets'}</strong><span>Staked <b>{money(data.summary.staked)}</b></span><span>Returned <b>{money(data.summary.returned)}</b></span><span>Net <b className={netClass(data.summary.net)}>{signedMoney(data.summary.net)}</b></span></p>
         {!data.entries.length ? <p>No tickets match this date range.</p> : <div className="accounting-table-scroll">
-          <table className="accounting-table">
+          <table className="accounting-table responsive-table">
             <caption className="accounting-sr-only">Your recorded betting tickets</caption>
             <thead><tr>{['Date', 'Status', 'Stake', 'Payout', 'Booked games', 'Note', 'Actions'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
             <tbody>{data.entries.map(entry => <tr key={entry.id}>
-              <td>{entry.date}</td><td><span className={`ticket-status status-${entry.status}`}>{statuses[entry.status]}</span></td><td>{money(entry.stake)}</td>
-              <td>{entry.status === 'pending' ? '—' : money(entry.payout)}{entry.status === 'won' && entry.autoTracked && <small className="payout-net">Net {money(entry.payout - entry.stake)}</small>}</td>
-              <td>{entry.legs?.length ? <details className="booked-games"><summary>{entry.legs.length} {entry.legs.length === 1 ? 'game' : 'games'}</summary><ul>{entry.legs.map((leg, index) => <li key={`${leg.eventId}-${index}`}><strong>{leg.home} v {leg.away}</strong><span>{leg.selection} · {leg.odds ? `@ ${leg.odds}` : leg.market}</span><small>{leg.eventScore ? `Score ${leg.eventScore} · ` : ''}{leg.status}</small></li>)}</ul></details> : '—'}</td>
-              <td>{entry.note || (entry.bookingCode ? `Code ${entry.bookingCode}` : '—')}{entry.settlementNote && <small className="settlement-note">{entry.settlementNote}</small>}</td>
-              <td><div className="accounting-actions">
+              <td data-label="Date">{dateOnly(entry.date)}</td><td data-label="Status"><span className={`ticket-status status-${entry.status}`}>{statuses[entry.status]}</span></td><td data-label="Stake" className="num">{money(entry.stake)}</td>
+              <td data-label="Payout" className="num">{entry.status === 'pending' || !entry.payout ? '—' : money(entry.payout)}{entry.status === 'won' && entry.autoTracked && <small className="payout-net">Net {signedMoney(entry.payout - entry.stake)}</small>}</td>
+              <td data-label="Games">{entry.legs?.length ? <details className="booked-games"><summary>{entry.legs.length} {entry.legs.length === 1 ? 'game' : 'games'}</summary><ul>{entry.legs.map((leg, index) => <li key={`${leg.eventId}-${index}`}><strong>{leg.home} v {leg.away}</strong><span>{leg.selection} · {leg.odds ? `@ ${leg.odds}` : leg.market}</span><small>{leg.eventScore ? `Score ${leg.eventScore} · ` : ''}{leg.status}</small></li>)}</ul></details> : '—'}</td>
+              <td data-label="Note">{entry.note || (entry.bookingCode ? `Code ${entry.bookingCode}` : '—')}{entry.settlementNote && <small className="settlement-note">{entry.settlementNote}</small>}</td>
+              <td data-label="Actions"><div className="accounting-actions">
                 {deleteId === entry.id ? <>
                   <button className="outline-button accounting-danger" disabled={busy} onClick={() => deleteTicket(entry)}>Confirm delete</button>
                   <button className="outline-button" disabled={busy} onClick={() => setDeleteId(null)}>Cancel</button>
                 </> : <>
                   {entry.autoTracked && entry.status === 'pending' && <button className="outline-button" disabled={busy || loading} onClick={() => checkBookingNow(entry)}>Check now</button>}
                   <button className="outline-button" disabled={busy || loading} onClick={() => editTicket(entry)}>Edit</button>
-                  <button className="outline-button accounting-danger" disabled={busy || loading} onClick={() => { setDeleteId(entry.id); setFeedback(null); }}>Delete</button>
+                  <button className="text-button accounting-danger" disabled={busy || loading} onClick={() => { setDeleteId(entry.id); setFeedback(null); }}>Delete</button>
                 </>}
               </div></td>
             </tr>)}</tbody>

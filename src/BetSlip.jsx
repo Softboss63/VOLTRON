@@ -15,6 +15,10 @@ export default function BetSlip({ open, picks, api, onClose, onRemove, saving })
   const current = booking?.signature === signature && booking.result.expiresAt > Date.now() ? booking.result : null;
   const combinedOdds = current?.selections.reduce((total, selection) => total * selection.odds, 1) ?? null;
   const potentialReturn = combinedOdds && Number(stake) > 0 ? Number(stake) * combinedOdds : null;
+  // Before a code exists, the model's fair odds still tell the user what
+  // the slip is roughly worth. Labelled an estimate, because it is one.
+  const estimatedOdds = !current && picks.length && picks.every(p => Number(p.probability) > 0)
+    ? picks.reduce((total, p) => total * 100 / Number(p.probability), 1) : null;
   const mixed = new Set(picks.map(pick => pick.kind === 'live' ? 'live' : 'prematch')).size > 1;
 
   useEffect(() => {
@@ -70,6 +74,7 @@ export default function BetSlip({ open, picks, api, onClose, onRemove, saving })
     })}</ul> : <p>Add a prediction from a match card to start your slip.</p>}
     <div className="drawer-footer">
       {picks.length > 0 && <label className="slip-stake-field">Stake to place on SportyBet (₦)<input type="number" min="1" step="1" inputMode="decimal" value={stake} onChange={event => setStake(event.target.value)} placeholder="Enter your stake"/></label>}
+      {estimatedOdds && <div className="slip-return" aria-live="polite"><span>Estimated combined odds <strong>{estimatedOdds.toFixed(2)}</strong></span>{Number(stake) > 0 && <span>Estimated return <strong>₦{Math.round(Number(stake) * estimatedOdds).toLocaleString('en-NG')}</strong></span>}<small>From the model’s fair odds, not SportyBet’s price. The verified odds appear with your code.</small></div>}
       {current && combinedOdds && <div className="slip-return" aria-live="polite"><span>Verified combined odds <strong>{combinedOdds.toFixed(2)}</strong></span>{potentialReturn != null && <span>Potential gross return <strong>₦{potentialReturn.toLocaleString('en-NG', { maximumFractionDigits: 2 })}</strong></span>}</div>}
       {picks.length > 0 && <p className="slip-hint">One selection per match. Pre-match and live games are never mixed on the same ticket.</p>}
       {mixed && <p className="slip-error" role="alert">This slip mixes pre-match and live games. Remove one type before generating a code.</p>}

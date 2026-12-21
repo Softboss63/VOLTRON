@@ -86,7 +86,9 @@ test('slips render a real code prominently, and the fallback says why there is n
   assert.match(live, /Copy code/);
   assert.match(live, /Open in SportyBet/);
   assert.match(live, /Code expires/);
-  assert.match(live, /combined 7\.40 on SportyBet/);
+  assert.match(live, /7\.40<\/strong><small>combined on SportyBet/);
+  assert.match(live, /8\.6%<\/b> whole ticket/); // slips carry their chance too
+  assert.match(live, /₦7,400<\/b> back on ₦1,000/);
   assert.match(live, /Not reachable today/);
   assert.doesNotMatch(live, /NaN|no booking code until/);
 
@@ -96,7 +98,10 @@ test('slips render a real code prominently, and the fallback says why there is n
     codes: { status: 'fallback', reason: 'rate limited', syncStatus: { attemptsUsed: 1, maxAttempts: 4,
       message: "Attempt 1 of 4 ran at 20 Dec, 14:14 WAT. SportyBet rate-limited it (19411), so Voltron stopped there and won't call SportyBet again today. Next attempt: 21 Dec, 00:00 WAT." } } } } }));
   assert.match(fallback, /Manual entry · no code right now/);
-  assert.match(fallback, /No verified SportyBet code for this ticket — SportyBet rate-limited/);
+  // Said once at section level, not as an amber banner on every ticket.
+  assert.equal(fallback.match(/No verified SportyBet codes right now/g).length, 1);
+  assert.match(fallback, /manual-tag[^>]*>Manual entry/);
+  assert.doesNotMatch(fallback, /booking-code-missing|SPORTYBET_AUTOMATION|pinnacle\+30/);
   assert.match(fallback, /Home 1/);
   assert.match(fallback, /SportyBet code sync:/);
   assert.match(fallback, /Attempt 1 of 4 ran at 20 Dec, 14:14 WAT/);
@@ -108,4 +113,41 @@ test('slips render a real code prominently, and the fallback says why there is n
     slips: [], ladder: [{ ...tier, ...coded }], codes: { status: 'live', generatedAt: '2026-12-20T07:30:00Z' } } } }));
   assert.match(ladderOnly, /kicked off/);
   assert.match(ladderOnly, /AB12CD/);
+});
+
+test('polish regressions: a loss is never tier green, and the stake caption names the binding limit', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const [trader, polish] = await Promise.all([
+    readFile(new URL('../src/BinaryTrader.jsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/polish.css', import.meta.url), 'utf8'),
+  ]);
+  // The chip used to take the tier indicator's fill as an inline style, so
+  // a Tier 1 loss rendered deep green beside the wins. Result owns the
+  // fill now; the tier only rings it.
+  assert.doesNotMatch(trader, /binary-chip[^>]*style=\{tierStyle/);
+  assert.match(trader, /boxShadow: `0 0 0 2px \$\{e\.indicator\.border\}`/);
+  assert.match(polish, /\.binary-chip\.lost \{ background: var\(--red\)/);
+  assert.match(trader, /signal-banner/); // live signal pinned above the switch
+  assert.doesNotMatch(trader, /you asked for frequency|decisive/);
+
+  const { suggestedUnitDetail, suggestedUnit } = await import('../src/stake.js');
+  const data = {
+    balance: 5662000, goal: { net: 601500 }, monthly: { stakeUsed: 2050000, net: 601500 },
+    lifetime: { pendingStake: 150000 },
+    recentSettledStakes: Array(10).fill(100000),
+    settings: { openingBalance: 5000000, targetProfit: 2500000, goalStyle: 'balanced',
+      maxStake: 250000, monthlyStakeBudget: 4000000, monthlyLossLimit: 1500000 },
+  };
+  const detail = suggestedUnitDetail(data);
+  assert.equal(detail.amount, 25000); // the 0.5% phase unit, not the ₦1,000 median
+  assert.match(detail.reason, /0\.5% protect the base unit/);
+  assert.equal(suggestedUnit(data), detail.amount); // worker math unchanged
+
+  const { money, signedMoney, ago, plainCopy, dateOnly } = await import('../src/format.js');
+  assert.equal(money(100000), '₦1,000');
+  assert.equal(signedMoney(812000), '+₦8,120');
+  assert.equal(ago(3197), '2 days ago');
+  assert.equal(dateOnly('2026-12-21'), '21 Dec 2026');
+  assert.doesNotMatch(plainCopy('off (SPORTYBET_AUTOMATION), pinnacle+30 odds, p=0.93, 3197 minutes ago'),
+    /SPORTYBET|pinnacle\+30|p=|3197/);
 });

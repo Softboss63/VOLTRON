@@ -7,5 +7,6 @@ import './sportsbook.css';
 // classes too, so they can't live in the lazy Accounting chunk: opening
 // Bookings first used to render it with no panel, flex rows or table styles.
 import './accounting.css';
+import './polish.css';
 
 createRoot(document.getElementById('root')).render(<App />);

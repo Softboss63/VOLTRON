@@ -26,7 +26,7 @@ test('mergeBridgeBoard replaces stale soccer, keeps saved basketball with its ag
       { id: 'f1', sport: 'soccer', state: 'in' }, { id: 'f2', sport: 'soccer', state: 'pre' }] };
   const live = mergeBridgeBoard(saved, bridge, { live: true });
   assert.deepEqual(live.fixtures.map(f => f.id), ['f1', 'b1']);
-  assert.match(live.errors.join(' '), /65 minutes ago/);
+  assert.match(live.errors.join(' '), /1 hour ago/);
   const prematch = mergeBridgeBoard(saved, bridge);
   assert.deepEqual(prematch.fixtures.map(f => f.id), ['f1', 'f2', 'b1']);
   assert.equal(mergeBridgeBoard(saved, { fixtures: [] }, { live: true }), null);
