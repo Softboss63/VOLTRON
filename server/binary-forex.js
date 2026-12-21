@@ -191,10 +191,24 @@ const iso = v => v == null ? null
   : v instanceof Date ? v.toISOString()
   : new Date(String(v).replace(' ', 'T') + (String(v).endsWith('Z') ? '' : 'Z')).toISOString();
 
+// Twelve Data doesn't publish a closed 1-minute forex candle at the close.
+// Measured against the live feed on 2026-12-21, the candle was still absent
+// 20s after the minute ended and present by 30s, which is why the first
+// production boundaries honestly reported "hasn't been published" for both
+// pairs: crypto finishes a few seconds past the boundary, well before the
+// forex candle exists. The fix is one poll, later — not retries, because a
+// retry per boundary would take the free tier past its 800 daily credits.
+// A shadow signal therefore lands about 35s into its 60s window. That
+// measures the backtested rule exactly (entry is still the boundary close),
+// but it isn't a live entry anyone could take comfortably, and the page
+// says so; promotion would need a faster feed as well as a proven record.
+export const FOREX_POLL_DELAY_MS = 35000;
+
 // One boundary's forex work. Called only for boundary pings, after crypto
 // has finished; every failure mode returns a state instead of throwing, so
 // the cycle that carries crypto can't be taken down by forex.
 export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
+    sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
     target = null, apiKey = process.env.TWELVEDATA_API_KEY } = {}) {
   const at = target ?? now();
   const clock = forexClock(at);
@@ -209,6 +223,10 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
 
   try {
     await createForexTables(pool);
+    const waitMs = target + FOREX_POLL_DELAY_MS - now();
+    if (waitMs > 0) await sleep(waitMs);
+    base.checkedAt = new Date(now()).toISOString();
+    base.pollDelaySeconds = Math.round((now() - target) / 1000);
     const fetched = await Promise.all(FOREX_PAIRS.map(async pair => {
       try { return { pair, candles: await fetchForexCandles(pair, apiKey, fetcher) }; }
       catch (error) { return { pair, candles: null,
@@ -367,7 +385,7 @@ export async function readForexState(pool, { now = Date.now,
         ? 'The forex market is closed for the weekend (Friday 22:00 to Sunday 22:00 UTC). No stale signals, no Saturday confidence.'
         : state === 'rollover'
           ? 'Daily rollover right now (22:00–24:00 UTC). Candidates get logged under the rollover flag, but nothing counts toward the record.'
-          : 'Shadow — proving itself, not sent to Telegram. The feed is polled only at 5-minute boundaries, after crypto has finished its own.',
+          : 'Shadow — proving itself, not sent to Telegram. Twelve Data publishes a closed forex candle 20–30 seconds after the minute ends, so the engine polls once, 35 seconds past each 5-minute boundary, after crypto has finished its own. A shadow signal lands inside its 60-second window but too late for a comfortable live entry; promotion would need a faster feed as well as a proven record.',
     history: history.map(h => ({ ...h,
       reasons: typeof h.reasons === 'string' ? JSON.parse(h.reasons) : h.reasons,
       rollover: Boolean(Number(h.rollover)),

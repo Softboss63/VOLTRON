@@ -632,7 +632,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   // can skip a forex window; it can never delay a crypto signal, and
   // without a key this makes zero upstream calls. See binary-forex.js.
   const forex = target == null ? null
-    : await runForexShadow(pool, { fetcher, now, target, apiKey: forexApiKey });
+    : await runForexShadow(pool, { fetcher, now, sleep, target, apiKey: forexApiKey });
 
   const waiting = assets.filter(a => !a.signal)
     .map(a => ({ pair: a.pair, reason: a.reason || 'NO TRADE — waiting.' }));

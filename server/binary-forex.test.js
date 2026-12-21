@@ -147,7 +147,7 @@ test('Twelve Data parsing: UTC starts, string prices, key in the header', async 
 
 test('without a key the engine is dark: zero calls, zero writes, honest state', async () => {
   const pool = fakePool(); let calls = 0;
-  const result = await runForexShadow(pool, { fetcher: async () => { calls++; },
+  const result = await runForexShadow(pool, { sleep: async () => {}, fetcher: async () => { calls++; },
     now: () => B * 1000, target: B * 1000, apiKey: '' });
   assert.equal(result.state, 'awaiting-feed');
   assert.equal(calls, 0);
@@ -165,7 +165,7 @@ test('without a key the engine is dark: zero calls, zero writes, honest state', 
 test('a closed market fetches nothing and invents nothing', async () => {
   const pool = fakePool(); let calls = 0;
   const saturday = Date.parse('2026-12-19T12:00:00Z');
-  const result = await runForexShadow(pool, { fetcher: async () => { calls++; },
+  const result = await runForexShadow(pool, { sleep: async () => {}, fetcher: async () => { calls++; },
     now: () => saturday, target: saturday, apiKey: 'k' });
   assert.equal(result.state, 'closed');
   assert.equal(calls, 0);
@@ -182,14 +182,14 @@ test('boundary cycle stores shadow signals, dedupes, and settles from the next s
     return ok(tdPayload(candlesBySymbol[symbol], symbol));
   };
   const gbp = series(), jpy = series({ base: 156.2, dir: 1, step: 0.14 });
-  const first = await runForexShadow(pool, {
+  const first = await runForexShadow(pool, { sleep: async () => {},
     fetcher: feed({ 'GBP/USD': gbp, 'USD/JPY': jpy }),
     now: () => B * 1000 + 9000, target: B * 1000, apiKey: 'k' });
   assert.equal(first.state, 'active');
   assert.equal(first.stored.length, 2);
   assert.ok(first.stored.every(s => s.shadow && s.session === 'overlap' && !s.rollover));
   // The same boundary again stores nothing twice.
-  const again = await runForexShadow(pool, {
+  const again = await runForexShadow(pool, { sleep: async () => {},
     fetcher: feed({ 'GBP/USD': gbp, 'USD/JPY': jpy }),
     now: () => B * 1000 + 9000, target: B * 1000, apiKey: 'k' });
   assert.equal(again.stored.length, 0);
@@ -201,7 +201,7 @@ test('boundary cycle stores shadow signals, dedupes, and settles from the next s
       low: exitClose - 0.0004, close: exitClose },
     ...[1, 2, 3, 4].map(i => ({ time: B + 60 * i, open: exitClose,
       high: exitClose + 0.0002, low: exitClose - 0.0002, close: exitClose }))];
-  const next = await runForexShadow(pool, {
+  const next = await runForexShadow(pool, { sleep: async () => {},
     fetcher: feed({ 'GBP/USD': extend(gbp, gbp.at(-1).close + 0.001),
       'USD/JPY': extend(jpy, jpy.at(-1).close + 0.1) }),
     now: () => (B + 300) * 1000 + 9000, target: (B + 300) * 1000, apiKey: 'k' });
@@ -221,7 +221,7 @@ test('rollover candidates log separately and never reach the record', async () =
   const fetcher = async url => ok(tdPayload(
     url.includes('GBP') ? gbp : series({ end: R, base: 156.2, step: 0.00001 }),
     'x'));
-  const result = await runForexShadow(pool, { fetcher,
+  const result = await runForexShadow(pool, { sleep: async () => {}, fetcher,
     now: () => R * 1000 + 9000, target: R * 1000, apiKey: 'k' });
   assert.equal(result.state, 'rollover');
   assert.equal(result.stored.length, 1);
@@ -237,7 +237,7 @@ test('rollover candidates log separately and never reach the record', async () =
 test('a dead feed skips the window with a reason instead of throwing', async () => {
   const pool = fakePool();
   const timeout = async () => { throw Object.assign(new Error('timed out'), { name: 'TimeoutError' }); };
-  const result = await runForexShadow(pool, { fetcher: timeout,
+  const result = await runForexShadow(pool, { sleep: async () => {}, fetcher: timeout,
     now: () => B * 1000 + 9000, target: B * 1000, apiKey: 'k' });
   assert.equal(result.stored.length, 0);
   assert.ok(result.assets.every(a => /skipped because/.test(a.reason)
@@ -283,7 +283,7 @@ test('the trader page renders every forex state without NaN or crypto labels', a
     session: 'london', rollover: 0, measured_win_rate: 57.6, measured_n: 250 });
   const fetcher = async url => ok(tdPayload(
     url.includes('GBP') ? series() : series({ base: 156.2, step: 0.00001 }), 'x'));
-  await runForexShadow(pool, { fetcher, now: () => B * 1000 + 9000, target: B * 1000, apiKey: 'k' });
+  await runForexShadow(pool, { sleep: async () => {}, fetcher, now: () => B * 1000 + 9000, target: B * 1000, apiKey: 'k' });
   const active = render(await readForexState(pool, { now: () => B * 1000 + 60000, apiKey: 'k' }));
   assert.match(active, /Shadow — proving itself/);
   assert.match(active, /CALL ⬆ · shadow/);
@@ -292,4 +292,27 @@ test('the trader page renders every forex state without NaN or crypto labels', a
   assert.match(active, /18W-12L · 60\.0% of 30 settled/);
   assert.match(active, /0\.8 pips/);
   assert.doesNotMatch(active, /NaN|undefined/);
+});
+
+test('the poll waits for Twelve Data to publish the boundary candle', async () => {
+  // Production, 2026-12-21: crypto finished a few seconds past the
+  // boundary and both pairs reported the candle unpublished, because the
+  // feed only publishes a closed forex candle 20-30s after the minute.
+  // One poll at +35s, never retries that would break the daily credits.
+  const pool = fakePool();
+  let clock = B * 1000 + 8000; const fetchedAt = [];
+  const result = await runForexShadow(pool, {
+    fetcher: async url => { fetchedAt.push(clock);
+      const symbol = decodeURIComponent(url.match(/symbol=([^&]+)/)[1]);
+      return ok(tdPayload(symbol === 'GBP/USD' ? series()
+        : series({ base: 156.2, dir: 1, step: 0.14 }), symbol)); },
+    now: () => clock,
+    sleep: async ms => { clock += ms; },
+    target: B * 1000, apiKey: 'k' });
+  assert.deepEqual(fetchedAt, [B * 1000 + 35000, B * 1000 + 35000]);
+  assert.equal(result.pollDelaySeconds, 35);
+  assert.equal(result.stored.length, 2);
+  const page = await readForexState(pool, { now: () => B * 1000 + 40000, apiKey: 'k' });
+  assert.match(page.feedNote, /35 seconds past each 5-minute boundary/);
+  assert.match(page.feedNote, /faster feed as well as a proven record/);
 });

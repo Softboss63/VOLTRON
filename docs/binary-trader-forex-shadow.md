@@ -62,6 +62,17 @@ series contains the exit candle. One licence caveat: the free tier is for
 personal/internal use, so charging users would need the paid Grow plan or
 a different licence.
 
+The poll runs once, 35 seconds past the boundary. Production's first
+boundaries on 2026-12-21 showed why: crypto finishes a few seconds after
+the close, and Twelve Data only publishes the closed forex candle 20–30
+seconds after the minute ends (measured against the live feed), so an
+immediate poll honestly found no candle for either pair. Retrying would
+break the daily credit budget, so the engine waits instead. A shadow
+signal therefore lands about 35 seconds into its 60-second window, with
+entry still the boundary close the backtest used. That measures the rule
+exactly, but it isn't a comfortable live entry, and the page says so —
+promotion needs a faster feed as well as the proven record.
+
 Without `TWELVEDATA_API_KEY` the engine is dark but honest — zero upstream
 calls, no cycle errors, and the page says it's awaiting the data feed. The
 moment the variable lands in Vercel Production and a deployment picks it
