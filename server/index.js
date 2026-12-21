@@ -25,7 +25,8 @@ import { isMixedTicket, pickKind } from './auto-picks.js';
 import { cached, cacheGet, cacheSet, redisConfigured } from './cache.js';
 import { createBoardSnapshots } from './board-snapshots.js';
 import { gatedSportyBet, nextRefreshAt, SYNC_SECONDS, sportyBetAutomationEnabled } from './sportybet-sync.js';
-import { bridgeFixtures, bridgeSelections, bridgeConfigured, mergeBridgeBoard } from './bridge.js';
+import { bridgeFixtures, bridgeSelections, bridgeConfigured } from './bridge.js';
+import { createBoards } from './boards.js';
 import { dailySelections, syncOddspapi, loadOddspapiState, oddspapiStatus } from './oddspapi.js';
 import { applySportyBetCodes, loadCodeState, syncSportyBetCodes } from './sportybet-codes.js';
 
@@ -68,93 +69,8 @@ function startDaily(date, rows) {
   if (serverless) waitUntil(daily.wait());
   return job;
 }
-// Boards go through the shared cache (Redis when provisioned): one upstream
-// SportyBet call per TTL across all instances, stale board on upstream
-// failure instead of a 502. This is also what keeps us under SportyBet's
-// rate limit.
-async function loadSportyBoard(date) {
-  const savedFresh = await snapshots.load('board:' + date).catch(() => null);
-  if (savedFresh && savedFresh.snapshotAgeMinutes < 10) {
-    const { snapshotAgeMinutes, ...board } = savedFresh;
-    board.errors = (board.errors || []).filter(e => !/rate-limiting us/.test(e));
-    for (const f of board.fixtures) if (fixtures.get(f.id)?.state !== 'in') fixtures.set(f.id, f);
-    const job = daily.status(date);
-    if (job.state === 'idle' || job.total !== board.fixtures.length
-        || (job.finishedAt && Date.now() - Date.parse(job.finishedAt) > 300000)) startDaily(date, board.fixtures);
-    return board;
-  }
-  let board;
-  try {
-    board = await sportyBet.daily(date);
-  } catch (error) {
-    board = await snapshots.load('board:' + date).catch(() => null);
-    if (!board || board.snapshotAgeMinutes > 30) {
-      const merged = mergeBridgeBoard(board, await bridgeFixtures(date));
-      if (merged) return merged;
-    }
-    if (!board) {
-      const stored = await snapshots.storedFixtures(date);
-      // Never surface the upstream 429 as a page error: an honest empty
-      // board with the reason beats a broken fixtures page.
-      board = { date, fixtures: stored, snapshot: true,
-        errors: [stored.length
-          ? 'SportyBet is rate-limiting us right now — showing matches saved in the database.'
-          : 'SportyBet is rate-limiting us and the free bridge has no fixtures for this date in its 12 competitions. Fixtures return automatically when either source responds.'],
-        source: stored.length ? 'Saved SportyBet fixtures' : 'No fixtures available right now',
-        fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
-    }
-  }
-  for (const f of board.fixtures) {
-    if (fixtures.get(f.id)?.state !== 'in') fixtures.set(f.id, f);
-  }
-  const job = daily.status(date);
-  if (job.state === 'idle' || job.total !== board.fixtures.length
-      || (job.finishedAt && Date.now() - Date.parse(job.finishedAt) > 300000)) startDaily(date, board.fixtures);
-  return board;
-}
-async function loadSportyLive() {
-  // The feed worker (outside Vercel) keeps this snapshot fresh; serving it
-  // means Vercel never calls SportyBet while the worker is healthy, which
-  // is the permanent fix for the shared-IP rate limit.
-  const savedFresh = await snapshots.load('board:live').catch(() => null);
-  if (savedFresh && savedFresh.snapshotAgeMinutes < 10) {
-    const { snapshotAgeMinutes, ...board } = savedFresh;
-    board.errors = (board.errors || []).filter(e => !/rate-limiting us/.test(e));
-    for (const f of board.fixtures) { f.observedAt = board.fetchedAt; fixtures.set(f.id, f); }
-    return board;
-  }
-  try {
-    const board = await sportyBet.live();
-    for (const f of board.fixtures) {
-      f.observedAt = board.fetchedAt;
-      fixtures.set(f.id, f);
-    }
-    return board;
-  } catch {
-    // Never empty: last saved live board, else today's stored fixtures.
-    const saved = await snapshots.load('board:live').catch(() => null);
-    if (!saved || saved.snapshotAgeMinutes > 30) {
-      const bridge = await bridgeFixtures(today());
-      const merged = mergeBridgeBoard(saved, bridge, { live: true });
-      if (merged) return merged;
-      if (bridge?.fixtures.length && !saved) return bridge;
-    }
-    if (saved) {
-      for (const f of saved.fixtures) { f.observedAt = saved.fetchedAt; fixtures.set(f.id, f); }
-      return saved;
-    }
-    const stored = (await snapshots.storedFixtures(today()))
-      // Matches that have kicked off are the live section's content even
-      // when the feed is down; scores may lag until SportyBet lets us back in.
-      .filter(f => Date.parse(f.kickoff) <= Date.now() + 3600000 && Date.parse(f.kickoff) >= Date.now() - 4 * 3600000)
-      .map(f => Date.parse(f.kickoff) <= Date.now() ? { ...f, state: 'in' } : f);
-    return { date: today(), fixtures: stored, snapshot: true,
-      errors: [stored.length
-        ? 'SportyBet is rate-limiting the live feed — showing today\'s saved matches until it clears. It refreshes every few minutes.'
-        : 'Live feed rate-limited by SportyBet; retrying shortly.'],
-      source: 'Saved SportyBet fixtures', fetchedAt: new Date().toISOString(), timezone: 'Africa/Lagos' };
-  }
-}
+const { loadSportyBoard, loadSportyLive } = createBoards(
+  { snapshots, sportyBet, bridgeFixtures, fixtures, daily, startDaily, today });
 async function prematchForLive(date) {
   const cached = prematchCache.get(date);
   if (cached && Date.now() - cached.time < 30000) return cached.work;
