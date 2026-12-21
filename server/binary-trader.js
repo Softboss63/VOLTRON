@@ -36,6 +36,7 @@ import { analyzeFade, snapshotAsset, limitPerWindow, settleExact,
   BREAK_EVEN, ASSUMED_PAYOUT, tierView } from './binary-analysis.js';
 import { fetchTrades, subminuteReadings, confirmationFor } from './binary-subminute.js';
 import { fundamentals as loadFundamentals, assetFundamentals, newsStateFor, volatilityState } from './binary-fundamentals.js';
+import { runForexShadow, readForexState } from './binary-forex.js';
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
@@ -398,7 +399,7 @@ const watTime = ms => new Intl.DateTimeFormat('en-GB',
 // last-10 record stays display only — ten trades can't tell an edge from
 // noise, so it doesn't steer anything.
 export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
-  now = Date.now, sleep = sleepReal, source = 'sync', plan } = {}) {
+  now = Date.now, sleep = sleepReal, source = 'sync', plan, forexApiKey } = {}) {
   await ensureBinaryDayReset(pool, { now });
   plan ||= cyclePlan(now());
   const { target } = plan;
@@ -626,6 +627,13 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     console.warn('Binary signal Telegram retry failed:', error.code || 'internal');
   }
 
+  // Forex shadow runs last, on boundary pings only, after crypto has
+  // stored, sent and retried everything it owes. A slow Twelve Data feed
+  // can skip a forex window; it can never delay a crypto signal, and
+  // without a key this makes zero upstream calls. See binary-forex.js.
+  const forex = target == null ? null
+    : await runForexShadow(pool, { fetcher, now, target, apiKey: forexApiKey });
+
   const waiting = assets.filter(a => !a.signal)
     .map(a => ({ pair: a.pair, reason: a.reason || 'NO TRADE — waiting.' }));
   const summary = { kind: plan.kind, minuteAt: new Date(plan.claimKey).toISOString(),
@@ -637,7 +645,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
       regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null,
       subminute: a.subminute ?? null })),
-    setups: [...FADE_1M_SETUP_IDS], assets,
+    setups: [...FADE_1M_SETUP_IDS], assets, forex,
     fundamentals: fundCache && { fetchedAt: fundCache.fetchedAt,
       cacheAgeSeconds: fundCache.cacheAgeSeconds ?? null,
       fearGreed: fundCache.fearGreed, sources: fundCache.sources,
@@ -665,7 +673,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   }
   return { generatedAt: new Date(now()).toISOString(), automation: { source, ...summary },
     assets, stored, settledCount, waiting, boundaryAt: summary.boundaryAt,
-    nextBoundaryAt: summary.nextBoundaryAt, enabledUsers, regimes: summary.regimes };
+    nextBoundaryAt: summary.nextBoundaryAt, enabledUsers, regimes: summary.regimes, forex };
 }
 
 // One tally shape for the page and the public stats, so the two can't drift.
@@ -683,7 +691,7 @@ export function tallyRows(rows) {
 // trader's numbers match its claims without a login. Shadow signals are
 // in the headline tallies (that's the engine's record); `delivered` is
 // the subset that actually went to Telegram while a switch was on.
-export async function binaryPublicStats(pool, { now = Date.now } = {}) {
+export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = {}) {
   await createBinaryTables(pool);
   const [settledRows] = await pool.execute(
     `SELECT asset, direction, result, setup, shadow, confirmation, expires_at, vol_state, fng_band, news_intensity, flag_fng_improving, flag_vol_above15
@@ -731,6 +739,7 @@ export async function binaryPublicStats(pool, { now = Date.now } = {}) {
       note: FUNDAMENTALS_NOTE },
     last10: performance(settled, 10),
     previous5m: tallyRows(previous),
+    forex: await readForexState(pool, { now, apiKey: forexApiKey }),
     note: 'Live record of the 1-minute tiers since the rebuild, shadow signals included in the headline tallies and settled against the exact Coinbase candle that closes 60 seconds after entry. Units assume flat 1-unit stakes at 80% payout, so break-even is 55.6%. This measures spot; an OTC platform quote is a different price, and a few dozen trades can look broken or brilliant by chance alone.',
   };
 }
@@ -738,7 +747,7 @@ export async function binaryPublicStats(pool, { now = Date.now } = {}) {
 // The page's read model. Reads only — no fetches, no signal writes, no
 // settlement, and no settings row created for someone who never touched
 // the switch. The deduped minute cycle writes; the page shows its work.
-export async function readBinaryState(pool, { now = Date.now, accountId = null } = {}) {
+export async function readBinaryState(pool, { now = Date.now, accountId = null, forexApiKey } = {}) {
   await createBinaryTables(pool);
   const settings = await binarySettings(pool, accountId);
   const latest = await latestBinaryAutomation(pool).catch(() => null);
@@ -788,6 +797,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null }
       reason: 'NO TRADE — no minute cycle has run under the 1-minute engine yet. The next minute will fill in the regime.' })),
     fundamentals: latest?.summary?.fundamentals || null,
     fundamentalsNote: FUNDAMENTALS_NOTE,
+    forex: await readForexState(pool, { now, apiKey: forexApiKey }),
     platforms: ['Pocket Option', 'Binomo'],
     history: (Array.isArray(history) ? history : []).map(h => {
       const tier = tierOf(h.setup);
@@ -843,6 +853,7 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
     stored: summary?.stored || [], settledCount: summary?.settledCount || 0,
     waiting: summary?.waiting || [],
     telegramRetries: summary?.telegramRetries || [],
+    forex: summary?.forex ? { state: summary.forex.state, stored: summary.forex.stored || [], settledCount: summary.forex.settledCount || 0 } : null,
     fundamentals: summary?.fundamentals || null,
     ...(note ? { note } : {}) });
   if (!claim.affectedRows) {
