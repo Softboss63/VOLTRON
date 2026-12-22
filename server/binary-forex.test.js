@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { forexClock, evaluateForex, fetchForexCandles, runForexShadow,
-  readForexState, promotionState, forexTally, FOREX_PAIRS } from './binary-forex.js';
+  readForexState, promotionState, forexTally, FOREX_PAIRS,
+  migrateForexTables, mergeFeedHealth, emptyFeedHealth,
+  FOREX_RETRY_DAILY_CAP } from './binary-forex.js';
+import { forexSessions, sessionTierFor, isSuppressedCell } from './forex-sessions.js';
 
 // Monday 2026-12-21 13:00 UTC — a real 5-minute boundary in the overlap.
 const B = Date.parse('2026-12-21T13:00:00Z') / 1000;
@@ -63,8 +66,10 @@ function fakePool() {
           direction: args[1], entry_price: args[2], reasons: args[3],
           window_start: args[4], expires_at: args[5], rsi: args[6],
           vol_ratio: args[7], regime: args[8], regime_direction: args[9],
-          session: args[10], rollover: args[11], measured_win_rate: args[12],
-          measured_n: args[13], result: null, exit_price: null });
+          session: args[10], setup: args[11], sessions: args[12],
+          session_tier: args[13], rollover: args[14],
+          measured_win_rate: args[15], measured_n: args[16],
+          result: null, exit_price: null });
         return [{ affectedRows: 1 }];
       }
       if (sql.startsWith('UPDATE binary_forex_signals SET result')) {
@@ -107,15 +112,17 @@ test('the market clock: weekend closed, rollover flagged, sessions named', () =>
 test('Strong signals carry the pair\'s own label, never crypto\'s', () => {
   const call = evaluateForex(GBP, series(), B);
   assert.equal(call.signal.direction, 'CALL');
-  assert.equal(call.signal.confidencePercent, 57.6);
-  assert.equal(call.signal.measured.n, 250);
+  assert.equal(call.signal.confidencePercent, 52.0);
+  assert.equal(call.signal.measured.n, 686);
   assert.equal(call.signal.shadow, true);
-  assert.match(call.signal.reasons.join(' '), /57\.6% over 250 backtested trades \(train 59%, holdout 55\.7%\)/);
+  assert.match(call.signal.reasons.join(' '), /52% over 686 backtested trades \(January–10 July 48\.8%, recent holdout 57\.5%\)/);
+  assert.match(call.signal.reasons.join(' '), /below the 55\.6% break-even/);
+  assert.match(call.signal.reasons.join(' '), /forward shadow record decides/);
   assert.doesNotMatch(call.signal.reasons.join(' '), /2,116|Coinbase/);
   const put = evaluateForex(JPY, series({ base: 156.2, dir: 1, step: 0.14 }), B);
   assert.equal(put.signal.direction, 'PUT');
-  assert.equal(put.signal.confidencePercent, 56.3);
-  assert.equal(put.signal.measured.n, 355);
+  assert.equal(put.signal.confidencePercent, 54.6);
+  assert.equal(put.signal.measured.n, 780);
 });
 
 test('looser tiers and degenerate feeds don\'t signal', () => {
@@ -156,7 +163,7 @@ test('without a key the engine is dark: zero calls, zero writes, honest state', 
   assert.equal(page.state, 'awaiting-feed');
   assert.match(page.feedNote, /next 5-minute boundary starts the shadow log/);
   assert.deepEqual(page.pairs.map(p => [p.pair, p.measured.winRate, p.measured.n]),
-    [['GBP/USD', 57.6, 250], ['USD/JPY', 56.3, 355]]);
+    [['GBP/USD', 52.0, 686], ['USD/JPY', 54.6, 780]]);
   assert.equal(page.promotion.settled, 0);
   assert.equal(page.promotion.needed, 200);
   assert.equal(page.promotion.eligible, false);
@@ -263,7 +270,8 @@ test('the trader page renders every forex state without NaN or crypto labels', a
 
   const awaiting = render(await readForexState(fakePool(), { now: () => B * 1000, apiKey: '' }));
   assert.match(awaiting, /Awaiting data feed/);
-  assert.match(awaiting, /57\.6%.*250 backtested/);
+  assert.match(awaiting, /52\.0%.*686 backtested/);
+  assert.match(awaiting, /below break-even/);
   assert.match(awaiting, /0 of 200 settled/);
   assert.doesNotMatch(awaiting, /NaN|2,116/);
 
@@ -280,7 +288,7 @@ test('the trader page renders every forex state without NaN or crypto labels', a
     exit_price: 1.341, reasons: '[]', window_start: new Date((B - 86400 + i * 3600) * 1000),
     expires_at: new Date((B - 86400 + i * 3600 + 60) * 1000),
     result: i < 18 ? 'won' : 'lost', rsi: 20, vol_ratio: 1.6, regime: 'range',
-    session: 'london', rollover: 0, measured_win_rate: 57.6, measured_n: 250 });
+    session: 'london', rollover: 0, measured_win_rate: 57.6, measured_n: 250 /* stored under the old label on purpose */ });
   const fetcher = async url => ok(tdPayload(
     url.includes('GBP') ? series() : series({ base: 156.2, step: 0.00001 }), 'x'));
   await runForexShadow(pool, { sleep: async () => {}, fetcher, now: () => B * 1000 + 9000, target: B * 1000, apiKey: 'k' });
@@ -295,10 +303,10 @@ test('the trader page renders every forex state without NaN or crypto labels', a
 });
 
 test('the poll waits for Twelve Data to publish the boundary candle', async () => {
-  // Production, 2026-12-21: crypto finished a few seconds past the
-  // boundary and both pairs reported the candle unpublished, because the
-  // feed only publishes a closed forex candle 20-30s after the minute.
-  // One poll at +35s, never retries that would break the daily credits.
+  // Production, 2026-12-21/22: crypto finished a few seconds past the
+  // boundary and both pairs reported the candle unpublished; measured
+  // first-seen latency ran 16.8-39.8s with 1 in 9 past 35s, so the first
+  // poll moved to +50s with one bounded +80s retry (next tests).
   const pool = fakePool();
   let clock = B * 1000 + 8000; const fetchedAt = [];
   const result = await runForexShadow(pool, {
@@ -309,10 +317,483 @@ test('the poll waits for Twelve Data to publish the boundary candle', async () =
     now: () => clock,
     sleep: async ms => { clock += ms; },
     target: B * 1000, apiKey: 'k' });
-  assert.deepEqual(fetchedAt, [B * 1000 + 35000, B * 1000 + 35000]);
-  assert.equal(result.pollDelaySeconds, 35);
+  assert.deepEqual(fetchedAt, [B * 1000 + 50000, B * 1000 + 50000]);
+  assert.equal(result.pollDelaySeconds, 50);
   assert.equal(result.stored.length, 2);
   const page = await readForexState(pool, { now: () => B * 1000 + 40000, apiKey: 'k' });
-  assert.match(page.feedNote, /35 seconds past each 5-minute boundary/);
+  assert.match(page.feedNote, /50 seconds past each 5-minute boundary/);
+  assert.match(page.feedNote, /retries once at \+80 seconds/);
   assert.match(page.feedNote, /faster feed as well as a proven record/);
+});
+
+// --- Visibility: the checks themselves -----------------------------------
+// Strong fires a few times a day, so these tests hold the page to showing
+// the work between signals: gates as numbers, a verdict per boundary with
+// its reason, an hour of history, a countdown that admits the +35s poll,
+// and stale readings with their age instead of blank cards.
+const feedFor = (gbp, jpy, counter) => async url => { if (counter) counter.calls++;
+  return ok(tdPayload(url.includes('GBP') ? gbp : jpy, 'x')); };
+const boundaryRun = (pool, at, { gbp, jpy, counter, now } = {}) => runForexShadow(pool, {
+  sleep: async () => {},
+  fetcher: feedFor(gbp || series({ end: at, step: 0.00001 }),
+    jpy || series({ end: at, base: 156.2, step: 0.00001 }), counter),
+  now: () => now ?? at * 1000 + 36000, target: at * 1000, apiKey: 'k' });
+
+test('the read model carries the gates, timing and expected frequency', async () => {
+  const { tierForRsi, VOL_RATIO_MIN } = await import('./binary-analysis.js');
+  const pool = fakePool();
+  await boundaryRun(pool, B);
+  const page = await readForexState(pool, { now: () => B * 1000 + 60000, apiKey: 'k' });
+  // The page's numbers are the rule's numbers, not a copy that can drift.
+  assert.deepEqual(page.gates, { rsiCall: 25, rsiPut: 75, volRatioMin: 1.2 });
+  assert.equal(page.gates.volRatioMin, VOL_RATIO_MIN);
+  assert.equal(tierForRsi(page.gates.rsiCall).tier, 1);
+  assert.equal(tierForRsi(page.gates.rsiCall + 1).tier, 2);
+  assert.equal(tierForRsi(page.gates.rsiPut).tier, 1);
+  assert.equal(tierForRsi(page.gates.rsiPut - 1).tier, 2);
+  assert.equal(page.pollDelaySeconds, 50);          // what the countdown targets
+  assert.equal(page.retryDelaySeconds, 80);
+  assert.equal(page.retryDailyCap, 160);
+  assert.equal(page.lastPollDelaySeconds, 36);      // how late this poll really ran
+  assert.equal(page.checkedAt, new Date(B * 1000 + 36000).toISOString());
+  assert.equal(page.stale, false);
+  // 6.7 measured per trading day, 6.3 counted after suppressing the
+  // GBP/USD New York cell — the original window's 8-9 was the
+  // favourable stretch talking.
+  assert.equal(page.expected.perTradingDay, 6.3);
+  assert.match(page.expected.note, /6\.3 counted predictions a trading day/);
+  assert.match(page.expected.note, /out of 288 five-minute boundaries/);
+  // Full-sample labels, below break-even, with the holdout as context.
+  assert.ok(page.pairs.every(x => x.belowBreakEven));
+  assert.match(page.sampleNote, /53\.4% overall \(n=1,466\)/);
+  assert.match(page.sampleNote, /57\.3% in the recent holdout/);
+  assert.match(page.promotion.criteria, /may well never be reached/);
+  assert.match(page.promotion.criteria, /switches nothing on by itself/);
+  assert.match(page.expected.note, /silent hour is the engine working as measured/);
+  // Gates arrive even when there's no feed to judge yet.
+  const awaiting = await readForexState(fakePool(), { now: () => B * 1000, apiKey: '' });
+  assert.deepEqual(awaiting.gates, page.gates);
+  assert.deepEqual(awaiting.verdictHistory, []);
+  assert.equal(awaiting.stale, null);
+});
+
+test('verdict history keeps the last twelve boundaries, newest first, for no extra credits', async () => {
+  const pool = fakePool(); const counter = { calls: 0 };
+  for (let i = 0; i < 14; i++) {
+    const at = B + i * 300;
+    // One real signal in the run, so the list has to carry both kinds.
+    await boundaryRun(pool, at, { counter,
+      gbp: i === 10 ? series({ end: at }) : undefined });
+  }
+  assert.equal(counter.calls, 28, 'two polls per boundary and not one more');
+  let page = await readForexState(pool, { now: () => (B + 13 * 300) * 1000 + 60000, apiKey: 'k' });
+  assert.equal(page.verdictHistory.length, 12);
+  assert.equal(page.verdictHistory[0].boundaryAt, new Date((B + 13 * 300) * 1000).toISOString());
+  assert.equal(page.verdictHistory.at(-1).boundaryAt, new Date((B + 2 * 300) * 1000).toISOString());
+  const signalCheck = page.verdictHistory.find(v => v.pairs.some(x => x.direction));
+  assert.equal(signalCheck.pairs.find(x => x.pair === 'GBP/USD').direction, 'CALL');
+  assert.equal(signalCheck.pairs.find(x => x.pair === 'GBP/USD').reason, null);
+  const quiet = page.verdictHistory[0].pairs.find(x => x.pair === 'GBP/USD');
+  assert.equal(quiet.rsi, 45);
+  assert.match(quiet.reason, /isn't stretched enough/);
+  // A rerun of the same boundary replaces its entry instead of doubling it.
+  await boundaryRun(pool, B + 13 * 300);
+  page = await readForexState(pool, { now: () => (B + 13 * 300) * 1000 + 60000, apiKey: 'k' });
+  assert.equal(page.verdictHistory.length, 12);
+  assert.equal(new Set(page.verdictHistory.map(v => v.boundaryAt)).size, 12);
+});
+
+test('a summary written before the buffer existed still seeds the list', async () => {
+  const pool = fakePool();
+  await boundaryRun(pool, B);
+  const old = JSON.parse(pool.state.summary); delete old.verdictHistory;
+  pool.state.summary = JSON.stringify(old);
+  const page = await readForexState(pool, { now: () => B * 1000 + 60000, apiKey: 'k' });
+  assert.equal(page.verdictHistory.length, 1);
+  assert.equal(page.verdictHistory[0].pairs[0].rsi, 45);
+  await boundaryRun(pool, B + 300);
+  const next = await readForexState(pool, { now: () => (B + 300) * 1000 + 60000, apiKey: 'k' });
+  assert.equal(next.verdictHistory.length, 2);
+});
+
+test('stale readings keep their data and gain an age, open market or weekend', async () => {
+  const pool = fakePool();
+  await boundaryRun(pool, B);
+  const stale = await readForexState(pool, { now: () => B * 1000 + 40 * 60000, apiKey: 'k' });
+  assert.equal(stale.stale, true);
+  assert.equal(stale.readingsAgeSeconds, 2400);
+  assert.equal(stale.pairs[0].rsi, 45, 'the old code blanked this');
+  assert.ok(stale.pairs[0].price != null && stale.pairs[0].reason);
+
+  const friday = fakePool();
+  const F = Date.parse('2026-12-18T21:55:00Z') / 1000;   // last boundary before the close
+  await boundaryRun(friday, F);
+  const saturday = await readForexState(friday,
+    { now: () => Date.parse('2026-12-19T12:00:00Z'), apiKey: 'k' });
+  assert.equal(saturday.state, 'closed');
+  assert.equal(saturday.stale, true);
+  assert.equal(saturday.pairs[0].rsi, 45);
+  assert.equal(saturday.verdictHistory.length, 1);
+  assert.equal(saturday.lastBoundaryAt, new Date(F * 1000).toISOString());
+});
+
+test('the page shows the work: verdict, gates, countdown gap, history and staleness', async t => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { createServer } = await import('vite');
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null } });
+  t.after(() => vite.close());
+  const { ForexSection } = await vite.ssrLoadModule('/src/BinaryTrader.jsx');
+  const render = (forex, now) => renderToStaticMarkup(createElement(ForexSection, { forex, now }));
+  const read = (pool, now) => readForexState(pool, { now: () => now, apiKey: 'k' });
+
+  // A quiet boundary, two minutes on. This is most of the day, so it has to
+  // read as a prediction the user can see. B is 13:00Z, 14:00 WAT.
+  const pool = fakePool();
+  await boundaryRun(pool, B - 300);
+  await boundaryRun(pool, B);
+  const quiet = render(await read(pool, B * 1000 + 120000), B * 1000 + 120000);
+  assert.match(quiet, /14:00 WAT verdict/);
+  assert.match(quiet, /No trade — RSI 45, needs ≤25 or ≥75/);
+  assert.match(quiet, /20 points from a CALL trigger \(≤25\) · 30 from a PUT \(≥75\)/);
+  assert.match(quiet, /Volatility gate/);
+  assert.match(quiet, /fails — ATR14\/ATR60 needs (&gt;|>) 1\.2/);
+  assert.match(quiet, /Forex only has the Strong tier/, 'gauge draws no crypto tiers');
+  assert.match(quiet, /6\.3 counted predictions a trading day/);
+  assert.match(quiet, /Feed health today \(UTC\): 2 boundaries checked/);
+  assert.match(quiet, /52\.0%/);
+  assert.match(quiet, /54\.6%/);
+  assert.match(quiet, /below break-even/);
+  // The old window appears once, as explained context in the details.
+  assert.equal((quiet.match(/57\.6%/g) || []).length, 1);
+  assert.match(quiet, /caught this rule in its best stretch/);
+  assert.match(quiet, /Recent boundary checks/);
+  assert.match(quiet, /13:55/, 'the previous boundary is in the list');
+  // The countdown targets the verdict (14:05 + 50s), not the boundary.
+  assert.match(quiet, /Next check <strong>14:05 WAT<\/strong>/);
+  assert.match(quiet, /in <strong>3:50<\/strong>/);
+  assert.doesNotMatch(quiet, /NaN|undefined/);
+
+  // The gap: boundary reached, candle not yet published. The old verdict
+  // stays labelled as the old verdict.
+  const gapAt = (B + 300) * 1000 + 10000;
+  const gap = render(await read(pool, gapAt), gapAt);
+  assert.match(gap, /Boundary <strong>14:05 WAT<\/strong> reached/);
+  assert.match(gap, /in <strong>0:40<\/strong>/);
+  assert.match(gap, /cards below still show the 14:00 WAT verdict/);
+  const checkingAt = (B + 300) * 1000 + 60000;
+  assert.match(render(await read(pool, checkingAt), checkingAt),
+    /Checking the 14:05 WAT boundary now…/);
+  const overdueAt = (B + 300) * 1000 + 4 * 60000;
+  const overdue = render(await read(pool, overdueAt), overdueAt);
+  assert.match(overdue, /14:05 WAT verdict hasn(?:'|&#x27;)t landed/);
+  assert.match(overdue, /Next check <strong>14:10 WAT<\/strong>/);
+
+  // Stretched RSI, quiet volatility: the headline names the gate that failed.
+  const gated = fakePool();
+  await boundaryRun(gated, B, { gbp: series({ step: 0.00008 }) });
+  assert.match(render(await read(gated, B * 1000 + 60000), B * 1000 + 60000),
+    /No trade — RSI 24 is stretched, but volatility 0\.831 needs (&gt;|>) 1\.2/);
+
+  // A live signal counts down its expiry; minutes later the same card says
+  // expired rather than leaving a CALL standing as if it were open.
+  const firing = fakePool();
+  await boundaryRun(firing, B, { gbp: series() });
+  const live = render(await read(firing, B * 1000 + 40000), B * 1000 + 40000);
+  assert.match(live, /CALL ⬆ \(shadow\) — RSI 3/);
+  assert.match(live, /prime session tier/);
+  assert.match(live, /0:20 left/);
+  assert.match(live, /in CALL territory/);
+  assert.match(live, /passes — ATR14\/ATR60/);
+  const expired = render(await read(firing, B * 1000 + 180000), B * 1000 + 180000);
+  assert.match(expired, /CALL · expired/);
+  assert.match(expired, /not a trade still open/);
+
+  // Stale while open, and closed with Friday's readings: age on the data,
+  // never an empty card.
+  const staleAt = B * 1000 + 40 * 60000;
+  const stale = render(await read(pool, staleAt), staleAt);
+  assert.match(stale, /Last readings: 14:00 WAT, 40 minutes ago/);
+  assert.match(stale, /LAST: NO TRADE/);
+  assert.match(stale, /RSI 45/);
+  const friday = fakePool();
+  const F = Date.parse('2026-12-18T21:55:00Z') / 1000;
+  await boundaryRun(friday, F);
+  const satAt = Date.parse('2026-12-19T12:00:00Z');
+  const closed = render(await read(friday, satAt), satAt);
+  assert.match(closed, /Market closed/);
+  assert.match(closed, /Last readings: 18 Dec, 22:55 WAT, 14h 5m ago/);
+  assert.match(closed, /nothing here poses as a live price/);
+  assert.match(closed, /No trade — RSI 45/);
+  assert.doesNotMatch(closed, /Next check/, 'no boundary countdown on a Saturday');
+
+  // Before the first landed boundary the list is honest about being empty.
+  const empty = render(await read(fakePool(), B * 1000 + 120000), B * 1000 + 120000);
+  assert.match(empty, /No boundary checks in this list yet/);
+  assert.match(empty, /WAITING FOR FIRST CHECK/);
+  assert.doesNotMatch(empty, /NaN|undefined/);
+});
+
+// --- Feed fix + session intelligence (2026-12-22) ------------------------
+// Root causes measured, not guessed: Twelve Data's latency tail runs past
+// 35s (first-seen 16.8–39.8s, 1 in 9 unpublished at +35s), and scheduler
+// pings 16–60s late used to silence forex with crypto's cutoff. Sessions
+// are internal decision intelligence: prime tiering, GBP/USD New York
+// suppression, no session display.
+
+test('an unpublished candle gets one bounded retry at +80s and recovers', async () => {
+  const pool = fakePool();
+  let clock = B * 1000 + 8000; const fetchedAt = [];
+  const full = series(), missing = series().slice(0, -1); // boundary candle absent
+  const counts = {};
+  const result = await runForexShadow(pool, {
+    fetcher: async url => { fetchedAt.push(clock);
+      const symbol = decodeURIComponent(url.match(/symbol=([^&]+)/)[1]);
+      counts[symbol] = (counts[symbol] || 0) + 1;
+      const candles = symbol === 'GBP/USD'
+        ? (counts[symbol] === 1 ? missing : full)
+        : series({ base: 156.2, step: 0.00001 });
+      return ok(tdPayload(candles, symbol)); },
+    now: () => clock, sleep: async ms => { clock += ms; },
+    target: B * 1000, apiKey: 'k' });
+  assert.deepEqual(fetchedAt, [B * 1000 + 50000, B * 1000 + 50000, B * 1000 + 80000],
+    'first poll +50s both pairs, retry +80s only the unpublished pair');
+  const gbp = result.assets.find(a => a.pair === 'GBP/USD');
+  assert.equal(gbp.attempts, 2);
+  assert.equal(gbp.latePoll, true);
+  assert.ok(gbp.signal, 'recovered candle still signals');
+  assert.equal(result.stored.length, 1);
+  assert.deepEqual(result.feedHealth, { dayUtc: '2026-12-21',
+    boundariesChecked: 1, pairChecks: 2, unpublished: 1, retried: 1,
+    recovered: 1, timeouts: 0, errors: 0, lastMissAt: null });
+  const page = await readForexState(pool, { now: () => B * 1000 + 90000, apiKey: 'k' });
+  assert.equal(page.feedHealth.recovered, 1);
+  const verdict = page.verdictHistory[0].pairs.find(v => v.pair === 'GBP/USD');
+  assert.equal(verdict.attempts, 2);
+  assert.equal(verdict.latePoll, true);
+  assert.equal(verdict.pollDelaySeconds, 80);
+  assert.equal(verdict.latestCandleCloseAt, new Date(B * 1000).toISOString());
+});
+
+test('the retry cap is hard, persisted, and shared across pairs', async () => {
+  const missingFeed = counter => async url => { counter.calls++;
+    const symbol = decodeURIComponent(url.match(/symbol=([^&]+)/)[1]);
+    return ok(tdPayload((symbol === 'GBP/USD' ? series()
+      : series({ base: 156.2 })).slice(0, -1), symbol)); };
+  // Cap already spent today: no retry credits, verdict still lands.
+  const spent = fakePool();
+  spent.state.summary = JSON.stringify({ boundaryAt: new Date((B - 300) * 1000).toISOString(),
+    assets: [], verdictHistory: [],
+    feedHealth: { ...emptyFeedHealth('2026-12-21'), retried: FOREX_RETRY_DAILY_CAP } });
+  const counter = { calls: 0 };
+  const capped = await runForexShadow(spent, { sleep: async () => {},
+    fetcher: missingFeed(counter), now: () => B * 1000 + 50000,
+    target: B * 1000, apiKey: 'k' });
+  assert.equal(counter.calls, 2, 'no retry past the cap');
+  assert.equal(capped.feedHealth.retried, FOREX_RETRY_DAILY_CAP);
+  assert.equal(capped.feedHealth.unpublished, 2);
+  assert.equal(capped.feedHealth.lastMissAt, new Date(B * 1000).toISOString());
+  assert.ok(capped.assets.every(a => /hasn't been published/.test(a.reason)));
+  // One credit left, both pairs unpublished: exactly one retry.
+  const nearly = fakePool();
+  nearly.state.summary = JSON.stringify({ boundaryAt: new Date((B - 300) * 1000).toISOString(),
+    assets: [], verdictHistory: [],
+    feedHealth: { ...emptyFeedHealth('2026-12-21'), retried: FOREX_RETRY_DAILY_CAP - 1 } });
+  const counter2 = { calls: 0 };
+  const one = await runForexShadow(nearly, { sleep: async () => {},
+    fetcher: missingFeed(counter2), now: () => B * 1000 + 50000,
+    target: B * 1000, apiKey: 'k' });
+  assert.equal(counter2.calls, 3);
+  assert.equal(one.feedHealth.retried, FOREX_RETRY_DAILY_CAP);
+  // Credit math: 576 boundary + 160 retry cap = 736 < 800 free credits.
+  assert.ok(576 + FOREX_RETRY_DAILY_CAP < 800);
+});
+
+test('feed health resets on the UTC day and merges like the verdict history', () => {
+  const before = { ...emptyFeedHealth('2026-12-21'), boundariesChecked: 200,
+    retried: 160, lastMissAt: '2026-12-21T20:00:00.000Z' };
+  const next = mergeFeedHealth(before, '2026-12-22T00:00:00.000Z',
+    { boundariesChecked: 1, pairChecks: 2, unpublished: 1, retried: 1, recovered: 1 });
+  assert.deepEqual(next, { dayUtc: '2026-12-22', boundariesChecked: 1,
+    pairChecks: 2, unpublished: 1, retried: 1, recovered: 1, timeouts: 0,
+    errors: 0, lastMissAt: null });
+  const same = mergeFeedHealth(next, '2026-12-22T00:05:00.000Z',
+    { boundariesChecked: 1, pairChecks: 2, timeouts: 1, missed: true });
+  assert.equal(same.boundariesChecked, 2);
+  assert.equal(same.timeouts, 1);
+  assert.equal(same.lastMissAt, '2026-12-22T00:05:00.000Z');
+});
+
+test('a late ping polls immediately, and a checked boundary never double-runs', async () => {
+  const pool = fakePool(); const counter = { calls: 0 };
+  // Ping lands 55s after the boundary: past crypto's cutoff, past the
+  // +50s poll mark — forex polls now, not at the next boundary.
+  const late = await boundaryRun(pool, B, { counter, now: B * 1000 + 55000,
+    gbp: series() });
+  assert.equal(counter.calls, 2);
+  assert.equal(late.pollDelaySeconds, 55);
+  assert.equal(late.stored.length, 1);
+  // Same boundary again (schedule + late ping): stored summary, zero calls.
+  const again = await boundaryRun(pool, B, { counter, now: B * 1000 + 58000,
+    gbp: series() });
+  assert.equal(counter.calls, 2, 'dedupe spends no credits');
+  assert.equal(again.deduped, true);
+  assert.equal(again.stored.length, 0);
+  assert.equal(again.feedHealth.boundariesChecked, 1);
+});
+
+test('sessions are DST-correct local hours, overlap differs summer vs winter', () => {
+  const at = s => forexSessions(Date.parse(s));
+  // Winter: London 08–17 GMT, New York 08–17 EST (13–22 UTC).
+  assert.deepEqual(at('2026-12-21T13:00:00Z').active, ['london', 'new-york']);
+  assert.equal(at('2026-12-21T13:00:00Z').primary, 'overlap');
+  assert.equal(at('2026-12-21T12:55:00Z').primary, 'london');
+  // Summer: London 08–17 BST (07–16 UTC), New York 08–17 EDT (12–21 UTC),
+  // so the overlap starts an hour earlier in UTC and ends an hour earlier.
+  assert.equal(at('2026-07-01T12:00:00Z').primary, 'overlap');
+  assert.equal(at('2026-07-01T16:00:00Z').primary, 'new-york');
+  assert.equal(at('2026-12-21T16:00:00Z').primary, 'overlap');
+  // US DST 2026: springs forward 8 March, falls back 1 November.
+  assert.ok(!at('2026-03-06T12:30:00Z').active.includes('new-york')); // 07:30 EST
+  assert.ok(at('2026-03-09T12:30:00Z').active.includes('new-york'));  // 08:30 EDT
+  assert.ok(at('2026-10-30T12:30:00Z').active.includes('new-york'));  // 08:30 EDT
+  assert.ok(!at('2026-11-02T12:30:00Z').active.includes('new-york')); // 07:30 EST
+  // UK DST 2026: BST from 29 March to 25 October.
+  assert.ok(!at('2026-03-27T07:30:00Z').active.includes('london'));   // 07:30 GMT
+  assert.ok(at('2026-03-30T07:30:00Z').active.includes('london'));    // 08:30 BST
+  assert.ok(at('2026-10-23T07:30:00Z').active.includes('london'));    // 08:30 BST
+  assert.ok(!at('2026-10-26T07:30:00Z').active.includes('london'));   // 07:30 GMT
+  // Sydney DST ends 5 April, starts 4 October (southern hemisphere).
+  assert.ok(at('2026-04-02T21:30:00Z').active.includes('sydney'));    // 08:30 AEDT
+  assert.ok(!at('2026-04-06T21:30:00Z').active.includes('sydney'));   // 07:30 AEST
+  assert.ok(!at('2026-10-01T21:30:00Z').active.includes('sydney'));   // 07:30 AEST
+  assert.ok(at('2026-10-05T21:30:00Z').active.includes('sydney'));    // 08:30 AEDT
+  // Tokyo never moves: 09–18 JST is 00–09 UTC all year.
+  assert.ok(at('2026-07-01T00:00:00Z').active.includes('tokyo'));
+  assert.ok(!at('2026-07-01T09:00:00Z').active.includes('tokyo'));
+  const open = at('2026-12-21T08:00:00Z');
+  assert.ok(open.openEvent.includes('london'));
+  assert.equal(open.minutesSinceOpen.london, 0);
+  assert.ok(open.overlaps.includes('tokyo+london'));
+});
+
+test('prime tier is home-matched or overlap; GBP/USD New York is suppressed', () => {
+  const at = s => forexSessions(Date.parse(s));
+  // GBP home (London), JPY home (Tokyo), overlap primes both.
+  assert.equal(sessionTierFor('GBP/USD', at('2026-12-21T10:00:00Z')), 'prime');
+  assert.equal(sessionTierFor('USD/JPY', at('2026-12-21T03:00:00Z')), 'prime');
+  assert.equal(sessionTierFor('USD/JPY', at('2026-12-21T14:00:00Z')), 'prime');
+  assert.equal(sessionTierFor('GBP/USD', at('2026-12-21T03:00:00Z')), 'standard');
+  assert.equal(sessionTierFor('USD/JPY', at('2026-12-21T10:00:00Z')), 'standard');
+  assert.equal(isSuppressedCell('GBP/USD', at('2026-12-21T19:00:00Z')), true);
+  assert.equal(isSuppressedCell('GBP/USD', at('2026-12-21T14:00:00Z')), false);
+  assert.equal(isSuppressedCell('USD/JPY', at('2026-12-21T19:00:00Z')), false);
+
+  // End to end: a Strong GBP/USD at 19:00 UTC is explained, not stored.
+  const NY = Date.parse('2026-12-21T19:00:00Z') / 1000;
+  const suppressed = evaluateForex(GBP, series({ end: NY }), NY);
+  assert.equal(suppressed.signal, null);
+  assert.equal(suppressed.suppressed, true);
+  assert.equal(suppressed.suppressedDirection, 'CALL');
+  assert.match(suppressed.reason, /SUPPRESSED/);
+  assert.match(suppressed.reason, /35\.2%.*n=88/);
+  // Prime signal carries the closest measured cells, labelled as such.
+  const prime = evaluateForex(GBP, series(), B);
+  assert.equal(prime.signal.sessionTier, 'prime');
+  assert.deepEqual(prime.signal.sessions, ['london', 'new-york']);
+  assert.match(prime.signal.reasons.join(' '), /55\.9% \(n=537\)/);
+  assert.match(prime.signal.reasons.join(' '), /nearest evidence, not an exact label/);
+  assert.equal(prime.signal.confidencePercent, 52.0, 'pair label stays the headline');
+});
+
+test('suppressed signals are never stored or counted; tier records split', async () => {
+  const pool = fakePool();
+  const NY = Date.parse('2026-12-21T19:00:00Z') / 1000;
+  const result = await boundaryRun(pool, NY, { gbp: series({ end: NY }) });
+  assert.equal(result.stored.length, 0);
+  assert.equal(pool.state.signals.length, 0);
+  const page = await readForexState(pool, { now: () => NY * 1000 + 60000, apiKey: 'k' });
+  assert.equal(page.pairs[0].suppressed, true);
+  assert.match(page.pairs[0].reason, /SUPPRESSED/);
+  assert.equal(page.verdictHistory[0].pairs[0].suppressed, true);
+  assert.equal(page.record.n, 0);
+  assert.equal(page.promotion.settled, 0);
+
+  // Forward records by tier and primary session; pre-tier rows stay honest.
+  const settled = fakePool();
+  const row = (id, tier, session, result) => ({ id, asset: 'GBP/USD',
+    direction: 'CALL', entry_price: 1.34, exit_price: 1.341, reasons: '[]',
+    window_start: new Date((B - id * 3600) * 1000),
+    expires_at: new Date((B - id * 3600 + 60) * 1000), result, rsi: 20,
+    vol_ratio: 1.6, regime: 'range', session, session_tier: tier,
+    sessions: '["london"]', rollover: 0, measured_win_rate: 52.0, measured_n: 686 });
+  settled.state.signals.push(row(1, 'prime', 'overlap', 'won'),
+    row(2, 'prime', 'london', 'lost'), row(3, 'standard', 'tokyo', 'won'),
+    row(4, null, 'asian', 'lost'));
+  const split = await readForexState(settled, { now: () => B * 1000, apiKey: 'k' });
+  assert.deepEqual([split.byTier.prime.won, split.byTier.prime.lost], [1, 1]);
+  assert.equal(split.byTier.standard.won, 1);
+  assert.equal(split.byTier['pre-tier'].lost, 1);
+  assert.equal(split.bySession.overlap.won, 1);
+  assert.equal(split.bySession.asian.lost, 1);
+  assert.equal(split.history[0].sessions[0], 'london');
+});
+
+test('migration adds columns and the setup unique key once, idempotently', async () => {
+  // A production-shaped catalog: old columns, old unique key.
+  const catalog = { columns: ['id', 'asset', 'direction', 'entry_price',
+      'reasons', 'window_start', 'created_at', 'expires_at', 'exit_price',
+      'result', 'rsi', 'vol_ratio', 'regime', 'regime_direction', 'session',
+      'rollover', 'measured_win_rate', 'measured_n'],
+    indexes: [{ name: 'PRIMARY', nonUnique: 0, cols: 'id' },
+      { name: 'asset', nonUnique: 0, cols: 'asset,window_start' },
+      { name: 'created', nonUnique: 1, cols: 'created_at' }],
+    alters: [] };
+  const pool = {
+    async query(sql) { catalog.alters.push(sql);
+      const add = sql.match(/ADD COLUMN (\w+)/);
+      if (add) catalog.columns.push(add[1]);
+      const drop = sql.match(/DROP INDEX `([^`]+)`/);
+      if (drop) catalog.indexes = catalog.indexes.filter(i => i.name !== drop[1]);
+      if (sql.includes('ADD UNIQUE KEY'))
+        catalog.indexes.push({ name: 'uniq_forex_asset_window_setup',
+          nonUnique: 0, cols: 'asset,window_start,setup' });
+      return [[]]; },
+    async execute(sql) {
+      if (sql.includes('information_schema.COLUMNS'))
+        return [catalog.columns.map(name => ({ name }))];
+      if (sql.includes('information_schema.STATISTICS'))
+        return [catalog.indexes];
+      return [{ affectedRows: 1 }]; } };
+  await migrateForexTables(pool);
+  assert.ok(catalog.columns.includes('setup'));
+  assert.ok(catalog.columns.includes('sessions'));
+  assert.ok(catalog.columns.includes('session_tier'));
+  assert.ok(catalog.indexes.some(i => i.cols === 'asset,window_start,setup'));
+  assert.ok(!catalog.indexes.some(i => i.cols === 'asset,window_start'));
+  const firstAlters = catalog.alters.length;
+  assert.ok(firstAlters >= 5);
+  await migrateForexTables(pool);
+  assert.equal(catalog.alters.length, firstAlters, 'second run alters nothing');
+});
+
+test('the page shows suppression and feed health, with no session showcase', async t => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { createServer } = await import('vite');
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null } });
+  t.after(() => vite.close());
+  const { ForexSection } = await vite.ssrLoadModule('/src/BinaryTrader.jsx');
+  const pool = fakePool();
+  const NY = Date.parse('2026-12-21T19:00:00Z') / 1000;
+  await boundaryRun(pool, NY, { gbp: series({ end: NY }) });
+  const page = await readForexState(pool, { now: () => NY * 1000 + 120000, apiKey: 'k' });
+  const html = renderToStaticMarkup(createElement(ForexSection,
+    { forex: page, now: NY * 1000 + 120000 }));
+  assert.match(html, /Suppressed — Strong CALL not counted/);
+  assert.match(html, /35\.2%/);
+  assert.match(html, /Feed health today \(UTC\): 1 boundaries checked/);
+  assert.match(html, /0 of 160 retry credits used/);
+  assert.doesNotMatch(html, /New York session now|London session now|By session \(shadow\)/);
+  assert.doesNotMatch(html, /NaN|undefined/);
 });
