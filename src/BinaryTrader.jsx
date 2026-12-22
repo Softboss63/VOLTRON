@@ -369,6 +369,32 @@ export function ForexSection({ forex, now = Date.now() }) {
   </section>;
 }
 
+
+// Order-flow research shadow: forward-collected, no backtest exists, and
+// it is labelled that way. Purple so it never blends with the fade tiers.
+export function ResearchSection({ research }) {
+  if (!research) return null;
+  const r = research.record || {};
+  return <section aria-label="Order-flow research shadow" className="binary-card research-shadow">
+    <div className="binary-line">
+      <h2><span aria-hidden="true">{research.indicator?.emoji}</span> Order-flow — research shadow</h2>
+      <span className="binary-waiting">collecting forward · never Telegram</span>
+    </div>
+    <p className="accounting-hint">{research.rule}</p>
+    <p className="accounting-hint">{research.note}</p>
+    <p><strong>Record:</strong> {record(r)} · {research.pending} pending ·{' '}
+      {research.checks} boundary checks recorded
+      {research.lastCheckAt ? ` · last check ${watShort(research.lastCheckAt)} WAT` : ' · first boundary check lands within 5 minutes'}.</p>
+    <p className="accounting-hint">Promotion bar: {research.promotion?.settled ?? 0} of{' '}
+      {research.promotion?.bar ?? 200} settled above the 55.6% break-even, then Franklin decides.
+      Nothing switches on automatically.</p>
+    {research.recent?.length > 0 && <ul className="binary-reasons">
+      {research.recent.map((x, i) => <li key={i}>{x.pair} {x.direction} · imbalance {x.imbalance} ·{' '}
+        {watShort(x.windowStart)} WAT · {x.result || 'pending'}</li>)}
+    </ul>}
+  </section>;
+}
+
 export default function BinaryTrader() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -540,6 +566,8 @@ export default function BinaryTrader() {
 
 
       <ForexSection forex={data.forex} now={now}/>
+
+      <ResearchSection research={data.research}/>
 
       <section aria-label="Fundamental analysis" className="binary-card binary-fundamentals">
         <div className="binary-line">

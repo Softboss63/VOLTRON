@@ -38,6 +38,8 @@ import { fetchTrades, subminuteReadings, confirmationFor } from './binary-submin
 import { fundamentals as loadFundamentals, assetFundamentals, newsStateFor, volatilityState } from './binary-fundamentals.js';
 import { runForexShadow, readForexState, forexClock,
   FOREX_RECOVERY_AFTER_MS } from './binary-forex.js';
+import { orderFlowReading, recordOrderFlowChecks, readResearchState,
+  createResearchTables, ORDERFLOW_SETUP } from './binary-research.js';
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
@@ -460,6 +462,30 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     if (updated.affectedRows) settledCount++;
   }
 
+  // Research shadow settles on the same exact candle, in its own table,
+  // so it can never enter the live record. A research failure never
+  // blocks a live signal.
+  try {
+    await createResearchTables(pool);
+    const [researchExpired] = await pool.execute(
+      `SELECT id, asset, direction, entry_price, expires_at
+       FROM binary_research_signals
+       WHERE result IS NULL AND direction IS NOT NULL
+         AND expires_at <= UTC_TIMESTAMP(3)
+       ORDER BY expires_at LIMIT 50`);
+    for (const row of Array.isArray(researchExpired) ? researchExpired : []) {
+      const settled = settleExact(candlesByPair.get(row.asset), {
+        direction: row.direction, entryPrice: row.entry_price,
+        expiresAtMs: new Date(row.expires_at).getTime() });
+      if (!settled) continue;
+      await pool.execute(
+        'UPDATE binary_research_signals SET result=?, exit_price=? WHERE id=? AND result IS NULL',
+        [settled.result, settled.exit, row.id]);
+    }
+  } catch (error) {
+    console.warn('Research shadow settlement failed:', error.code || 'internal');
+  }
+
   const enabledUsers = await enabledBinaryUsers(pool).catch(() => 0);
   const lateBy = target != null ? now() - target : null;
   const signalling = target != null && lateBy <= EMISSION_CUTOFF_MS;
@@ -585,6 +611,22 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     }
   }
 
+  // Order-flow research checks ride the trades already fetched for
+  // sub-minute confirmation (final 15s before the boundary, no
+  // lookahead). Shadow only: no Telegram path exists for these rows.
+  let researchStored = [];
+  if (signalling) {
+    try {
+      researchStored = await recordOrderFlowChecks(pool, {
+        boundaryMs: target,
+        readings: assets.filter(a => a.price != null).map(a => ({
+          pair: a.pair, price: a.price,
+          reading: orderFlowReading(tradesByPair.get(a.pair) || [], target / 1000) })) });
+    } catch (error) {
+      console.warn('Research shadow recording failed:', error.code || 'internal');
+    }
+  }
+
   // A failed Telegram drop gets retried only while it still resembles the
   // backtested trade — inside the same 15s cutoff — and only after
   // re-checking the switch, so turning the trader off stops retries too.
@@ -690,7 +732,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
       regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null,
       subminute: a.subminute ?? null })),
-    setups: [...FADE_1M_SETUP_IDS], assets, forex,
+    setups: [...FADE_1M_SETUP_IDS], assets, forex, researchStored,
     fundamentals: fundCache && { fetchedAt: fundCache.fetchedAt,
       cacheAgeSeconds: fundCache.cacheAgeSeconds ?? null,
       fearGreed: fundCache.fearGreed, sources: fundCache.sources,
@@ -785,6 +827,7 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
     last10: performance(settled, 10),
     previous5m: tallyRows(previous),
     forex: await readForexState(pool, { now, apiKey: forexApiKey }),
+    research: await readResearchState(pool, { now }).catch(() => null),
     note: 'Live record of the 1-minute tiers since the rebuild, shadow signals included in the headline tallies and settled against the exact Coinbase candle that closes 60 seconds after entry. Units assume flat 1-unit stakes at 80% payout, so break-even is 55.6%. This measures spot; an OTC platform quote is a different price, and a few dozen trades can look broken or brilliant by chance alone.',
   };
 }
@@ -843,6 +886,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
     fundamentals: latest?.summary?.fundamentals || null,
     fundamentalsNote: FUNDAMENTALS_NOTE,
     forex: await readForexState(pool, { now, apiKey: forexApiKey }),
+    research: await readResearchState(pool, { now }).catch(() => null),
     platforms: ['Pocket Option', 'Binomo'],
     history: (Array.isArray(history) ? history : []).map(h => {
       const tier = tierOf(h.setup);
