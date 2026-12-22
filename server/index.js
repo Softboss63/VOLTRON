@@ -49,7 +49,10 @@ app.use('/api/widgets', widgetRouter(fixtures));
 app.use('/api/accounting', requireUser(pool), accountingRouter(pool, { booking: sportyBet }));
 // Public but claim-throttled (one real cycle per minute) so a
 // scheduler/pinger can keep predictions flowing promptly; summary only.
-app.use('/api/binary', binaryCycleRouter({ pool, telegram: createBot(pool) }));
+// Forex shadow checks run as background work after the cycle response,
+// so the feed's publish lag can never hold a scheduler ping open.
+app.use('/api/binary', binaryCycleRouter({ pool, telegram: createBot(pool),
+  background: serverless ? waitUntil : null }));
 app.use('/api/binary', requireUser(pool), binaryRouter({ pool, telegram: createBot(pool) }));
 const predictionStore = createPredictionStore(pool);
 const daily = createDailyPredictions({ feed, store: predictionStore });
