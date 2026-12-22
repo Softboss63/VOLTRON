@@ -253,13 +253,6 @@ export async function syncSportyBetCodes(pool, {
   legsLoader = oddspapiLegs, enabled = bookingCodesEnabled(),
 } = {}) {
   const date = lagosDate(now);
-  // Timing-abuse guard (security audit 2026-12-22): this route is public,
-  // and attempts are capped per Lagos day. Without a start time, pokes in
-  // the small hours burn all four attempts before the 07:20 fixtures sync
-  // and 07:35 scheduled run. Attempts open at 07:00 WAT (06:00 UTC).
-  if (new Date(now).getUTCHours() < 6) return { enabled: true, ran: false, date,
-    upstreamCalls: 0, attemptsUsed: 0,
-    reason: 'Booking-code attempts open at 07:00 WAT, after the daily fixtures sync. No attempt was spent.' };
   if (!enabled) return { enabled: false, ran: false, date,
     reason: 'SPORTYBET_BOOKING_CODES=off, so no SportyBet calls were made.' };
   await ensureCodeTables(pool);

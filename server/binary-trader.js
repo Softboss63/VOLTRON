@@ -32,12 +32,11 @@
 // only read; the deduped cycle is the only writer of signals.
 import express from 'express';
 import { analyzeFade, snapshotAsset, limitPerWindow, settleExact,
-  FADE_1M_TIERS, FADE_1M_SETUP_IDS, CRYPTO_SETUP_IDS, TREND_EXTENSION, PREVIOUS_5M, REGIME_EVIDENCE,
+  FADE_1M_TIERS, FADE_1M_SETUP_IDS, PREVIOUS_5M, REGIME_EVIDENCE,
   BREAK_EVEN, ASSUMED_PAYOUT, tierView } from './binary-analysis.js';
 import { fetchTrades, subminuteReadings, confirmationFor } from './binary-subminute.js';
 import { fundamentals as loadFundamentals, assetFundamentals, newsStateFor, volatilityState } from './binary-fundamentals.js';
-import { runForexShadow, readForexState, forexClock,
-  FOREX_RECOVERY_AFTER_MS } from './binary-forex.js';
+import { runForexShadow, readForexState } from './binary-forex.js';
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
@@ -359,7 +358,7 @@ export function performance(settled, count = 10) {
   return {
     trades: last.length, won, lost, draws, winRate, streak,
     sequence: last.map(t => t.result === 'won' ? 'W' : t.result === 'lost' ? 'L' : 'D').reverse(),
-    entries: last.map(t => { const tier = FADE_1M_TIERS.find(x => x.id === t.setup) || (t.setup === TREND_EXTENSION.id ? TREND_EXTENSION : null);
+    entries: last.map(t => { const tier = FADE_1M_TIERS.find(x => x.id === t.setup) || null;
       return { result: t.result === 'won' ? 'W' : t.result === 'lost' ? 'L' : 'D', asset: t.asset, direction: t.direction,
         tier: tier?.tier ?? null, tierName: tier?.name ?? null, indicator: tier?.indicator ?? null,
         confidencePercent: tier?.measured.winRate ?? null }; }).reverse(),
@@ -400,8 +399,7 @@ const watTime = ms => new Intl.DateTimeFormat('en-GB',
 // last-10 record stays display only — ten trades can't tell an edge from
 // noise, so it doesn't steer anything.
 export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
-  now = Date.now, sleep = sleepReal, source = 'sync', plan, forexApiKey,
-  background = null } = {}) {
+  now = Date.now, sleep = sleepReal, source = 'sync', plan, forexApiKey } = {}) {
   await ensureBinaryDayReset(pool, { now });
   plan ||= cyclePlan(now());
   const { target } = plan;
@@ -596,22 +594,22 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       `SELECT id, asset, direction, entry_price, confidence, reasons, window_start,
               expires_at, setup, calibrated_probability, tier, regime, regime_direction
        FROM binary_signals
-       WHERE notified=0 AND shadow=0 AND setup IN (${CRYPTO_SETUP_IDS.map(() => '?').join(',')})
+       WHERE notified=0 AND shadow=0 AND setup IN (${FADE_1M_SETUP_IDS.map(() => '?').join(',')})
          AND window_start > UTC_TIMESTAMP(3) - INTERVAL 15 SECOND
          AND window_start <= UTC_TIMESTAMP(3)
-       ORDER BY window_start DESC LIMIT 5`, [...CRYPTO_SETUP_IDS]);
+       ORDER BY window_start DESC LIMIT 5`, [...FADE_1M_SETUP_IDS]);
     for (const row of Array.isArray(pending) ? pending : []) {
       const age = now() - new Date(row.window_start).getTime();
       if (age < 0 || age > EMISSION_CUTOFF_MS) continue; // stale: never sent
       if (stored.some(item => item.pair === row.asset && (item.shadow || item.telegramSent > 0)))
         continue;
-      const tier = FADE_1M_TIERS.find(t => t.id === row.setup) || (row.setup === TREND_EXTENSION.id ? TREND_EXTENSION : FADE_1M_TIERS[0]);
+      const tier = FADE_1M_TIERS.find(t => t.id === row.setup) || FADE_1M_TIERS[0];
       const chats = await binaryRecipients(pool, tier.tier).catch(() => []);
       if (!chats.length) continue; // switched off since emission
       const delivery = await sendTo({ pair: row.asset, price: row.entry_price,
         regime: row.regime ? { id: row.regime, direction: row.regime_direction } : null,
         signal: { direction: row.direction, confidence: row.confidence,
-          setup: tier.id, setupName: tier.id === TREND_EXTENSION.id ? 'Trend-extension snapback · Bollinger 2σ' : `Fade 1-minute · Tier ${tier.tier} ${tier.name}`,
+          setup: tier.id, setupName: `Fade 1-minute · Tier ${tier.tier} ${tier.name}`,
           tier: tier.tier, tierName: tier.name, indicator: tier.indicator, confidencePercent: tier.measured.winRate, regime: row.regime,
           regimeDirection: row.regime_direction, measured: tier.measured,
           belowBreakEven: tierView(tier).belowBreakEven,
@@ -629,55 +627,12 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     console.warn('Binary signal Telegram retry failed:', error.code || 'internal');
   }
 
-  // Forex shadow runs last, after crypto has stored, sent and retried
-  // everything it owes. A slow Twelve Data feed can skip a forex window;
-  // it can never delay a crypto signal, and without a key this makes zero
-  // upstream calls. Crypto's 15s emission cutoff does not apply here: a
-  // scheduler ping 16–60s late is a missed boundary for crypto, but forex
-  // still checks that boundary (polling immediately if its +50s mark has
-  // passed), because a shadow verdict a few seconds late measures the
-  // same rule, while a silently dropped boundary measures nothing.
-  // runForexShadow dedupes a boundary already checked, so the late ping
-  // can never double-run or double-charge it. See binary-forex.js.
-  // Recovery: background execution can be dropped silently (the 05:30 UTC
-  // verdict on 2026-12-22 never landed and nothing logged an error), so a
-  // mid-minute cycle whose latest boundary is past its poll+retry window
-  // asks forex for that boundary again. runForexShadow dedupes a boundary
-  // already in the verdict history with zero upstream calls, so this costs
-  // a database read on quiet minutes and only spends credits when a
-  // verdict is genuinely missing.
-  const lastBoundary = Math.floor(now() / BOUNDARY_MS) * BOUNDARY_MS;
-  const recoveryTarget = target == null && plan.missedBoundary == null
-    && now() - lastBoundary > FOREX_RECOVERY_AFTER_MS
-    && forexClock(lastBoundary).open ? lastBoundary : null;
-  const forexTarget = target ?? plan.missedBoundary ?? recoveryTarget;
-  // Forex must never hold the cycle response open. An early ping arrives
-  // up to 53s before the boundary and waits for it; forex then sleeps
-  // until boundary+50s (retry +80s) for Twelve Data to publish. Awaited
-  // inline, that made every pre-boundary ping a 100s+ hang and the
-  // scheduler timed out at 90s with zero bytes (03:39, 03:44, 03:49 WAT
-  // on 2026-12-22, three for three). On serverless the forex check runs
-  // as background work (waitUntil) after the response; crypto has
-  // already stored and sent everything it owes by then, and the forex
-  // verdict lands in its own tables when the poll completes. Without a
-  // background runner (local/tests) it is awaited as before.
-  let forex = null;
-  if (forexTarget != null) {
-    const forexWork = runForexShadow(pool,
-      { fetcher, now, sleep, target: forexTarget, apiKey: forexApiKey })
-      .catch(error => {
-        console.warn('Forex shadow check failed:', error.code || error.message || 'internal');
-        return null;
-      });
-    if (background) {
-      background(forexWork);
-      forex = { state: 'deferred', boundaryAt: new Date(forexTarget).toISOString(),
-        stored: [], settledCount: 0,
-        note: 'Forex checks this boundary in the background once the feed publishes its candle; the verdict lands on the trader page without holding the cycle response open.' };
-    } else {
-      forex = await forexWork;
-    }
-  }
+  // Forex shadow runs last, on boundary pings only, after crypto has
+  // stored, sent and retried everything it owes. A slow Twelve Data feed
+  // can skip a forex window; it can never delay a crypto signal, and
+  // without a key this makes zero upstream calls. See binary-forex.js.
+  const forex = target == null ? null
+    : await runForexShadow(pool, { fetcher, now, target, apiKey: forexApiKey });
 
   const waiting = assets.filter(a => !a.signal)
     .map(a => ({ pair: a.pair, reason: a.reason || 'NO TRADE — waiting.' }));
@@ -690,7 +645,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
       regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null,
       subminute: a.subminute ?? null })),
-    setups: [...CRYPTO_SETUP_IDS], assets, forex,
+    setups: [...FADE_1M_SETUP_IDS], assets, forex,
     fundamentals: fundCache && { fetchedAt: fundCache.fetchedAt,
       cacheAgeSeconds: fundCache.cacheAgeSeconds ?? null,
       fearGreed: fundCache.fearGreed, sources: fundCache.sources,
@@ -745,11 +700,11 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
   const [pendingRows] = await pool.execute(
     `SELECT setup FROM binary_signals WHERE result IS NULL AND setup IS NOT NULL`);
   const all = Array.isArray(settledRows) ? settledRows : [];
-  const settled = all.filter(r => CRYPTO_SETUP_IDS.includes(r.setup));
+  const settled = all.filter(r => FADE_1M_SETUP_IDS.includes(r.setup));
   const previous = all.filter(r => r.setup === PREVIOUS_5M.id);
   const delivered = settled.filter(r => !Number(r.shadow));
   const pending = (Array.isArray(pendingRows) ? pendingRows : [])
-    .filter(r => CRYPTO_SETUP_IDS.includes(r.setup)).length;
+    .filter(r => FADE_1M_SETUP_IDS.includes(r.setup)).length;
   const byConfirmation = rows => Object.fromEntries(
     ['confirmed', 'partial', 'unconfirmed', 'no-data']
       .map(state => [state, tallyRows(rows.filter(r => (r.confirmation || 'no-data') === state))]));
@@ -771,10 +726,6 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
     delivered: tallyRows(delivered),
     shadow: tallyRows(settled.filter(r => Number(r.shadow))),
     tiers,
-    trendTechnique: { id: TREND_EXTENSION.id, name: TREND_EXTENSION.name,
-      indicator: TREND_EXTENSION.indicator, confidencePercent: TREND_EXTENSION.measured.winRate,
-      backtest: TREND_EXTENSION.measured,
-      live: tallyRows(settled.filter(r => r.setup === TREND_EXTENSION.id)) },
     byTier: Object.fromEntries(tiers.map(t => [t.id, t.live])),
     byConfirmation: byConfirmation(settled),
     fundamentals: {
@@ -814,15 +765,14 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
   // Live stats judge the 1-minute tiers only. The previous 5-minute fade
   // keeps a separate tally, because blending a 59% 5-minute rule into a
   // 1-minute record would flatter exactly the number Franklin needs raw.
-  const settled = all.filter(r => CRYPTO_SETUP_IDS.includes(r.setup));
+  const settled = all.filter(r => FADE_1M_SETUP_IDS.includes(r.setup));
   const previous = all.filter(r => r.setup === PREVIOUS_5M.id);
   const group = key => Object.fromEntries(
     [...new Set(settled.map(r => r[key]))].map(v => [v, tallyRows(settled.filter(r => r[key] === v))]));
   const tiers = FADE_1M_TIERS.map(t => ({ ...tierView(t),
     live: tallyRows(settled.filter(r => r.setup === t.id)) }));
   const nextBoundary = Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS;
-  const tierOf = setup => FADE_1M_TIERS.find(t => t.id === setup)
-    || (setup === TREND_EXTENSION.id ? TREND_EXTENSION : null);
+  const tierOf = setup => FADE_1M_TIERS.find(t => t.id === setup) || null;
   return {
     generatedAt: new Date(now()).toISOString(),
     expiryMinutes: EXPIRY_MINUTES,
@@ -833,10 +783,6 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
     assumedPayout: ASSUMED_PAYOUT,
     settings,
     tiers,
-    trendTechnique: { id: TREND_EXTENSION.id, name: TREND_EXTENSION.name,
-      indicator: TREND_EXTENSION.indicator, confidencePercent: TREND_EXTENSION.measured.winRate,
-      measured: TREND_EXTENSION.measured, addedPerDay: TREND_EXTENSION.addedPerDay,
-      live: tallyRows(settled.filter(r => r.setup === TREND_EXTENSION.id)) },
     droppedAssets: DROPPED_ASSETS,
     nextBoundaryAt: new Date(nextBoundary).toISOString(),
     lastCycle: latest && { source: latest.source, ranAt: latest.ranAt,
@@ -858,8 +804,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
       return { ...h, reasons: decode(h.reasons), subminute: decode(h.subminute), fundamentals: decode(h.fundamentals), shadow: Boolean(Number(h.shadow)),
         tier: tier?.tier ?? null, tierName: tier?.name ?? null, indicator: tier?.indicator ?? null, confidencePercent: tier?.measured.winRate ?? null,
         previous5m: h.setup === PREVIOUS_5M.id,
-        setupLabel: tier?.id === TREND_EXTENSION.id ? 'Trend-extension snapback · Bollinger 2σ'
-          : tier ? `Tier ${tier.tier} ${tier.name} · 1-minute`
+        setupLabel: tier ? `Tier ${tier.tier} ${tier.name} · 1-minute`
           : h.setup === PREVIOUS_5M.id ? 'Previous 5-minute fade (excluded from live stats)'
           : h.setup };
     }),
@@ -887,7 +832,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
 // plan, so a ping 50s before a boundary, the boundary minute's own ping,
 // and anyone else calling the endpoint are all the same cycle.
 export async function runThrottledBinaryCycle(pool, { telegram = null,
-  fetcher = fetch, now = Date.now, sleep = sleepReal, background = null } = {}) {
+  fetcher = fetch, now = Date.now, sleep = sleepReal } = {}) {
   await createBinaryTables(pool);
   const plan = cyclePlan(now());
   const claimKey = new Date(plan.claimKey);
@@ -902,7 +847,7 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
     nextBoundaryAt: summary?.nextBoundaryAt
       || new Date(Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS).toISOString(),
     expiryMinutes: EXPIRY_MINUTES, cycleSeconds: 60,
-    setups: [...CRYPTO_SETUP_IDS],
+    setups: [...FADE_1M_SETUP_IDS],
     enabledUsers: summary?.enabledUsers ?? null,
     regimes: summary?.regimes || [],
     stored: summary?.stored || [], settledCount: summary?.settledCount || 0,
@@ -920,7 +865,7 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
   }
   try {
     const result = await runBinaryCycle(pool,
-      { telegram, fetcher, now, sleep, source: 'trigger', plan, background });
+      { telegram, fetcher, now, sleep, source: 'trigger', plan });
     return { ...shape(true, result.automation), generatedAt: result.generatedAt };
   } catch (error) {
     await pool.execute('DELETE FROM binary_cycle_claims WHERE window_start = ?',
@@ -929,10 +874,10 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
   }
 }
 
-export function binaryCycleRouter({ pool, telegram = null, fetcher = fetch, now = Date.now, sleep, background = null }) {
+export function binaryCycleRouter({ pool, telegram = null, fetcher = fetch, now = Date.now, sleep }) {
   const router = express.Router();
   const handler = (req, res, next) => runThrottledBinaryCycle(pool,
-    { telegram, fetcher, now, background, ...(sleep ? { sleep } : {}) })
+    { telegram, fetcher, now, ...(sleep ? { sleep } : {}) })
     .then(summary => { res.set('Cache-Control', 'no-store'); res.json(summary); })
     .catch(next);
   router.get('/cycle', handler);

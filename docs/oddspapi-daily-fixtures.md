@@ -23,7 +23,7 @@ A normal day costs six billable requests at most:
 | Call | Requests | Why |
 |---|---|---|
 | `GET /v4/account` | 0 (unmetered) | Plan, `request_count`, and which bookmakers the key actually carries |
-| `GET /v4/fixtures` × ≤5 | ≤5 | One per league, because the endpoint takes a single `tournamentId`. Fourteen-day window, `statusId=0`, `hasOdds=true` |
+| `GET /v4/fixtures` × ≤5 | ≤5 | One per league, because the endpoint takes a single `tournamentId`. Seven-day window, `statusId=0`, `hasOdds=true` |
 | `GET /v4/odds-by-tournaments` | 1 | Every league that has fixtures in one call (up to 5 `tournamentIds`), one bookmaker, every market in one response |
 
 Discovery (`/tournaments` + `/markets`) runs only when the cached catalogue
@@ -64,15 +64,6 @@ yesterday's rows and doesn't get priced; odds are replaced only for
 fixtures the current sync actually priced; fixtures with not one usable
 price count as a named failure, not a sync. Rows for games more than two
 days past kickoff get cleaned up.
-
-A league with nothing in the window answers `404 FIXTURE_NOT_FOUND` rather
-than an empty list — learned the hard way on 2026-12-22, when the Christmas
-break sync died on the first empty league and priced nothing. That 404 is
-treated as zero fixtures for that league and the sync continues with the
-rest. Only when every league is empty does the sync fail, honestly, keeping
-the last good sync's timestamp so stored data keeps its real age on the
-page. The lookahead is 14 days for the same one-request-per-league cost, so
-a thin week still reaches the next real fixture round (Boxing Day).
 
 ## Markets and Franklin's rules
 

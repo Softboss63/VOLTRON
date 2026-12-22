@@ -49,10 +49,7 @@ app.use('/api/widgets', widgetRouter(fixtures));
 app.use('/api/accounting', requireUser(pool), accountingRouter(pool, { booking: sportyBet }));
 // Public but claim-throttled (one real cycle per minute) so a
 // scheduler/pinger can keep predictions flowing promptly; summary only.
-// Forex shadow checks run as background work after the cycle response,
-// so the feed's publish lag can never hold a scheduler ping open.
-app.use('/api/binary', binaryCycleRouter({ pool, telegram: createBot(pool),
-  background: serverless ? waitUntil : null }));
+app.use('/api/binary', binaryCycleRouter({ pool, telegram: createBot(pool) }));
 app.use('/api/binary', requireUser(pool), binaryRouter({ pool, telegram: createBot(pool) }));
 const predictionStore = createPredictionStore(pool);
 const daily = createDailyPredictions({ feed, store: predictionStore });
@@ -154,11 +151,11 @@ app.get('/api/oddspapi/sync', rateLimit({ windowMs: 60000, limit: 6,
 app.get('/api/sportybet/access', rateLimit({ windowMs: 60000, limit: 10,
   message: { error: 'Too many access checks. Try again in a minute.' } }), wrap(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  // cached() dedupes in-flight calls across instances, so a burst at cache
-  // expiry fires one probe, not many (security audit 2026-12-22).
-  const probe = await cached('sportybet:access-probe',
-    { ttlSeconds: 6 * 3600, staleSeconds: 0 }, () => probeSportyBetAccess());
-  res.json(probe);
+  const cachedProbe = await cacheGet('sportybet:access-probe');
+  if (cachedProbe) return res.json({ ...cachedProbe, cached: true });
+  const probe = await probeSportyBetAccess();
+  await cacheSet('sportybet:access-probe', probe, 6 * 3600);
+  res.json({ ...probe, cached: false });
 }));
 // The only route that talks to SportyBet for booking codes. A TiDB claim
 // shared across instances records every attempt: a 19411 or a success
@@ -234,7 +231,7 @@ app.get('/api/daily', wrap(async (req, res) => {
   register(predictions);
   res.json({ date, predictions, job: daily.status(date), storage: 'MySQL' });
 }));
-app.post('/api/daily', requireUser(pool), wrap(async (req, res) => {
+app.post('/api/daily', wrap(async (req, res) => {
   const date = requestDate(req), board = await loadSportyBoard(date);
   res.status(202).json({ job: startDaily(date, board.fixtures) });
 }));

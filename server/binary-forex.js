@@ -1,39 +1,21 @@
 // Forex shadow engine for the Binary Expert Trader (2026-12-21,
 // docs/binary-trader-forex-shadow.md). A separate engine with its own
-// evidence, because the crypto rule mostly didn't transfer — and the
-// evidence got weaker the day it shipped, which is exactly why the labels
-// below aren't the ones it shipped with. On 2026-12-22 Franklin ordered
-// forex built the way crypto is built — frequent tiered signals,
-// colour-coded, every tier labelled with its measured rate and the
-// below-break-even ones labelled plainly rather than withheld — so
-// Standard and Frequent ship beside Strong (about 23.5 counted signals a
-// trading day across both pairs), each tier tracked separately forward. The first backtest covered
-// August to mid-November 2026 and found GBP/USD Strong at 57.6% and
-// USD/JPY at 56.3%. Extending the sample to January–13 November (about
-// 323,000 1-minute candles a pair, 226 trading days, rollover excluded,
-// original numbers reproduced exactly on the original window first) showed
-// that window had caught the rule in its best stretch of the year: the two
-// pairs together won 50.5% from January to 10 July (n=839), 57.3% in the
-// recent holdout (n=627), and 53.4% over the full sample (n=1,466,
-// -56.6 units). GBP/USD sits at 52.0% and USD/JPY at 54.6%, both below the
-// 55.6% break-even at 80% payout, and the page says so plainly instead of
-// keeping a favourable window as the headline. Eight additional setups
-// were pre-registered and tested on the same sample; all ten primary cells
-// failed holdout, so frequency stays what Strong alone produces, about 6.7
-// signals a trading day (6.3 counted since the GBP/USD New York cell was
-// suppressed on 2026-12-22; see forex-sessions.js). The recent holdout is the only reason this is
-// still worth measuring forward, and the forward shadow record — not the
-// backtest — decides whether there's anything here.
+// evidence, because the crypto rule mostly didn't transfer: over 103 days
+// of real 1-minute history the pooled Strong tier won 54.8% (holdout
+// 52.6%) against a 55.6% break-even at 80% payout, Standard 51.2% and
+// Frequent 52.7%. Only GBP/USD Strong (57.6%, n=250) and USD/JPY Strong
+// (56.3%, n=355) held above break-even in holdout too. EUR/USD, AUD/USD
+// and gold lose, so they aren't here, and forex Standard/Frequent tiers
+// don't exist — frequency has to be earned with new evidence, not borrowed
+// from crypto.
 //
 // Promotion criteria, written down before the first signal: forex starts
 // in shadow, shown on the trader page with its own measured labels and
 // never sent to Telegram. It becomes eligible for a promotion decision
 // only after at least 200 settled shadow signals (both pairs, rollover
 // excluded, draws excluded from the rate) whose win rate clears the 55.6%
-// break-even. On the full-sample numbers that bar may well never be
-// reached, and nothing in the copy should imply otherwise. Reaching it
-// would still flip nothing by itself; the page shows the progress and
-// Franklin decides.
+// break-even. Reaching that bar flips nothing by itself; the page shows
+// the progress and Franklin decides.
 //
 // Three safety properties matter as much as the rule. First, forex runs
 // after crypto has already stored and sent its signals, with its own short
@@ -47,97 +29,26 @@
 // and revert in ways an OTC quote won't reproduce. Rollover candidates are
 // logged under a pre-registered flag, settled separately, and kept out of
 // the forward record and the promotion count.
-import { analyzeFade, settleExact, BREAK_EVEN, ASSUMED_PAYOUT,
-  STRONG_RSI_CALL, STRONG_RSI_PUT, VOL_RATIO_MIN } from './binary-analysis.js';
-import { forexSessions, sessionTierFor, isSuppressedCell,
-  FOREX_PRIME_LABEL } from './forex-sessions.js';
+import { analyzeFade, settleExact, BREAK_EVEN, ASSUMED_PAYOUT } from './binary-analysis.js';
 
-// Full-sample labels (January–13 November 2026, rollover excluded).
-// train is January–10 July, holdout 10 July–13 November, perDay is per
-// trading day. Both win rates sit below break-even.
-// Tiered labels, shipped design (ATR14/ATR60 > 1.2, GBP/USD New York-only
-// suppression applied, rollover excluded), January-13 November 2026,
-// 226 trading days, DST-correct sessions. Tier 1 Strong RSI <=25/>=75,
-// Tier 2 Standard 26-30/70-74, Tier 3 Frequent 31-35/65-69 — the same
-// bands and colours as crypto, with forex's own measured rates. Every
-// tier sits below the 55.6% break-even on the full sample; Tier 1's
-// recent holdout (58.0% pooled) is the only cell above it. Relaxing the
-// ATR gate in liquid hours was tested and rejected: 36.3 signals a day
-// at 52.2% against 23.5 a day at 52.9% with the gate kept — frequency
-// bought by dilution, exactly what the labels would then hide.
-const tierMeasured = (winRate, n, train, holdout, perDay) =>
-  Object.freeze({ winRate, n, train, holdout, perDay });
-export const FOREX_TIERS = Object.freeze([
-  Object.freeze({ tier: 1, name: 'Strong', setup: 'forex-fade-1m-t1',
-    rsiLabel: 'RSI \u226425 CALL / \u226575 PUT',
-    indicator: Object.freeze({ colorName: 'deep green', fill: '#14532d',
-      text: '#ffffff', border: '#166534', emoji: '\u{1F7E2}' }) }),
-  Object.freeze({ tier: 2, name: 'Standard', setup: 'forex-fade-1m-t2',
-    rsiLabel: 'RSI 26\u201330 CALL / 70\u201374 PUT',
-    indicator: Object.freeze({ colorName: 'light green-yellow', fill: '#bef264',
-      text: '#1a2e05', border: '#84cc16', emoji: '\u{1F7E2}\u{1F7E1}' }) }),
-  Object.freeze({ tier: 3, name: 'Frequent', setup: 'forex-fade-1m-t3',
-    rsiLabel: 'RSI 31\u201335 CALL / 65\u201369 PUT',
-    indicator: Object.freeze({ colorName: 'yellow', fill: '#fde047',
-      text: '#422006', border: '#eab308', emoji: '\u{1F7E1}' }) }),
-]);
 export const FOREX_PAIRS = Object.freeze([
   Object.freeze({ pair: 'GBP/USD', symbol: 'GBP/USD', digits: 5,
-    typicalMovePips: 0.8,
-    tiers: Object.freeze([
-      tierMeasured(54.9, 579, 52.1, 59.5, 2.66),
-      tierMeasured(51.7, 632, 51.9, 51.5, 2.93),
-      tierMeasured(54.4, 975, 54.6, 54.0, 4.51),
-    ]),
-    // Headline measured stays Tier 1 for pair-level displays.
-    measured: tierMeasured(54.9, 579, 52.1, 59.5, 2.66) }),
+    measured: Object.freeze({ winRate: 57.6, n: 250, train: 59.0, holdout: 55.7, units: 9.2, perDay: 2.6 }),
+    typicalMovePips: 0.8 }),
   Object.freeze({ pair: 'USD/JPY', symbol: 'USD/JPY', digits: 3,
-    typicalMovePips: 1.3,
-    tiers: Object.freeze([
-      tierMeasured(54.6, 780, 52.3, 57.1, 3.54),
-      tierMeasured(51.6, 864, 52.7, 50.1, 3.93),
-      tierMeasured(51.3, 1280, 52.4, 49.8, 5.89),
-    ]),
-    measured: tierMeasured(54.6, 780, 52.3, 57.1, 3.54) }),
+    measured: Object.freeze({ winRate: 56.3, n: 355, train: 56.4, holdout: 56.3, units: 5.0, perDay: 3.6 }),
+    typicalMovePips: 1.3 }),
 ]);
-export const FOREX_SETUP = 'forex-fade-1m-t1'; // legacy rows; tiers carry their own setup ids
+export const FOREX_SETUP = 'forex-fade-1m-strong';
 export const FOREX_PROMOTION_SETTLED = 200;
 export const FOREX_FEED_TIMEOUT_MS = 6000;
-// The gates the page draws, sourced from the rule itself. The JSX used to
-// have no way to say "19 points from a trigger" without hard-coding 25/75
-// and 1.2 a second time, which is exactly the drift this codebase avoids.
-export const FOREX_GATES = Object.freeze({ rsiCall: STRONG_RSI_CALL,
-  rsiPut: STRONG_RSI_PUT, volRatioMin: VOL_RATIO_MIN });
-// Strong fires about 6.7 times on a trading day across both pairs, so a
-// page that only shows signals looks dead for hours while the engine is
-// checking every five minutes. The last 12 boundary verdicts (an hour of
-// checks) ride in the existing state JSON as a ring buffer — no new table,
-// no extra credits, and a no-trade with a reason becomes something the user
-// can actually see.
-export const FOREX_VERDICT_HISTORY = 12;
-// Readings older than this are labelled stale, never blanked: saved data
-// with its age beats an empty card every time.
-export const FOREX_STALE_AFTER_MINUTES = 15;
-// The sample behind every label on the page, in one place.
-export const FOREX_SAMPLE_NOTE = 'January to 13 November 2026, about 323,000 1-minute candles a pair over 226 trading days, the exact shipped tiered rule, no threshold tuning, rollover excluded, GBP/USD New York-only suppressed at every tier (that cell won 36.4% at Strong, 50.0% at Standard, 44.5% at Frequent). Pooled by tier: Strong 54.7% (n=1,359; holdout 58.0%), Standard 51.7% (n=1,496; holdout 50.7%), Frequent 52.6% (n=2,255; holdout 51.6%). Every tier is below the 55.6% break-even on the full sample; the forward shadow record, tracked per tier, decides what any of them is worth.';
-// Expected frequency, summed from the measured per-trading-day constants
-// above rather than restated by hand.
-export const FOREX_EXPECTED = Object.freeze((() => {
-  const perTradingDay = Number(FOREX_PAIRS
-    .reduce((sum, p) => sum + p.tiers.reduce((a, t) => a + t.perDay, 0), 0)
-    .toFixed(1));
-  return { perTradingDay, boundariesPerTradingDay: 288,
-    note: `Built like the crypto tiers: Strong, Standard and Frequent, colour-coded, every tier labelled with its own measured rate. Over the full January\u2013November sample the three tiers together averaged about ${perTradingDay} counted predictions a trading day across both pairs (Strong about 6.2, Standard about 6.9, Frequent about 10.4), out of 288 five-minute boundaries. Every tier sits below the 55.6% break-even on the full sample and says so on its card; Strong\'s recent holdout is the only cell above it. Frequency with honest labels, not frequency dressed as quality.` };
-})());
 // What didn't earn a place, kept beside the engine so the page shows the
 // exact measured numbers instead of a paraphrase.
 export const FOREX_REJECTED = Object.freeze([
-  { pair: 'EUR/USD', reason: 'Strong won 50.9% over 692 trades on the extended January–November sample, 51.8% in holdout, and the liquid London/overlap hours didn\'t rescue it (54.0%). The deepest market on earth doesn\'t overshoot the way crypto does.' },
-  { pair: 'AUD/USD', reason: 'Strong won 50.9% over 593 trades, 51.9% in holdout. There was never an edge here, and only about one signal a day to gain.' },
-  { pair: 'XAU/USD', reason: 'Gold won 50.6% at Strong and 45.5% in holdout on the original August–November window, and it wasn\'t retested — it doesn\'t ship at any tier.' },
-  { pair: 'Relaxed volatility gate', reason: 'Dropping the ATR gate to 1.0 in London/overlap hours for Standard and Frequent was tested on the full sample: 36.3 signals a day at 52.2% against 23.5 a day at 52.9% with the gate kept. Frequency bought by dilution, so the gate stays at 1.2 for every tier.' },
-  { pair: 'Book candlestick/chart patterns', reason: 'Fourteen families from Franklin\'s two trading books (engulfing, pin bar, doji, stars, harami, tweezers, inside-bar forms, range/compression breakouts and more) were pre-registered and tested at 1-minute expiry. All fourteen rejected: the best, doji reversal, won 51.5% in holdout (n=14,545) against the 55.6% break-even. Both books warn against exactly this timeframe, and no book setup ships.' },
-  { pair: 'Eight new setups', reason: 'Trend pullbacks, Asian range fades, Bollinger fades, hour sweeps and breakouts, momentum bursts, EMA-distance fades, liquid-hour EUR/AUD and every-minute Strong were pre-registered and tested on January–November. All ten primary cells failed holdout, most with four-figure samples. Frequency was easy — some print over a hundred signals a day — they just lose.' },
+  { pair: 'EUR/USD', reason: 'Strong won 52.3% over 266 trades, 48.4% in holdout. The deepest market on earth doesn\'t overshoot the way crypto does.' },
+  { pair: 'AUD/USD', reason: 'Strong won 55.9% overall but fell to 52.1% in holdout, so the edge didn\'t survive fresh data.' },
+  { pair: 'XAU/USD', reason: 'Gold won 50.6% at Strong and 45.5% in holdout. It doesn\'t ship at any tier.' },
+  { pair: 'Standard / Frequent forex', reason: 'Pooled Standard won 51.2% and Frequent 52.7%. USD/JPY Standard at 47.1% was the worst cell in the whole test, so those tiers simply don\'t exist here.' },
 ]);
 export const FOREX_OTC_NOTE = 'A typical 1-minute move on these signals is 0.8 pips for GBP/USD and 1.3 pips for USD/JPY. A Pocket Option or Binomo quote only needs to differ from spot by a fraction of a pip to flip a large share of outcomes, and a generated OTC price may not contain the 5-minute-boundary snapback at all. That quote gap is exactly why forex proves itself in shadow first.';
 
@@ -208,60 +119,38 @@ export async function fetchForexCandles(pair, apiKey, fetcher = fetch,
 export function evaluateForex(pair, candles, boundarySec) {
   const { signal, reason, ...base } = analyzeFade(candles, boundarySec);
   const clock = forexClock(boundarySec * 1000);
-  const sessions = forexSessions(boundarySec * 1000);
-  const latest = (candles || []).reduce((max, c) => Math.max(max, c.time), 0);
   const common = { pair: pair.pair, kind: 'forex', digits: pair.digits,
-    measured: pair.measured, session: clock.rollover ? 'rollover'
-      : sessions.primary ?? 'none',
-    sessionLabel: clock.sessionLabel, rollover: clock.rollover,
-    sessions: sessions.active, primarySession: sessions.primary,
-    overlaps: sessions.overlaps,
-    latestCandleCloseAt: latest ? new Date((latest + 60) * 1000).toISOString() : null,
-    ...base };
+    measured: pair.measured, session: clock.session,
+    sessionLabel: clock.sessionLabel, rollover: clock.rollover, ...base };
   if (!signal) {
     // analyzeFade's reasons describe crypto's tiers; restate the two that
     // would mislead here. Candle-hygiene reasons pass through untouched.
     const own = base.rsi != null && /isn't stretched/.test(reason || '')
-      ? `NO TRADE — RSI ${base.rsi} isn't stretched enough for any tier (the widest, Frequent, needs \u226435 for a CALL or \u226565 for a PUT). Waiting.`
+      ? `NO TRADE — RSI ${base.rsi} isn't stretched enough. Forex only has the Strong tier (RSI ≤25 for a CALL, ≥75 for a PUT), because the looser tiers lost in backtest. Waiting.`
       : base.rsi != null && /volatility isn't expanding/.test(reason || '')
-        ? `NO TRADE — RSI ${base.rsi} reaches a tier, but volatility isn't expanding (ATR14/ATR60 = ${base.volRatio ?? '—'}, needs > 1.2). Every tier keeps that gate: relaxing it in liquid hours measured 36.3 signals a day at 52.2% against 23.5 at 52.9% with it kept. Waiting.`
+        ? `NO TRADE — RSI ${base.rsi}, but volatility isn't expanding (ATR14/ATR60 = ${base.volRatio ?? '—'}, needs > 1.2). The backtest only earned its rates with that condition, and it removed 78.5% of forex candidates. Waiting.`
         : reason;
     return { ...common, signal: null, reason: own };
   }
-  const tierDef = FOREX_TIERS[signal.tier - 1];
-  const m = pair.tiers[signal.tier - 1];
-  // Session intelligence, internal only: the GBP/USD New York cell is
-  // suppressed at every tier (Strong 36.4%, Standard 50.0%, Frequent
-  // 44.5% on the full sample), everything else is marked prime or
-  // standard session. The verdict explains the suppression; the signal
-  // is never stored or counted.
-  if (!clock.rollover && isSuppressedCell(pair.pair, sessions))
-    return { ...common, signal: null, suppressed: true,
-      suppressedDirection: signal.direction, suppressedTier: signal.tier,
-      sessionTier: 'suppressed',
-      reason: `SUPPRESSED — RSI ${base.rsi} reached ${tierDef.name} ${signal.direction}, but GBP/USD in this market window won only 36.4% at Strong, 50.0% at Standard and 44.5% at Frequent over the full January–November sample. The engine does not count this window at any tier; it is explained here and stored nowhere.` };
-  const sessionTier = sessionTierFor(pair.pair, sessions);
-  const below = m.winRate < BREAK_EVEN * 100;
-  return { ...common, reason: null, sessionTier, measured: m, signal: {
-    direction: signal.direction, setup: tierDef.setup,
-    setupName: `Forex fade 1-minute · Tier ${tierDef.tier} ${tierDef.name} (shadow)`,
-    tier: tierDef.tier, tierName: tierDef.name, indicator: tierDef.indicator,
+  if (signal.tier !== 1)
+    return { ...common, signal: null,
+      reason: `NO TRADE — RSI ${base.rsi} reaches crypto's Tier ${signal.tier}, but forex has no Tier ${signal.tier}. Pooled Standard won 51.2% and Frequent 52.7% against a 55.6% break-even, so only Strong (RSI ≤25/≥75) signals here. Waiting.` };
+  const m = pair.measured;
+  return { ...common, reason: null, signal: {
+    direction: signal.direction, setup: FOREX_SETUP,
+    setupName: 'Forex fade 1-minute · Strong (shadow)',
+    tier: 1, tierName: 'Strong', indicator: signal.indicator,
     confidencePercent: m.winRate, measured: m, shadow: true,
-    belowBreakEven: below,
-    rollover: clock.rollover, session: common.session,
-    sessionLabel: clock.sessionLabel, sessions: sessions.active,
-    primarySession: sessions.primary, sessionTier,
-    sessionTierLabel: sessionTier === 'prime' ? FOREX_PRIME_LABEL.note
-      : 'Session tier: standard. This signal keeps its pair-and-tier label; the forward record split by tier and session decides whether prime means anything live.',
+    rollover: clock.rollover, session: clock.session,
+    sessionLabel: clock.sessionLabel,
     regime: signal.regime, regimeLabel: signal.regimeLabel,
     regimeDirection: signal.regimeDirection,
     reasons: [
-      `Tier ${tierDef.tier} ${tierDef.name} (${tierDef.rsiLabel}): RSI(14) ${base.rsi} into the 5-minute close, with volatility expanding at entry (ATR14/ATR60 was ${base.volRatio}, above the 1.2 gate)`,
-      `${pair.pair} ${tierDef.name}'s own measured rate over the full January–November sample: ${m.winRate}% over ${m.n} backtested trades (January–10 July ${m.train}%, recent holdout ${m.holdout}%), not crypto's label.${below ? ' That is below the 55.6% break-even at an 80% payout — labelled plainly, the way crypto\'s Frequent tier is, so frequency never dresses as quality.' : ''} The forward shadow record for this tier decides what it is worth`,
-      'Market timing is handled inside the engine and never displayed; the label above is the pair-and-tier rate either way.',
+      `Strong only (RSI ≤25 CALL / ≥75 PUT): RSI(14) ${base.rsi} into the 5-minute close, with volatility expanding (ATR14/ATR60 = ${base.volRatio} > 1.2)`,
+      `${pair.pair}'s own measured rate: ${m.winRate}% over ${m.n} backtested trades (train ${m.train}%, holdout ${m.holdout}%), not crypto's label. Break-even at an 80% payout is 55.6%, and the interval still includes it — that's why this is shadow`,
       clock.rollover
         ? 'Daily rollover (22:00–24:00 UTC): spreads widen and bid quotes jump in ways an OTC quote won\'t reproduce, so this candidate is logged under a pre-registered flag and kept out of the forward record'
-        : 'Shadow signal: shown here, never sent to Telegram. Promotion is per tier and never automatic: a tier would need 200 settled forward signals above break-even, and then Franklin\'s decision',
+        : `${clock.sessionLabel}. Shadow signal: shown here, never sent to Telegram, until 200 settled signals clear break-even and Franklin decides`,
     ],
   } };
 }
@@ -269,51 +158,7 @@ export function evaluateForex(pair, candles, boundarySec) {
 // --- Storage --------------------------------------------------------------
 // Its own tables, so forex can't pollute crypto's history, record or
 // Telegram retry path by construction rather than by careful filtering.
-const rowsOf = result => Array.isArray(result?.[0]) ? result[0] : [];
-const iso = v => v == null ? null
-  : v instanceof Date ? v.toISOString()
-  : new Date(String(v).replace(' ', 'T') + (String(v).endsWith('Z') ? '' : 'Z')).toISOString();
-
 const tablesReady = new WeakMap();
-// Columns added 2026-12-22 for session intelligence. Production tables
-// already exist, so creation alone can't add them: the migration checks
-// information_schema and adds only what's missing, which makes it
-// idempotent on fresh, existing and already-migrated tables alike.
-export const FOREX_SIGNAL_COLUMNS = Object.freeze({
-  setup: "setup VARCHAR(48) NOT NULL DEFAULT 'forex-fade-1m-strong'",
-  sessions: 'sessions JSON DEFAULT NULL',
-  session_tier: 'session_tier VARCHAR(16) DEFAULT NULL',
-});
-export async function migrateForexTables(db) {
-  const columns = rowsOf(await db.execute(
-    `SELECT COLUMN_NAME AS name FROM information_schema.COLUMNS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'binary_forex_signals'`));
-  // An empty answer means the table was just created above with the new
-  // shape (or a test fake with no catalog); there is nothing to add.
-  if (columns.length) {
-    const have = new Set(columns.map(c => String(c.name ?? c.COLUMN_NAME).toLowerCase()));
-    for (const [name, definition] of Object.entries(FOREX_SIGNAL_COLUMNS))
-      if (!have.has(name))
-        await db.query(`ALTER TABLE binary_forex_signals ADD COLUMN ${definition}`);
-  }
-  const indexes = rowsOf(await db.execute(
-    `SELECT INDEX_NAME AS name, NON_UNIQUE AS nonUnique,
-            GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS cols
-     FROM information_schema.STATISTICS
-     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'binary_forex_signals'
-     GROUP BY INDEX_NAME, NON_UNIQUE`));
-  if (indexes.length) {
-    const unique = indexes.filter(i => !Number(i.nonUnique));
-    const wanted = unique.some(i => i.cols === 'asset,window_start,setup');
-    if (!wanted) {
-      const old = unique.find(i => i.cols === 'asset,window_start');
-      if (old && old.name !== 'PRIMARY')
-        await db.query(`ALTER TABLE binary_forex_signals DROP INDEX \`${String(old.name).replace(/`/g, '')}\``);
-      await db.query(`ALTER TABLE binary_forex_signals
-        ADD UNIQUE KEY uniq_forex_asset_window_setup (asset, window_start, setup)`);
-    }
-  }
-}
 export function createForexTables(db) {
   if (!tablesReady.has(db)) {
     const work = (async () => {
@@ -327,135 +172,29 @@ export function createForexTables(db) {
         rsi INT DEFAULT NULL, vol_ratio DECIMAL(8,3) DEFAULT NULL,
         regime VARCHAR(24) DEFAULT NULL, regime_direction VARCHAR(10) DEFAULT NULL,
         session VARCHAR(16) DEFAULT NULL,
-        setup VARCHAR(48) NOT NULL DEFAULT 'forex-fade-1m-strong',
-        sessions JSON DEFAULT NULL, session_tier VARCHAR(16) DEFAULT NULL,
         rollover BOOLEAN NOT NULL DEFAULT FALSE,
         measured_win_rate DECIMAL(5,1) DEFAULT NULL, measured_n INT DEFAULT NULL,
-        UNIQUE KEY uniq_forex_asset_window_setup (asset, window_start, setup),
-        INDEX created (created_at)
+        UNIQUE (asset, window_start), INDEX created (created_at)
       ) ENGINE=InnoDB`);
       await db.query(`CREATE TABLE IF NOT EXISTS binary_forex_state (
         id INT NOT NULL PRIMARY KEY, summary JSON DEFAULT NULL,
         updated_at DATETIME(3) NOT NULL
       ) ENGINE=InnoDB`);
-      await migrateForexTables(db);
     })().catch(error => { tablesReady.delete(db); throw error; });
     tablesReady.set(db, work);
   }
   return tablesReady.get(db);
 }
 
+const rowsOf = result => Array.isArray(result?.[0]) ? result[0] : [];
+const iso = v => v == null ? null
+  : v instanceof Date ? v.toISOString()
+  : new Date(String(v).replace(' ', 'T') + (String(v).endsWith('Z') ? '' : 'Z')).toISOString();
 
-// Twelve Data doesn't publish a closed 1-minute forex candle at the close,
-// and its latency has a tail. Measured 2026-12-22 against the demo symbol,
-// the boundary candle first appeared 16.8–39.8s after the minute ended and
-// 1 in 9 checks was still unpublished past 35s — so the old single poll at
-// +35s silently dropped whole boundaries, which is why forex could look
-// dead for hours. The fix is a later first poll plus one bounded retry:
-// poll at +50s, and only for a pair whose boundary candle is still
-// unpublished, retry once at +80s. The credit math stays inside the free
-// tier: boundary polling is 2 pairs × 288 boundaries = 576 credits on a
-// full trading day, retries are hard-capped at 160 a UTC day (persisted in
-// the feed-health counters, so a restart can't reset the budget), and
-// 576 + 160 = 736 < 800. A shadow signal therefore lands about 50s into
-// its 60s window, later still on a recovered retry. That measures the
-// backtested rule exactly (entry is still the boundary close), but it
-// isn't a live entry anyone could take comfortably, and the page says so;
-// promotion would need a faster feed as well as a proven record.
-export const FOREX_POLL_DELAY_MS = 50000;
-export const FOREX_RETRY_DELAY_MS = 80000;
-export const FOREX_RETRY_DAILY_CAP = 160;
-// Background execution can be dropped silently: on 2026-12-22 the 05:30 UTC
-// boundary verdict never landed (05:25 and 05:35 did, no error logged,
-// feed health counted 35 checked where 36 boundaries had passed since the
-// session engine deployed). waitUntil is a fast response, not a guarantee,
-// so a missing verdict is recovered, not mourned: mid-minute cycles ask
-// for the latest boundary once its poll+retry window has passed
-// (FOREX_RECOVERY_AFTER_MS), and a normal boundary run gap-fills any
-// boundaries missing since the previous verdict from the same fetched
-// series — the 180-candle series contains them, so recovery costs no
-// extra credits beyond the one recovery fetch (2 credits, capped at
-// FOREX_RECOVERY_DAILY_CAP boundaries a day: 576 + 160 + 40 = 776 < 800).
-// Recovered verdicts are labelled, and feed health counts missed and
-// recovered boundaries honestly instead of only counting checks that ran.
-export const FOREX_RECOVERY_AFTER_MS = 150000;
-export const FOREX_RECOVERY_DAILY_CAP = 20;
-export const FOREX_GAP_FILL_MAX = 6;
-
-// Feed health, persisted in the state summary JSON and reset each UTC
-// day: the engine showing its work, so a missed boundary is a counted,
-// explained event instead of a silent gap. `retried` doubles as the
-// day's retry-credit spend against FOREX_RETRY_DAILY_CAP.
-export const emptyFeedHealth = dayUtc => ({ dayUtc, boundariesChecked: 0,
-  pairChecks: 0, unpublished: 0, retried: 0, recovered: 0, timeouts: 0,
-  errors: 0, missedBoundaries: 0, recoveredBoundaries: 0,
-  lastMissAt: null });
-export function mergeFeedHealth(previous, boundaryAt, delta) {
-  const dayUtc = String(boundaryAt).slice(0, 10);
-  const base = previous?.dayUtc === dayUtc
-    ? { ...emptyFeedHealth(dayUtc), ...previous } : emptyFeedHealth(dayUtc);
-  for (const key of ['boundariesChecked', 'pairChecks', 'unpublished',
-    'retried', 'recovered', 'timeouts', 'errors', 'missedBoundaries',
-    'recoveredBoundaries'])
-    base[key] += delta[key] || 0;
-  if (delta.missed) base.lastMissAt = boundaryAt;
-  return base;
-}
-
-// One boundary's verdicts, small enough to keep a dozen in the state JSON.
-// The reason travels in full — the page shortens it for the list, but the
-// stored record shouldn't be the shortened copy. Attempts, poll delay and
-// the latest candle close ride along so every boundary can show whether
-// the feed, not the rule, decided it.
-const verdictEntry = summary => ({ boundaryAt: summary.boundaryAt,
-  checkedAt: summary.checkedAt, session: summary.session ?? null,
-  recovered: Boolean(summary.recovered),
-  pollDelaySeconds: summary.pollDelaySeconds ?? null,
-  pairs: (summary.assets || []).map(a => ({ pair: a.pair,
-    direction: a.signal?.direction ?? null,
-    tier: a.signal?.tier ?? a.suppressedTier ?? null,
-    tierName: a.signal?.tierName ?? null,
-    suppressed: Boolean(a.suppressed),
-    suppressedDirection: a.suppressedDirection ?? null,
-    sessionTier: a.signal?.sessionTier ?? a.sessionTier ?? null,
-    sessions: a.sessions ?? a.signal?.sessions ?? [],
-    attempts: a.attempts ?? 1, latePoll: Boolean(a.latePoll),
-    pollDelaySeconds: a.pollDelaySeconds ?? summary.pollDelaySeconds ?? null,
-    latestCandleCloseAt: a.latestCandleCloseAt ?? null,
-    rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
-    price: a.price ?? null, rollover: Boolean(a.rollover),
-    reason: a.signal ? null : (a.reason ?? null) })) });
-
-// Newest first, one entry per boundary (a rerun of the same boundary
-// replaces its own entry rather than duplicating it), capped at the last
-// dozen. Anything malformed in the previous summary is dropped instead of
-// carried forward forever.
-export function mergeVerdictHistory(previous, summary) {
-  const kept = (Array.isArray(previous) ? previous : [])
-    .filter(v => v?.boundaryAt && v.boundaryAt !== summary.boundaryAt
-      && Array.isArray(v.pairs));
-  return [verdictEntry(summary), ...kept]
-    .sort((a, b) => Date.parse(b.boundaryAt) - Date.parse(a.boundaryAt))
-    .slice(0, FOREX_VERDICT_HISTORY);
-}
-
-const parseSummary = row => {
-  if (!row) return null;
-  try {
-    return typeof row.summary === 'string' ? JSON.parse(row.summary) : row.summary;
-  } catch { return null; }
-};
-
-// One boundary's forex work. Called after crypto has finished, for
-// boundary pings and for missed-boundary pings alike (crypto's 15s
-// emission cutoff must not silence forex: a ping 16–60s late still polls
-// this boundary, immediately if the +50s mark has passed). Every failure
-// mode returns a state instead of throwing, so the cycle that carries
-// crypto can't be taken down by forex. A boundary already checked is
-// returned from the stored summary with zero upstream calls, so a late
-// ping, a rerun and the schedule can never double-run or double-charge it.
+// One boundary's forex work. Called only for boundary pings, after crypto
+// has finished; every failure mode returns a state instead of throwing, so
+// the cycle that carries crypto can't be taken down by forex.
 export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
-    sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
     target = null, apiKey = process.env.TWELVEDATA_API_KEY } = {}) {
   const at = target ?? now();
   const clock = forexClock(at);
@@ -470,89 +209,13 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
 
   try {
     await createForexTables(pool);
-    // Previous summary first: it carries the verdict history, the day's
-    // feed health (and with it the retry budget already spent) and the
-    // dedupe record for this boundary.
-    const previous = await pool.execute(
-      'SELECT summary FROM binary_forex_state WHERE id = 1')
-      .then(result => parseSummary(rowsOf(result)[0]))
-      .catch(() => null);
-    const alreadyChecked = previous?.boundaryAt === base.boundaryAt
-      && previous?.assets?.length
-      || (previous?.verdictHistory || [])
-        .some(v => v?.boundaryAt === base.boundaryAt);
-    if (alreadyChecked)
-      return { ...previous, deduped: true, stored: [] };
-    // Asked for this boundary long after its poll window: the original
-    // background check was dropped, and this run is the recovery.
-    const recovery = now() - target > FOREX_RECOVERY_AFTER_MS;
-    const dayUtc = base.boundaryAt.slice(0, 10);
-    const healthBefore = previous?.feedHealth?.dayUtc === dayUtc
-      ? previous.feedHealth : emptyFeedHealth(dayUtc);
-    let retryBudget = Math.max(0, FOREX_RETRY_DAILY_CAP - (healthBefore.retried || 0));
-
-    const boundarySec = target / 1000;
-    const hasBoundaryCandle = candles =>
-      (candles || []).some(c => c.time === boundarySec - 60);
-    const fetchPair = async pair => {
-      try {
-        return { pair, candles: await fetchForexCandles(pair, apiKey, fetcher),
-          attempts: 1, latePoll: false,
-          pollDelaySeconds: Math.round((now() - target) / 1000) };
-      } catch (error) {
-        const timeout = error?.name === 'TimeoutError'
-          || /timeout|aborted/i.test(error?.message || '');
-        return { pair, candles: null, attempts: 1, latePoll: false, timeout,
-          pollDelaySeconds: Math.round((now() - target) / 1000),
-          error: timeout ? 'the feed didn\'t answer inside 6 seconds'
-            : String(error?.message || 'the feed failed').slice(0, 160) };
-      }
-    };
-
-    const recoveryCapSpent = recovery
-      && (healthBefore.recoveredBoundaries || 0) >= FOREX_RECOVERY_DAILY_CAP;
-    const waitMs = target + FOREX_POLL_DELAY_MS - now();
-    if (waitMs > 0) await sleep(waitMs);
-    base.checkedAt = new Date(now()).toISOString();
-    base.pollDelaySeconds = Math.round((now() - target) / 1000);
-    const fetched = recoveryCapSpent
-      ? FOREX_PAIRS.map(pair => ({ pair, candles: null, attempts: 0,
-          latePoll: false, pollDelaySeconds: base.pollDelaySeconds,
-          error: 'the daily recovery budget is spent' }))
-      : await Promise.all(FOREX_PAIRS.map(fetchPair));
-
-    // One bounded retry, only where the boundary candle is unpublished
-    // (a fetch error or timeout is not retried — it may be a rate limit,
-    // and hammering it helps nobody), only inside the persisted daily
-    // cap. Labelled attempts/latePoll so the verdict shows the recovery.
-    const delta = { boundariesChecked: 1, pairChecks: fetched.length,
-      unpublished: 0, retried: 0, recovered: 0, timeouts: 0, errors: 0,
-      missedBoundaries: recovery ? 1 : 0,
-      recoveredBoundaries: recovery && !recoveryCapSpent ? 1 : 0,
-      missed: recoveryCapSpent };
-    const retryable = fetched.filter(f => f.candles && !hasBoundaryCandle(f.candles));
-    delta.unpublished = retryable.length;
-    if (retryable.length && retryBudget > 0) {
-      const retryWait = target + FOREX_RETRY_DELAY_MS - now();
-      if (retryWait > 0) await sleep(retryWait);
-      for (const entry of retryable) {
-        if (retryBudget <= 0) break;
-        retryBudget--; delta.retried++;
-        const again = await fetchPair(entry.pair);
-        entry.attempts = 2; entry.latePoll = true;
-        entry.pollDelaySeconds = again.pollDelaySeconds;
-        if (again.candles) {
-          entry.candles = again.candles;
-          if (hasBoundaryCandle(again.candles)) delta.recovered++;
-        } else if (again.timeout) delta.timeouts++;
-        else delta.errors++;
-      }
-    }
-    for (const entry of fetched) {
-      if (entry.timeout) delta.timeouts++;
-      else if (entry.error) delta.errors++;
-      if (!hasBoundaryCandle(entry.candles)) delta.missed = true;
-    }
+    const fetched = await Promise.all(FOREX_PAIRS.map(async pair => {
+      try { return { pair, candles: await fetchForexCandles(pair, apiKey, fetcher) }; }
+      catch (error) { return { pair, candles: null,
+        error: error?.name === 'TimeoutError' || /timeout|aborted/i.test(error?.message || '')
+          ? 'the feed didn\'t answer inside 6 seconds'
+          : String(error?.message || 'the feed failed').slice(0, 160) }; }
+    }));
 
     // Settlement first, exact expiry candle or still pending. The exit
     // candle rides in this boundary's series, so settlement costs no extra
@@ -574,159 +237,47 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
       if (updated?.affectedRows) settledCount++;
     }
 
-    // Boundaries to verdict in this run: the target, plus any missing
-    // since the previous verdict (same UTC day, market open then), filled
-    // from this same fetched series at no extra credit cost. A dropped
-    // background check therefore leaves at most a labelled recovered
-    // verdict, never a silent hole. The recovery fetch itself is capped:
-    // past FOREX_RECOVERY_DAILY_CAP recovered boundaries a day the verdict
-    // still lands, but as an explained skip with no upstream call.
-    const gapBoundaries = [];
-    if (previous?.boundaryAt) {
-      const prevMs = Date.parse(previous.boundaryAt);
-      const known = new Set((previous.verdictHistory || [])
-        .map(v => v?.boundaryAt));
-      for (let t = prevMs + 300000; t < target; t += 300000) {
-        const isoT = new Date(t).toISOString();
-        if (isoT.slice(0, 10) !== dayUtc || known.has(isoT)) continue;
-        if (!forexClock(t).open) continue;
-        gapBoundaries.push(t);
-      }
-    }
-    const gapFill = gapBoundaries.slice(-FOREX_GAP_FILL_MAX);
-    delta.missedBoundaries += gapBoundaries.length;
-    delta.recoveredBoundaries += gapFill.length;
-    delta.boundariesChecked += gapFill.length;
-    delta.pairChecks += gapFill.length * fetched.length;
-    if (gapBoundaries.length > gapFill.length) delta.missed = true;
-
-    const evaluateBoundary = (boundaryMs, isRecovery) => {
-      const bClock = forexClock(boundaryMs);
-      const bSessions = forexSessions(boundaryMs);
-      return fetched.map(entry => {
-        const { pair, candles, error } = entry;
-        const asset = candles && !(isRecovery && recoveryCapSpent && boundaryMs === target)
-          ? evaluateForex(pair, candles, boundaryMs / 1000)
-          : { pair: pair.pair, kind: 'forex', digits: pair.digits,
-              measured: pair.measured, price: null, rsi: null, volRatio: null,
-              regime: null, signal: null,
-              session: bClock.rollover ? 'rollover' : bSessions.primary ?? 'none',
-              sessionLabel: bClock.sessionLabel, rollover: bClock.rollover,
-              sessions: bSessions.active, primarySession: bSessions.primary,
-              latestCandleCloseAt: null,
-              reason: isRecovery && recoveryCapSpent && boundaryMs === target
-                ? 'NO TRADE — this boundary\'s original check was dropped and the daily recovery budget is spent, so it is recorded as missed rather than fetched. The next boundary tries again.'
-                : `NO TRADE — this window was skipped because ${error}. Crypto already finished its boundary; forex never delays it, and the next boundary tries again.` };
-        asset.attempts = entry.attempts;
-        asset.latePoll = entry.latePoll;
-        asset.pollDelaySeconds = Math.round((now() - boundaryMs) / 1000);
-        asset.recovered = isRecovery;
-        if (asset.signal) {
-          asset.signal.attempts = entry.attempts;
-          asset.signal.latePoll = entry.latePoll;
-          asset.signal.recovered = isRecovery;
-          if (isRecovery) asset.signal.reasons = [...asset.signal.reasons,
-            'Recovered verdict: this boundary\'s original background check was dropped, so it was evaluated retroactively from the candle series. Entry is still the boundary close, exactly as backtested, but nobody could have taken it live — it measures the rule, not a deliverable entry.'];
-        }
-        return asset;
-      });
-    };
-
-    const boundaryRuns = [
-      ...gapFill.map(t => ({ at: t, assets: evaluateBoundary(t, true) })),
-      { at: target, assets: evaluateBoundary(target, recovery) },
-    ];
-    const sessions = forexSessions(target);
-    const assets = boundaryRuns[boundaryRuns.length - 1].assets;
+    const assets = fetched.map(({ pair, candles, error }) => candles
+      ? evaluateForex(pair, candles, target / 1000)
+      : { pair: pair.pair, kind: 'forex', digits: pair.digits,
+          measured: pair.measured, price: null, rsi: null, volRatio: null,
+          regime: null, signal: null, session: clock.session,
+          sessionLabel: clock.sessionLabel, rollover: clock.rollover,
+          reason: `NO TRADE — this window was skipped because ${error}. Crypto already finished its boundary; forex never delays it, and the next boundary tries again.` });
 
     const stored = [];
-    for (const run of boundaryRuns) {
-      const entryAt = new Date(run.at), expiresAt = new Date(run.at + 60000);
-      for (const asset of run.assets) {
-        if (!asset.signal) continue;
-        const [insert] = await pool.execute(
-          `INSERT IGNORE INTO binary_forex_signals
-           (asset, direction, entry_price, reasons, window_start, created_at,
-            expires_at, rsi, vol_ratio, regime, regime_direction, session,
-            setup, sessions, session_tier,
-            rollover, measured_win_rate, measured_n)
-           VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [asset.pair, asset.signal.direction, asset.price,
-           JSON.stringify(asset.signal.reasons), entryAt, expiresAt,
-           asset.rsi, asset.volRatio, asset.signal.regime,
-           asset.signal.regimeDirection, asset.session,
-           asset.signal.setup, JSON.stringify(asset.sessions || []),
-           asset.signal.sessionTier,
-           asset.rollover ? 1 : 0, asset.measured.winRate, asset.measured.n]);
-        asset.signal.entryAt = entryAt.toISOString();
-        asset.signal.expiresAt = expiresAt.toISOString();
-        if (insert?.affectedRows) stored.push({ pair: asset.pair,
-          direction: asset.signal.direction, rollover: asset.rollover,
-          session: asset.session, sessions: asset.sessions,
-          sessionTier: asset.signal.sessionTier, rsi: asset.rsi,
-          recovered: Boolean(asset.recovered),
-          confidencePercent: asset.measured.winRate, measured: asset.measured,
-          entryAt: entryAt.toISOString(), expiresAt: expiresAt.toISOString(),
-          shadow: true });
-      }
+    const entryAt = new Date(target), expiresAt = new Date(target + 60000);
+    for (const asset of assets) {
+      if (!asset.signal) continue;
+      const [insert] = await pool.execute(
+        `INSERT IGNORE INTO binary_forex_signals
+         (asset, direction, entry_price, reasons, window_start, created_at,
+          expires_at, rsi, vol_ratio, regime, regime_direction, session,
+          rollover, measured_win_rate, measured_n)
+         VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [asset.pair, asset.signal.direction, asset.price,
+         JSON.stringify(asset.signal.reasons), entryAt, expiresAt,
+         asset.rsi, asset.volRatio, asset.signal.regime,
+         asset.signal.regimeDirection, asset.session,
+         asset.rollover ? 1 : 0, asset.measured.winRate, asset.measured.n]);
+      asset.signal.entryAt = entryAt.toISOString();
+      asset.signal.expiresAt = expiresAt.toISOString();
+      if (insert?.affectedRows) stored.push({ pair: asset.pair,
+        direction: asset.signal.direction, rollover: asset.rollover,
+        session: asset.session, rsi: asset.rsi,
+        confidencePercent: asset.measured.winRate, measured: asset.measured,
+        entryAt: entryAt.toISOString(), expiresAt: expiresAt.toISOString(),
+        shadow: true });
     }
 
-    // Re-read before writing: a concurrent boundary may have landed while
-    // this run slept and fetched. Merging from the stale summary read at
-    // the start is how a landed verdict gets overwritten out of history,
-    // so health and history merge from the freshest summary, and a newer
-    // headline verdict is never regressed by an older recovery.
-    const fresh = await pool.execute(
-      'SELECT summary FROM binary_forex_state WHERE id = 1')
-      .then(result => parseSummary(rowsOf(result)[0]))
-      .catch(() => null);
-    const mergeBase = fresh?.boundaryAt
-      && Date.parse(fresh.boundaryAt) > Date.parse(previous?.boundaryAt || 0)
-      ? fresh : previous;
     const summary = { ...base, state: clock.rollover ? 'rollover' : 'active',
-      session: clock.rollover ? 'rollover' : sessions.primary ?? 'none',
-      sessionLabel: clock.sessionLabel,
-      sessions: sessions.active, primarySession: sessions.primary,
-      recovered: recovery, stored, settledCount, assets,
-      feedHealth: mergeFeedHealth(mergeBase?.feedHealth, base.boundaryAt, delta) };
-    // The verdict ring buffer rides in the same summary. A summary written
-    // before the buffer existed still holds its own boundary's assets, so
-    // the list starts from real data rather than empty.
-    let history = mergeBase?.verdictHistory
-      ?? (mergeBase?.boundaryAt && mergeBase?.assets?.length
-        ? [verdictEntry(mergeBase)] : null);
-    for (const run of boundaryRuns) {
-      const runClock = forexClock(run.at);
-      history = mergeVerdictHistory(history, {
-        boundaryAt: new Date(run.at).toISOString(),
-        checkedAt: base.checkedAt,
-        session: runClock.rollover ? 'rollover'
-          : forexSessions(run.at).primary ?? 'none',
-        recovered: run.at !== target || recovery,
-        pollDelaySeconds: Math.round((now() - run.at) / 1000),
-        assets: run.assets });
-    }
-    summary.verdictHistory = history;
-    if (mergeBase?.boundaryAt
-        && Date.parse(mergeBase.boundaryAt) > target) {
-      // A newer verdict already headlines the page; this recovery only
-      // fills its hole in history and health.
-      summary.boundaryAt = mergeBase.boundaryAt;
-      summary.checkedAt = mergeBase.checkedAt;
-      summary.state = mergeBase.state;
-      summary.session = mergeBase.session;
-      summary.sessionLabel = mergeBase.sessionLabel;
-      summary.sessions = mergeBase.sessions;
-      summary.primarySession = mergeBase.primarySession;
-      summary.assets = mergeBase.assets;
-      summary.recovered = Boolean(mergeBase.recovered);
-    }
+      session: clock.session, sessionLabel: clock.sessionLabel,
+      stored, settledCount, assets };
     await pool.execute(
       `INSERT INTO binary_forex_state (id, summary, updated_at)
        VALUES (1, ?, UTC_TIMESTAMP(3))
        ON DUPLICATE KEY UPDATE summary=VALUES(summary), updated_at=UTC_TIMESTAMP(3)`,
-      [JSON.stringify(summary)])
-      .catch(error => console.warn('Forex state write failed:', error.code || 'internal'));
+      [JSON.stringify(summary)]).catch(() => {});
     return summary;
   } catch (error) {
     // A database hiccup in forex tables must not fail crypto's cycle.
@@ -753,12 +304,8 @@ export function promotionState(record) {
   return { settled, needed, remaining: Math.max(0, needed - settled),
     breakEven: Number((BREAK_EVEN * 100).toFixed(1)), clearsBreakEven: clears,
     eligible: settled >= needed && clears,
-    criteria: `Promotion to Telegram needs at least ${needed} settled shadow signals (both pairs, rollover excluded) with the forward record itself above the 55.6% break-even at 80% payout. The full-sample backtest sits below that bar, so this may well never be reached — that's the measurement working, not a delay. Even reaching it switches nothing on by itself; it makes the decision Franklin's, with the record in front of him.` };
+    criteria: `Promotion to Telegram needs at least ${needed} settled shadow signals (both pairs, rollover excluded) clearing the 55.6% break-even at 80% payout. Reaching the bar switches nothing on by itself — it makes the decision Franklin's, with the record in front of him.` };
 }
-
-// Legacy Strong rows carry the pre-tier setup id; they are Tier 1.
-export const tierOfSetup = setup =>
-  setup === 'forex-fade-1m-t2' ? 2 : setup === 'forex-fade-1m-t3' ? 3 : 1;
 
 export async function readForexState(pool, { now = Date.now,
     apiKey = process.env.TWELVEDATA_API_KEY } = {}) {
@@ -769,12 +316,11 @@ export async function readForexState(pool, { now = Date.now,
   try {
     await createForexTables(pool);
     settled = rowsOf(await pool.execute(
-      `SELECT asset, direction, result, session, sessions, session_tier, setup, rollover, expires_at
+      `SELECT asset, direction, result, session, rollover, expires_at
        FROM binary_forex_signals WHERE result IS NOT NULL ORDER BY expires_at DESC`));
     history = rowsOf(await pool.execute(
       `SELECT asset, direction, entry_price, exit_price, reasons, window_start,
-              expires_at, result, rsi, vol_ratio, regime, session, setup,
-              sessions, session_tier, rollover,
+              expires_at, result, rsi, vol_ratio, regime, session, rollover,
               measured_win_rate, measured_n
        FROM binary_forex_signals ORDER BY window_start DESC LIMIT 20`));
     pending = rowsOf(await pool.execute(
@@ -787,36 +333,19 @@ export async function readForexState(pool, { now = Date.now,
   const counted = settled.filter(r => !Number(r.rollover));
   const rolloverRows = settled.filter(r => Number(r.rollover));
   const record = forexTally(counted);
-  // Last boundary's readings always survive, labelled with their age. This
-  // used to blank everything past 15 minutes so a Friday snapshot couldn't
-  // pose as Monday's market, but a missed scheduler stretch — or a weekend
-  // — then showed empty cards with no explanation, which reads as broken.
-  // The page now gets the readings plus `stale` and the timestamps, and it
-  // says plainly when they're from.
-  const readingsAgeMs = last?.boundaryAt ? now() - Date.parse(last.boundaryAt) : null;
-  const stale = readingsAgeMs == null ? null
-    : readingsAgeMs >= FOREX_STALE_AFTER_MINUTES * 60000 || !clock.open;
+  // Last boundary's readings only while they're recognisably recent; a
+  // Friday snapshot must not pose as Monday's market.
+  const fresh = last?.boundaryAt
+    && now() - Date.parse(last.boundaryAt) < 15 * 60000 && clock.open;
   const pairView = pair => {
-    const seen = last ? (last.assets || []).find(a => a.pair === pair.pair) : null;
+    const seen = fresh ? (last.assets || []).find(a => a.pair === pair.pair) : null;
     return { pair: pair.pair, digits: pair.digits, measured: pair.measured,
-      tiers: pair.tiers.map((m, i) => ({ tier: i + 1,
-        name: FOREX_TIERS[i].name, indicator: FOREX_TIERS[i].indicator,
-        rsiLabel: FOREX_TIERS[i].rsiLabel, measured: m,
-        belowBreakEven: m.winRate < BREAK_EVEN * 100,
-        record: forexTally(counted.filter(r => r.asset === pair.pair
-          && tierOfSetup(r.setup) === i + 1)) })),
-      belowBreakEven: pair.measured.winRate < BREAK_EVEN * 100,
       typicalMovePips: pair.typicalMovePips,
       record: forexTally(counted.filter(r => r.asset === pair.pair)),
       price: seen?.price ?? null, rsi: seen?.rsi ?? null,
       volRatio: seen?.volRatio ?? null, regime: seen?.regime ?? null,
       candleCloseAt: seen?.candleCloseAt ?? null,
       signal: seen?.signal ?? null,
-      suppressed: Boolean(seen?.suppressed),
-      suppressedDirection: seen?.suppressedDirection ?? null,
-      sessionTier: seen?.signal?.sessionTier ?? seen?.sessionTier ?? null,
-      attempts: seen?.attempts ?? null, latePoll: Boolean(seen?.latePoll),
-      latestCandleCloseAt: seen?.latestCandleCloseAt ?? null,
       reason: seen?.reason ?? null };
   };
   return {
@@ -824,58 +353,23 @@ export async function readForexState(pool, { now = Date.now,
     reopensAt: clock.reopensAt, shadow: true,
     breakEven: Number((BREAK_EVEN * 100).toFixed(1)),
     pairs: FOREX_PAIRS.map(pairView),
-    tiers: FOREX_TIERS.map(t => ({ tier: t.tier, name: t.name,
-      setup: t.setup, rsiLabel: t.rsiLabel, indicator: t.indicator })),
     record, pending: Number(pending) || 0,
-    // Forward records split the way the engine now decides: by primary
-    // session (legacy 'asian' rows keep their own bucket rather than
-    // being relabelled) and by session tier. Rows stored before tiering
-    // existed are 'pre-tier', never quietly counted as standard.
-    bySession: Object.fromEntries(['asian', 'tokyo', 'sydney', 'london',
-      'overlap', 'new-york', 'none']
+    bySession: Object.fromEntries(['asian', 'london', 'overlap', 'new-york']
       .map(s => [s, forexTally(counted.filter(r => r.session === s))])),
-    byTier: Object.fromEntries(FOREX_TIERS.map(t => [t.tier, {
-      ...forexTally(counted.filter(r => tierOfSetup(r.setup) === t.tier)),
-      promotion: promotionState(forexTally(counted
-        .filter(r => tierOfSetup(r.setup) === t.tier))) }])),
-    bySessionTier: Object.fromEntries(['prime', 'standard', 'pre-tier']
-      .map(t => [t, forexTally(counted.filter(r =>
-        (r.session_tier || 'pre-tier') === t))])),
     rolloverLog: { ...forexTally(rolloverRows),
       note: 'Rollover candidates (22:00–24:00 UTC) logged under a pre-registered flag, settled separately and kept out of the record above. The backtest showed 64.1% there, and spread widening is exactly why nobody should trust it yet.' },
     promotion: promotionState(record),
     rejected: FOREX_REJECTED, otcNote: FOREX_OTC_NOTE,
-    gates: FOREX_GATES, expected: FOREX_EXPECTED, sampleNote: FOREX_SAMPLE_NOTE,
     lastBoundaryAt: last?.boundaryAt ?? null,
-    checkedAt: last?.checkedAt ?? null,
-    // The planned delay the countdown targets (boundary at :00, poll at
-    // :50, one bounded retry at +80s for an unpublished candle), kept
-    // apart from how late the last poll actually ran — a late scheduler
-    // ping shouldn't move the next boundary's expectation.
-    pollDelaySeconds: FOREX_POLL_DELAY_MS / 1000,
-    retryDelaySeconds: FOREX_RETRY_DELAY_MS / 1000,
-    retryDailyCap: FOREX_RETRY_DAILY_CAP,
-    feedHealth: last?.feedHealth
-      ? { ...emptyFeedHealth(last.feedHealth.dayUtc), ...last.feedHealth }
-      : null,
-    lastPollDelaySeconds: last?.pollDelaySeconds ?? null,
-    stale, staleAfterMinutes: FOREX_STALE_AFTER_MINUTES,
-    readingsAgeSeconds: readingsAgeMs == null ? null
-      : Math.max(0, Math.round(readingsAgeMs / 1000)),
-    verdictHistory: Array.isArray(last?.verdictHistory) && last.verdictHistory.length
-      ? last.verdictHistory.filter(v => v?.boundaryAt && Array.isArray(v.pairs))
-      : last?.boundaryAt && last?.assets?.length ? [verdictEntry(last)] : [],
     feedNote: state === 'awaiting-feed'
       ? 'Built, tested and waiting for its data feed. Once the Twelve Data key is in Vercel and the site has redeployed, the next 5-minute boundary starts the shadow log on its own — there is no switch to flip here.'
       : state === 'closed'
         ? 'The forex market is closed for the weekend (Friday 22:00 to Sunday 22:00 UTC). No stale signals, no Saturday confidence.'
         : state === 'rollover'
           ? 'Daily rollover right now (22:00–24:00 UTC). Candidates get logged under the rollover flag, but nothing counts toward the record.'
-          : 'Shadow — proving itself, not sent to Telegram. Twelve Data publishes a closed forex candle late, with a tail past 35 seconds, so the engine polls 50 seconds past each 5-minute boundary, after crypto has finished its own, and retries once at +80 seconds only for a pair whose candle is still unpublished (capped at 160 retry credits a day, inside the free budget). A shadow signal lands inside its 60-second window but too late for a comfortable live entry; promotion would need a faster feed as well as a proven record.',
+          : 'Shadow — proving itself, not sent to Telegram. The feed is polled only at 5-minute boundaries, after crypto has finished its own.',
     history: history.map(h => ({ ...h,
       reasons: typeof h.reasons === 'string' ? JSON.parse(h.reasons) : h.reasons,
-      sessions: typeof h.sessions === 'string'
-        ? JSON.parse(h.sessions) : (h.sessions ?? []),
       rollover: Boolean(Number(h.rollover)),
       window_start: iso(h.window_start), expires_at: iso(h.expires_at) })),
   };

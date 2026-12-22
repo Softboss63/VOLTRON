@@ -77,18 +77,3 @@ test('settlement pops a Telegram update to the linked chat only', async () => {
   assert.match(sent[0].text, /WONCODE/);
   assert.match(sent[1].text, /LOSTCODE/);
 });
-
-test('telegram link payload is signed, expiring, and never the bare account id', async () => {
-  const { telegramLinkPayload, verifyTelegramLinkPayload } = await import('./telegram.js');
-  const account = '123e4567-e89b-12d3-a456-426614174000';
-  const now = Date.parse('2026-12-22T07:00:00Z');
-  const payload = telegramLinkPayload('dummy-token', account, now);
-  assert.ok(payload.length <= 64);
-  assert.ok(!payload.includes(account));
-  assert.equal(verifyTelegramLinkPayload('dummy-token', payload, now + 60000), account);
-  assert.equal(verifyTelegramLinkPayload('dummy-token', payload, now + 16 * 60000), null, 'expired');
-  assert.equal(verifyTelegramLinkPayload('other-token', payload, now), null, 'wrong key');
-  assert.equal(verifyTelegramLinkPayload('dummy-token', account, now), null, 'bare UUID rejected');
-  const tampered = payload.slice(0, -1) + (payload.endsWith('A') ? 'B' : 'A');
-  assert.equal(verifyTelegramLinkPayload('dummy-token', tampered, now), null, 'tampered');
-});

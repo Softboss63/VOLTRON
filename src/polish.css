@@ -5,7 +5,7 @@
    on load order. */
 :root {
   --green-900: #064b35; --green-700: #075b3e; --green-500: #08764b; --green-100: #e7f2ea;
-  --grey-900: #17251f; --grey-600: #55665c; --grey-400: #5b6b62;
+  --grey-900: #17251f; --grey-600: #55665c; --grey-400: #7c8a81;
   --amber: #8a6414; --amber-bg: #fdf6e0; --red: #922c24; --red-bg: #fdecea;
   --line: #dce5df; --paper: #f2f5f3; --lime: #cdf65c;
   --text-xs: 12px; --text-sm: 13px; --text-base: 15px; --text-lg: 18px; --text-xl: 22px;
@@ -72,7 +72,7 @@ body { font-size: var(--text-base); }
 }
 .app-shell .text-button:hover { text-decoration: underline; }
 .app-shell .remove-btn, .app-shell .accounting-danger { color: var(--red); }
-.app-shell details > summary { min-height: 44px; display: flex; align-items: center; gap: 6px; font-size: var(--text-sm); }
+.app-shell details > summary { min-height: 40px; display: flex; align-items: center; gap: 6px; font-size: var(--text-sm); }
 .app-shell .match-link { display: inline-flex; align-items: center; min-height: 40px; font-size: var(--text-sm); margin-top: var(--space-2); }
 .app-shell .primary-button { background: var(--green-700); min-height: 48px; }
 .app-shell .section-heading { margin: var(--space-5) 0 var(--space-3); }
@@ -295,7 +295,7 @@ body { font-size: var(--text-base); }
   .app-shell .match-header { padding: var(--space-5) 0 var(--space-3); }
   .app-shell .match-header h1 { font-size: 31px; }
   .app-shell .match-header-status { width: 100%; justify-content: flex-start; gap: var(--space-3); }
-  .app-shell .section-heading { flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+  .app-shell .section-heading { flex-direction: row; align-items: center; justify-content: space-between; gap: var(--space-2); }
   .app-shell .section-heading h2 { font-size: 19px; }
   .app-shell .toolbar { display: grid; gap: var(--space-2); }
   .app-shell .toolbar-right { justify-content: flex-start; }
