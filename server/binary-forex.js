@@ -326,6 +326,22 @@ export function createForexTables(db) {
 export const FOREX_POLL_DELAY_MS = 50000;
 export const FOREX_RETRY_DELAY_MS = 80000;
 export const FOREX_RETRY_DAILY_CAP = 160;
+// Background execution can be dropped silently: on 2026-12-22 the 05:30 UTC
+// boundary verdict never landed (05:25 and 05:35 did, no error logged,
+// feed health counted 35 checked where 36 boundaries had passed since the
+// session engine deployed). waitUntil is a fast response, not a guarantee,
+// so a missing verdict is recovered, not mourned: mid-minute cycles ask
+// for the latest boundary once its poll+retry window has passed
+// (FOREX_RECOVERY_AFTER_MS), and a normal boundary run gap-fills any
+// boundaries missing since the previous verdict from the same fetched
+// series — the 180-candle series contains them, so recovery costs no
+// extra credits beyond the one recovery fetch (2 credits, capped at
+// FOREX_RECOVERY_DAILY_CAP boundaries a day: 576 + 160 + 40 = 776 < 800).
+// Recovered verdicts are labelled, and feed health counts missed and
+// recovered boundaries honestly instead of only counting checks that ran.
+export const FOREX_RECOVERY_AFTER_MS = 150000;
+export const FOREX_RECOVERY_DAILY_CAP = 20;
+export const FOREX_GAP_FILL_MAX = 6;
 
 // Feed health, persisted in the state summary JSON and reset each UTC
 // day: the engine showing its work, so a missed boundary is a counted,
@@ -333,13 +349,15 @@ export const FOREX_RETRY_DAILY_CAP = 160;
 // day's retry-credit spend against FOREX_RETRY_DAILY_CAP.
 export const emptyFeedHealth = dayUtc => ({ dayUtc, boundariesChecked: 0,
   pairChecks: 0, unpublished: 0, retried: 0, recovered: 0, timeouts: 0,
-  errors: 0, lastMissAt: null });
+  errors: 0, missedBoundaries: 0, recoveredBoundaries: 0,
+  lastMissAt: null });
 export function mergeFeedHealth(previous, boundaryAt, delta) {
   const dayUtc = String(boundaryAt).slice(0, 10);
   const base = previous?.dayUtc === dayUtc
     ? { ...emptyFeedHealth(dayUtc), ...previous } : emptyFeedHealth(dayUtc);
   for (const key of ['boundariesChecked', 'pairChecks', 'unpublished',
-    'retried', 'recovered', 'timeouts', 'errors'])
+    'retried', 'recovered', 'timeouts', 'errors', 'missedBoundaries',
+    'recoveredBoundaries'])
     base[key] += delta[key] || 0;
   if (delta.missed) base.lastMissAt = boundaryAt;
   return base;
@@ -352,6 +370,7 @@ export function mergeFeedHealth(previous, boundaryAt, delta) {
 // the feed, not the rule, decided it.
 const verdictEntry = summary => ({ boundaryAt: summary.boundaryAt,
   checkedAt: summary.checkedAt, session: summary.session ?? null,
+  recovered: Boolean(summary.recovered),
   pollDelaySeconds: summary.pollDelaySeconds ?? null,
   pairs: (summary.assets || []).map(a => ({ pair: a.pair,
     direction: a.signal?.direction ?? null,
@@ -417,8 +436,15 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
       'SELECT summary FROM binary_forex_state WHERE id = 1')
       .then(result => parseSummary(rowsOf(result)[0]))
       .catch(() => null);
-    if (previous?.boundaryAt === base.boundaryAt && previous?.assets?.length)
+    const alreadyChecked = previous?.boundaryAt === base.boundaryAt
+      && previous?.assets?.length
+      || (previous?.verdictHistory || [])
+        .some(v => v?.boundaryAt === base.boundaryAt);
+    if (alreadyChecked)
       return { ...previous, deduped: true, stored: [] };
+    // Asked for this boundary long after its poll window: the original
+    // background check was dropped, and this run is the recovery.
+    const recovery = now() - target > FOREX_RECOVERY_AFTER_MS;
     const dayUtc = base.boundaryAt.slice(0, 10);
     const healthBefore = previous?.feedHealth?.dayUtc === dayUtc
       ? previous.feedHealth : emptyFeedHealth(dayUtc);
@@ -442,11 +468,17 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
       }
     };
 
+    const recoveryCapSpent = recovery
+      && (healthBefore.recoveredBoundaries || 0) >= FOREX_RECOVERY_DAILY_CAP;
     const waitMs = target + FOREX_POLL_DELAY_MS - now();
     if (waitMs > 0) await sleep(waitMs);
     base.checkedAt = new Date(now()).toISOString();
     base.pollDelaySeconds = Math.round((now() - target) / 1000);
-    const fetched = await Promise.all(FOREX_PAIRS.map(fetchPair));
+    const fetched = recoveryCapSpent
+      ? FOREX_PAIRS.map(pair => ({ pair, candles: null, attempts: 0,
+          latePoll: false, pollDelaySeconds: base.pollDelaySeconds,
+          error: 'the daily recovery budget is spent' }))
+      : await Promise.all(FOREX_PAIRS.map(fetchPair));
 
     // One bounded retry, only where the boundary candle is unpublished
     // (a fetch error or timeout is not retried — it may be a rate limit,
@@ -454,7 +486,9 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
     // cap. Labelled attempts/latePoll so the verdict shows the recovery.
     const delta = { boundariesChecked: 1, pairChecks: fetched.length,
       unpublished: 0, retried: 0, recovered: 0, timeouts: 0, errors: 0,
-      missed: false };
+      missedBoundaries: recovery ? 1 : 0,
+      recoveredBoundaries: recovery && !recoveryCapSpent ? 1 : 0,
+      missed: recoveryCapSpent };
     const retryable = fetched.filter(f => f.candles && !hasBoundaryCandle(f.candles));
     delta.unpublished = retryable.length;
     if (retryable.length && retryBudget > 0) {
@@ -499,72 +533,153 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
       if (updated?.affectedRows) settledCount++;
     }
 
-    const sessions = forexSessions(target);
-    const assets = fetched.map(entry => {
-      const { pair, candles, error } = entry;
-      const asset = candles
-        ? evaluateForex(pair, candles, boundarySec)
-        : { pair: pair.pair, kind: 'forex', digits: pair.digits,
-            measured: pair.measured, price: null, rsi: null, volRatio: null,
-            regime: null, signal: null,
-            session: clock.rollover ? 'rollover' : sessions.primary ?? 'none',
-            sessionLabel: clock.sessionLabel, rollover: clock.rollover,
-            sessions: sessions.active, primarySession: sessions.primary,
-            latestCandleCloseAt: null,
-            reason: `NO TRADE — this window was skipped because ${error}. Crypto already finished its boundary; forex never delays it, and the next boundary tries again.` };
-      asset.attempts = entry.attempts;
-      asset.latePoll = entry.latePoll;
-      asset.pollDelaySeconds = entry.pollDelaySeconds;
-      if (asset.signal) {
-        asset.signal.attempts = entry.attempts;
-        asset.signal.latePoll = entry.latePoll;
+    // Boundaries to verdict in this run: the target, plus any missing
+    // since the previous verdict (same UTC day, market open then), filled
+    // from this same fetched series at no extra credit cost. A dropped
+    // background check therefore leaves at most a labelled recovered
+    // verdict, never a silent hole. The recovery fetch itself is capped:
+    // past FOREX_RECOVERY_DAILY_CAP recovered boundaries a day the verdict
+    // still lands, but as an explained skip with no upstream call.
+    const gapBoundaries = [];
+    if (previous?.boundaryAt) {
+      const prevMs = Date.parse(previous.boundaryAt);
+      const known = new Set((previous.verdictHistory || [])
+        .map(v => v?.boundaryAt));
+      for (let t = prevMs + 300000; t < target; t += 300000) {
+        const isoT = new Date(t).toISOString();
+        if (isoT.slice(0, 10) !== dayUtc || known.has(isoT)) continue;
+        if (!forexClock(t).open) continue;
+        gapBoundaries.push(t);
       }
-      return asset;
-    });
+    }
+    const gapFill = gapBoundaries.slice(-FOREX_GAP_FILL_MAX);
+    delta.missedBoundaries += gapBoundaries.length;
+    delta.recoveredBoundaries += gapFill.length;
+    delta.boundariesChecked += gapFill.length;
+    delta.pairChecks += gapFill.length * fetched.length;
+    if (gapBoundaries.length > gapFill.length) delta.missed = true;
+
+    const evaluateBoundary = (boundaryMs, isRecovery) => {
+      const bClock = forexClock(boundaryMs);
+      const bSessions = forexSessions(boundaryMs);
+      return fetched.map(entry => {
+        const { pair, candles, error } = entry;
+        const asset = candles && !(isRecovery && recoveryCapSpent && boundaryMs === target)
+          ? evaluateForex(pair, candles, boundaryMs / 1000)
+          : { pair: pair.pair, kind: 'forex', digits: pair.digits,
+              measured: pair.measured, price: null, rsi: null, volRatio: null,
+              regime: null, signal: null,
+              session: bClock.rollover ? 'rollover' : bSessions.primary ?? 'none',
+              sessionLabel: bClock.sessionLabel, rollover: bClock.rollover,
+              sessions: bSessions.active, primarySession: bSessions.primary,
+              latestCandleCloseAt: null,
+              reason: isRecovery && recoveryCapSpent && boundaryMs === target
+                ? 'NO TRADE — this boundary\'s original check was dropped and the daily recovery budget is spent, so it is recorded as missed rather than fetched. The next boundary tries again.'
+                : `NO TRADE — this window was skipped because ${error}. Crypto already finished its boundary; forex never delays it, and the next boundary tries again.` };
+        asset.attempts = entry.attempts;
+        asset.latePoll = entry.latePoll;
+        asset.pollDelaySeconds = Math.round((now() - boundaryMs) / 1000);
+        asset.recovered = isRecovery;
+        if (asset.signal) {
+          asset.signal.attempts = entry.attempts;
+          asset.signal.latePoll = entry.latePoll;
+          asset.signal.recovered = isRecovery;
+          if (isRecovery) asset.signal.reasons = [...asset.signal.reasons,
+            'Recovered verdict: this boundary\'s original background check was dropped, so it was evaluated retroactively from the candle series. Entry is still the boundary close, exactly as backtested, but nobody could have taken it live — it measures the rule, not a deliverable entry.'];
+        }
+        return asset;
+      });
+    };
+
+    const boundaryRuns = [
+      ...gapFill.map(t => ({ at: t, assets: evaluateBoundary(t, true) })),
+      { at: target, assets: evaluateBoundary(target, recovery) },
+    ];
+    const sessions = forexSessions(target);
+    const assets = boundaryRuns[boundaryRuns.length - 1].assets;
 
     const stored = [];
-    const entryAt = new Date(target), expiresAt = new Date(target + 60000);
-    for (const asset of assets) {
-      if (!asset.signal) continue;
-      const [insert] = await pool.execute(
-        `INSERT IGNORE INTO binary_forex_signals
-         (asset, direction, entry_price, reasons, window_start, created_at,
-          expires_at, rsi, vol_ratio, regime, regime_direction, session,
-          setup, sessions, session_tier,
-          rollover, measured_win_rate, measured_n)
-         VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [asset.pair, asset.signal.direction, asset.price,
-         JSON.stringify(asset.signal.reasons), entryAt, expiresAt,
-         asset.rsi, asset.volRatio, asset.signal.regime,
-         asset.signal.regimeDirection, asset.session,
-         asset.signal.setup, JSON.stringify(asset.sessions || []),
-         asset.signal.sessionTier,
-         asset.rollover ? 1 : 0, asset.measured.winRate, asset.measured.n]);
-      asset.signal.entryAt = entryAt.toISOString();
-      asset.signal.expiresAt = expiresAt.toISOString();
-      if (insert?.affectedRows) stored.push({ pair: asset.pair,
-        direction: asset.signal.direction, rollover: asset.rollover,
-        session: asset.session, sessions: asset.sessions,
-        sessionTier: asset.signal.sessionTier, rsi: asset.rsi,
-        confidencePercent: asset.measured.winRate, measured: asset.measured,
-        entryAt: entryAt.toISOString(), expiresAt: expiresAt.toISOString(),
-        shadow: true });
+    for (const run of boundaryRuns) {
+      const entryAt = new Date(run.at), expiresAt = new Date(run.at + 60000);
+      for (const asset of run.assets) {
+        if (!asset.signal) continue;
+        const [insert] = await pool.execute(
+          `INSERT IGNORE INTO binary_forex_signals
+           (asset, direction, entry_price, reasons, window_start, created_at,
+            expires_at, rsi, vol_ratio, regime, regime_direction, session,
+            setup, sessions, session_tier,
+            rollover, measured_win_rate, measured_n)
+           VALUES (?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [asset.pair, asset.signal.direction, asset.price,
+           JSON.stringify(asset.signal.reasons), entryAt, expiresAt,
+           asset.rsi, asset.volRatio, asset.signal.regime,
+           asset.signal.regimeDirection, asset.session,
+           asset.signal.setup, JSON.stringify(asset.sessions || []),
+           asset.signal.sessionTier,
+           asset.rollover ? 1 : 0, asset.measured.winRate, asset.measured.n]);
+        asset.signal.entryAt = entryAt.toISOString();
+        asset.signal.expiresAt = expiresAt.toISOString();
+        if (insert?.affectedRows) stored.push({ pair: asset.pair,
+          direction: asset.signal.direction, rollover: asset.rollover,
+          session: asset.session, sessions: asset.sessions,
+          sessionTier: asset.signal.sessionTier, rsi: asset.rsi,
+          recovered: Boolean(asset.recovered),
+          confidencePercent: asset.measured.winRate, measured: asset.measured,
+          entryAt: entryAt.toISOString(), expiresAt: expiresAt.toISOString(),
+          shadow: true });
+      }
     }
 
+    // Re-read before writing: a concurrent boundary may have landed while
+    // this run slept and fetched. Merging from the stale summary read at
+    // the start is how a landed verdict gets overwritten out of history,
+    // so health and history merge from the freshest summary, and a newer
+    // headline verdict is never regressed by an older recovery.
+    const fresh = await pool.execute(
+      'SELECT summary FROM binary_forex_state WHERE id = 1')
+      .then(result => parseSummary(rowsOf(result)[0]))
+      .catch(() => null);
+    const mergeBase = fresh?.boundaryAt
+      && Date.parse(fresh.boundaryAt) > Date.parse(previous?.boundaryAt || 0)
+      ? fresh : previous;
     const summary = { ...base, state: clock.rollover ? 'rollover' : 'active',
       session: clock.rollover ? 'rollover' : sessions.primary ?? 'none',
       sessionLabel: clock.sessionLabel,
       sessions: sessions.active, primarySession: sessions.primary,
-      stored, settledCount, assets,
-      feedHealth: mergeFeedHealth(previous?.feedHealth, base.boundaryAt, delta) };
+      recovered: recovery, stored, settledCount, assets,
+      feedHealth: mergeFeedHealth(mergeBase?.feedHealth, base.boundaryAt, delta) };
     // The verdict ring buffer rides in the same summary. A summary written
     // before the buffer existed still holds its own boundary's assets, so
     // the list starts from real data rather than empty.
-    summary.verdictHistory = mergeVerdictHistory(
-      previous?.verdictHistory
-        ?? (previous?.boundaryAt && previous?.assets?.length
-          ? [verdictEntry(previous)] : null),
-      summary);
+    let history = mergeBase?.verdictHistory
+      ?? (mergeBase?.boundaryAt && mergeBase?.assets?.length
+        ? [verdictEntry(mergeBase)] : null);
+    for (const run of boundaryRuns) {
+      const runClock = forexClock(run.at);
+      history = mergeVerdictHistory(history, {
+        boundaryAt: new Date(run.at).toISOString(),
+        checkedAt: base.checkedAt,
+        session: runClock.rollover ? 'rollover'
+          : forexSessions(run.at).primary ?? 'none',
+        recovered: run.at !== target || recovery,
+        pollDelaySeconds: Math.round((now() - run.at) / 1000),
+        assets: run.assets });
+    }
+    summary.verdictHistory = history;
+    if (mergeBase?.boundaryAt
+        && Date.parse(mergeBase.boundaryAt) > target) {
+      // A newer verdict already headlines the page; this recovery only
+      // fills its hole in history and health.
+      summary.boundaryAt = mergeBase.boundaryAt;
+      summary.checkedAt = mergeBase.checkedAt;
+      summary.state = mergeBase.state;
+      summary.session = mergeBase.session;
+      summary.sessionLabel = mergeBase.sessionLabel;
+      summary.sessions = mergeBase.sessions;
+      summary.primarySession = mergeBase.primarySession;
+      summary.assets = mergeBase.assets;
+      summary.recovered = Boolean(mergeBase.recovered);
+    }
     await pool.execute(
       `INSERT INTO binary_forex_state (id, summary, updated_at)
        VALUES (1, ?, UTC_TIMESTAMP(3))
