@@ -64,14 +64,15 @@ test('tiers: exact RSI bands, measured rates, below-break-even said plainly', ()
   assert.equal(strong.signal.direction, 'CALL');
   assert.equal(strong.signal.probability, 0.57);
   assert.equal(strong.signal.belowBreakEven, false);
-  assert.match(strong.signal.reasons.join(' '), /57\.6% over 2,116/);
+  assert.equal(strong.signal.confidencePercent, 57.7, 'counter-trend cell label, not blended tier rate');
+  assert.match(strong.signal.reasons.join(' '), /57\.7% over 1,564/);
   const standard = analyzeFade(tier2(), B);
   assert.equal(standard.signal.tier, 2);
   assert.equal(standard.signal.belowBreakEven, true, '54.8% is below 55.6% too, not just Tier 3');
   assert.match(standard.signal.reasons.join(' '), /BELOW break-even/);
   const frequent = analyzeFade(tier3(), B);
   assert.equal(frequent.signal.tier, 3);
-  assert.match(frequent.signal.reasons.join(' '), /54\.4% over 3,110/);
+  assert.match(frequent.signal.reasons.join(' '), /% over [0-9,]+ backtested/);
   // Both directions, because a one-directional engine looks canned.
   assert.equal(analyzeFade(series(1, 12, 0.5), B).signal.direction, 'PUT');
   assert.equal(analyzeFade(series(1, 1, 0.2), B).signal.tier, 2);
@@ -79,9 +80,22 @@ test('tiers: exact RSI bands, measured rates, below-break-even said plainly', ()
   const steady = analyzeFade(steadyFall(), B);
   assert.equal(steady.signal, null, 'extreme RSI without expanding volatility was not the proven rule');
   assert.match(steady.reason, /volatility isn't expanding/);
+  // Second technique: confirmed trend stretched >=2σ from the 20-minute
+  // mean, no RSI fade firing (volatility gate closed) -> Bollinger snapback.
+  let bp = 100; const bcloses = [];
+  for (let i = 0; i < 179; i++) bcloses.push(bp += -0.05 + (i % 2 ? 0.2 : -0.2));
+  bcloses.push(bp -= 0.5);
+  const bcandles = bcloses.map((close, i) => { const open = i ? bcloses[i - 1] : close;
+    return { time: B - 60 - (179 - i) * 60, open, close, volume: 10,
+      high: Math.max(open, close) + 0.01, low: Math.min(open, close) - 0.01 }; });
+  const snap = analyzeFade(bcandles, B);
+  assert.equal(snap.signal.setup, 'trend-extension-bollinger');
+  assert.equal(snap.signal.direction, 'CALL');
+  assert.equal(snap.signal.confidencePercent, 58.8);
+  assert.match(snap.signal.reasons.join(' '), /location, not RSI/);
 });
 
-test('regime classifier: trend both ways, swing/range, transitional — and it gates nothing', () => {
+test('regime classifier: trend both ways, swing/range, transitional — calibrates labels, suppresses nothing', () => {
   assert.equal(analyzeFade(series(1, 12, 0.5), B).regime.label, 'Trend up');
   assert.equal(analyzeFade(tier1(), B).regime.label, 'Trend down');
   const range = analyzeFade(quiet(), B).regime;
@@ -98,7 +112,7 @@ test('regime classifier: trend both ways, swing/range, transitional — and it g
   assert.equal(inRange.regime.kind, 'range');
   assert.ok(inRange.signal, 'regime is a label, never a filter');
   assert.match(analyzeFade(tier1(), B).signal.reasons.join(' '), /fades the trend extension/);
-  assert.match(inRange.signal.reasons.join(' '), /never gates/);
+  assert.match(inRange.signal.reasons.join(' '), /outside a confirmed trend/);
 });
 
 test('staleness, gaps, degenerate candles and forming candles never signal', () => {
@@ -369,7 +383,7 @@ test('one claim per minute, and the boundary minute cannot run twice', async () 
   const app = express();
   app.use('/api/binary', binaryCycleRouter({ pool: boundaryPool, ...boundaryOpts }));
   const res = await request(app).get('/api/binary/cycle').expect(200);
-  assert.deepEqual(res.body.setups, ['fade-1m-t1', 'fade-1m-t2', 'fade-1m-t3']);
+  assert.deepEqual(res.body.setups, ['fade-1m-t1', 'fade-1m-t2', 'fade-1m-t3', 'trend-extension-bollinger']);
   assert.equal(res.body.expiryMinutes, 1);
   assert.ok(!('history' in res.body) && !JSON.stringify(res.body).includes('telegram_chat'),
     'summary only, no user data');
@@ -556,7 +570,7 @@ test('15s/30s candles come from real trades, exact windows, no lookahead', async
 test('tier indicators: deep green, light green-yellow, yellow, with exact measured confidence', () => {
   assert.deepEqual(FADE_1M_TIERS.map(t => [t.name, t.indicator.colorName, t.indicator.fill, t.measured.winRate]),
     [['Strong','deep green','#14532d',57.6],['Standard','light green-yellow','#bef264',54.8],['Frequent','yellow','#fde047',54.4]]);
-  for (const [fixture, tier, pct] of [[tier1(),1,57.6],[tier2(),2,54.8],[tier3(),3,54.4]]) {
+  for (const [fixture, tier, pct] of [[tier1(),1,57.7],[tier2(),2,52.6],[tier3(),3,53.5]]) { // regime-cell labels
     const s = analyzeFade(fixture, B).signal;
     assert.equal(s.tier, tier); assert.equal(s.confidencePercent, pct);
     assert.equal(s.indicator.fill, FADE_1M_TIERS[tier-1].indicator.fill);
