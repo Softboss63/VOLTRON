@@ -252,3 +252,18 @@ record, split by tier, decides. Expected output is about 6.3 counted
 predictions per trading day plus a verdict every boundary, and realized
 frequency should rise toward that number now that boundaries stop
 dropping to the feed tail and late pings.
+
+## Cycle response contract (2026-12-22 timeout fix)
+
+The forex check never holds the `/api/binary/cycle` response open. An
+early scheduler ping arrives up to 53s before a boundary and waits for
+it; forex then sleeps until boundary+50s (one retry at +80s) for Twelve
+Data to publish. Awaited inline, that made every pre-boundary ping a
+100s+ hang and the scheduler timed out at 90s with zero bytes (03:39,
+03:44, 03:49 WAT on 2026-12-22 — three for three; boundaries themselves
+ran and stored signals). On Vercel the forex check now runs as
+background work (`waitUntil`) after the response, which returns once
+crypto has stored and sent everything it owes; the verdict lands in the
+forex tables when the poll completes. The cycle response reports
+`forex.state: "deferred"` for that boundary. Locally and in tests,
+without a background runner, the check is awaited as before.

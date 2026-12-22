@@ -399,7 +399,8 @@ const watTime = ms => new Intl.DateTimeFormat('en-GB',
 // last-10 record stays display only — ten trades can't tell an edge from
 // noise, so it doesn't steer anything.
 export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
-  now = Date.now, sleep = sleepReal, source = 'sync', plan, forexApiKey } = {}) {
+  now = Date.now, sleep = sleepReal, source = 'sync', plan, forexApiKey,
+  background = null } = {}) {
   await ensureBinaryDayReset(pool, { now });
   plan ||= cyclePlan(now());
   const { target } = plan;
@@ -638,8 +639,33 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   // runForexShadow dedupes a boundary already checked, so the late ping
   // can never double-run or double-charge it. See binary-forex.js.
   const forexTarget = target ?? plan.missedBoundary ?? null;
-  const forex = forexTarget == null ? null
-    : await runForexShadow(pool, { fetcher, now, sleep, target: forexTarget, apiKey: forexApiKey });
+  // Forex must never hold the cycle response open. An early ping arrives
+  // up to 53s before the boundary and waits for it; forex then sleeps
+  // until boundary+50s (retry +80s) for Twelve Data to publish. Awaited
+  // inline, that made every pre-boundary ping a 100s+ hang and the
+  // scheduler timed out at 90s with zero bytes (03:39, 03:44, 03:49 WAT
+  // on 2026-12-22, three for three). On serverless the forex check runs
+  // as background work (waitUntil) after the response; crypto has
+  // already stored and sent everything it owes by then, and the forex
+  // verdict lands in its own tables when the poll completes. Without a
+  // background runner (local/tests) it is awaited as before.
+  let forex = null;
+  if (forexTarget != null) {
+    const forexWork = runForexShadow(pool,
+      { fetcher, now, sleep, target: forexTarget, apiKey: forexApiKey })
+      .catch(error => {
+        console.warn('Forex shadow check failed:', error.code || error.message || 'internal');
+        return null;
+      });
+    if (background) {
+      background(forexWork);
+      forex = { state: 'deferred', boundaryAt: new Date(forexTarget).toISOString(),
+        stored: [], settledCount: 0,
+        note: 'Forex checks this boundary in the background once the feed publishes its candle; the verdict lands on the trader page without holding the cycle response open.' };
+    } else {
+      forex = await forexWork;
+    }
+  }
 
   const waiting = assets.filter(a => !a.signal)
     .map(a => ({ pair: a.pair, reason: a.reason || 'NO TRADE — waiting.' }));
@@ -839,7 +865,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
 // plan, so a ping 50s before a boundary, the boundary minute's own ping,
 // and anyone else calling the endpoint are all the same cycle.
 export async function runThrottledBinaryCycle(pool, { telegram = null,
-  fetcher = fetch, now = Date.now, sleep = sleepReal } = {}) {
+  fetcher = fetch, now = Date.now, sleep = sleepReal, background = null } = {}) {
   await createBinaryTables(pool);
   const plan = cyclePlan(now());
   const claimKey = new Date(plan.claimKey);
@@ -872,7 +898,7 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
   }
   try {
     const result = await runBinaryCycle(pool,
-      { telegram, fetcher, now, sleep, source: 'trigger', plan });
+      { telegram, fetcher, now, sleep, source: 'trigger', plan, background });
     return { ...shape(true, result.automation), generatedAt: result.generatedAt };
   } catch (error) {
     await pool.execute('DELETE FROM binary_cycle_claims WHERE window_start = ?',
@@ -881,10 +907,10 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
   }
 }
 
-export function binaryCycleRouter({ pool, telegram = null, fetcher = fetch, now = Date.now, sleep }) {
+export function binaryCycleRouter({ pool, telegram = null, fetcher = fetch, now = Date.now, sleep, background = null }) {
   const router = express.Router();
   const handler = (req, res, next) => runThrottledBinaryCycle(pool,
-    { telegram, fetcher, now, ...(sleep ? { sleep } : {}) })
+    { telegram, fetcher, now, background, ...(sleep ? { sleep } : {}) })
     .then(summary => { res.set('Cache-Control', 'no-store'); res.json(summary); })
     .catch(next);
   router.get('/cycle', handler);
