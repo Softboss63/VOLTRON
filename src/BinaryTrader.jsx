@@ -186,6 +186,7 @@ export function ForexSection({ forex, now = Date.now() }) {
       {forex.feedHealth.unpublished} unpublished at first poll ·{' '}
       {forex.feedHealth.recovered} recovered on the bounded retry ·{' '}
       {forex.feedHealth.retried} of {forex.retryDailyCap ?? 160} retry credits used
+      {forex.feedHealth.missedBoundaries ? ` · ${forex.feedHealth.missedBoundaries} boundaries missed, ${forex.feedHealth.recoveredBoundaries || 0} recovered after the fact` : ' · no boundaries missed'}
       {forex.feedHealth.timeouts ? ` · ${forex.feedHealth.timeouts} timeouts` : ''}
       {forex.feedHealth.errors ? ` · ${forex.feedHealth.errors} feed errors` : ''}
       {forex.feedHealth.lastMissAt ? ` · last missed candle ${fxWhen(forex.feedHealth.lastMissAt, now)} WAT` : ' · no missed candles'}.

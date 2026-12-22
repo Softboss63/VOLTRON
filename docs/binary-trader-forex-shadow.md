@@ -267,3 +267,29 @@ crypto has stored and sent everything it owes; the verdict lands in the
 forex tables when the poll completes. The cycle response reports
 `forex.state: "deferred"` for that boundary. Locally and in tests,
 without a background runner, the check is awaited as before.
+
+## Dropped-verdict recovery (2026-12-22, later that morning)
+
+Background execution is a fast response, not a guarantee: the 05:30 UTC
+boundary verdict never landed (05:25 and 05:35 did, no error logged),
+and feed health counted only checks that ran, so the hole was invisible
+in the counters — 35 checked where 36 boundaries had passed since the
+session engine deployed. Three defences now:
+
+- A mid-minute cycle whose latest boundary is past its poll+retry window
+  (+150s) asks forex for that boundary again. A boundary already in the
+  verdict history dedupes with zero upstream calls, so quiet minutes cost
+  a database read; only a genuinely missing verdict spends credits
+  (2 per recovery, capped at 20 recovered boundaries a UTC day:
+  576 boundary + 160 retry + 40 recovery = 776 < 800 free credits).
+- A normal boundary run gap-fills boundaries missing since the previous
+  verdict from the same fetched series — the 180-candle series contains
+  them, so gap-fill costs no extra credits (at most 6 boundaries).
+- The state summary is re-read before writing and merged from the
+  freshest copy, so a concurrent boundary's verdict can't be overwritten
+  out of history, and a late recovery never regresses a newer headline.
+
+Recovered verdicts and signals are labelled recovered, with the reason
+stating nobody could have taken them live; entry remains the boundary
+close, exactly as backtested. Feed health counts `missedBoundaries` and
+`recoveredBoundaries` alongside checks, and the page shows them.

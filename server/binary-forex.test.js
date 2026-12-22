@@ -565,7 +565,8 @@ test('an unpublished candle gets one bounded retry at +80s and recovers', async 
   assert.equal(result.stored.length, 1);
   assert.deepEqual(result.feedHealth, { dayUtc: '2026-12-21',
     boundariesChecked: 1, pairChecks: 2, unpublished: 1, retried: 1,
-    recovered: 1, timeouts: 0, errors: 0, lastMissAt: null });
+    recovered: 1, timeouts: 0, errors: 0, missedBoundaries: 0,
+    recoveredBoundaries: 0, lastMissAt: null });
   const page = await readForexState(pool, { now: () => B * 1000 + 90000, apiKey: 'k' });
   assert.equal(page.feedHealth.recovered, 1);
   const verdict = page.verdictHistory[0].pairs.find(v => v.pair === 'GBP/USD');
@@ -616,7 +617,8 @@ test('feed health resets on the UTC day and merges like the verdict history', ()
     { boundariesChecked: 1, pairChecks: 2, unpublished: 1, retried: 1, recovered: 1 });
   assert.deepEqual(next, { dayUtc: '2026-12-22', boundariesChecked: 1,
     pairChecks: 2, unpublished: 1, retried: 1, recovered: 1, timeouts: 0,
-    errors: 0, lastMissAt: null });
+    errors: 0, missedBoundaries: 0, recoveredBoundaries: 0,
+    lastMissAt: null });
   const same = mergeFeedHealth(next, '2026-12-22T00:05:00.000Z',
     { boundariesChecked: 1, pairChecks: 2, timeouts: 1, missed: true });
   assert.equal(same.boundariesChecked, 2);
@@ -794,6 +796,66 @@ test('the page shows suppression and feed health, with no session showcase', asy
   assert.match(html, /35\.2%/);
   assert.match(html, /Feed health today \(UTC\): 1 boundaries checked/);
   assert.match(html, /0 of 160 retry credits used/);
+  assert.match(html, /no boundaries missed/);
   assert.doesNotMatch(html, /New York session now|London session now|By session \(shadow\)/);
   assert.doesNotMatch(html, /NaN|undefined/);
+});
+
+// --- Dropped background verdict recovery (2026-12-22) --------------------
+// The 05:30 UTC verdict never landed: 05:25 and 05:35 did, no error was
+// logged, and feed health counted only checks that ran, so the hole was
+// invisible in the counters. Background execution is not a guarantee, so
+// a missing verdict is recovered from the candle series and counted.
+
+test('a dropped boundary is gap-filled from the next fetch, counted honestly', async () => {
+  const pool = fakePool();
+  await boundaryRun(pool, B - 600);            // 12:50 verdict lands
+  // 12:55's background check is dropped; 13:00 runs normally and must
+  // fill the hole from the same series, at no extra credit cost.
+  const counter = { calls: 0 };
+  const result = await boundaryRun(pool, B, { counter, gbp: series() });
+  assert.equal(counter.calls, 2, 'gap-fill spends no extra credits');
+  const boundaries = result.verdictHistory.map(v => v.boundaryAt);
+  assert.ok(boundaries.includes(new Date((B - 300) * 1000).toISOString()),
+    'the dropped 12:55 verdict is in history');
+  const filled = result.verdictHistory
+    .find(v => v.boundaryAt === new Date((B - 300) * 1000).toISOString());
+  assert.equal(filled.recovered, true);
+  assert.equal(result.feedHealth.missedBoundaries, 1);
+  assert.equal(result.feedHealth.recoveredBoundaries, 1);
+  assert.equal(result.feedHealth.boundariesChecked, 3);
+});
+
+test('a recovery run for a dropped boundary lands it, labelled', async () => {
+  const pool = fakePool();
+  await boundaryRun(pool, B - 300);            // 12:55 lands
+  // 13:00 dropped; a mid-minute cycle at +3min asks again.
+  const counter = { calls: 0 };
+  const recovered = await boundaryRun(pool, B,
+    { counter, gbp: series(), now: B * 1000 + 180000 });
+  assert.equal(counter.calls, 2);
+  assert.equal(recovered.recovered, true);
+  assert.equal(recovered.feedHealth.missedBoundaries, 1);
+  assert.equal(recovered.feedHealth.recoveredBoundaries, 1);
+  assert.ok(recovered.stored.length >= 1, 'recovered Strong still stores');
+  assert.equal(recovered.stored[0].recovered, true);
+  // Asking again dedupes from history with zero credits.
+  const again = await boundaryRun(pool, B,
+    { counter, gbp: series(), now: B * 1000 + 240000 });
+  assert.equal(counter.calls, 2, 'recovery dedupe spends no credits');
+  assert.equal(again.deduped, true);
+});
+
+test('a recovery never regresses a newer headline verdict', async () => {
+  const pool = fakePool();
+  await boundaryRun(pool, B);                  // 13:00 lands first
+  // Then the dropped 12:55 recovery arrives late. It fills history and
+  // health, but the page headline stays on 13:00.
+  const late = await boundaryRun(pool, B - 300,
+    { gbp: series({ end: B - 300 }), now: B * 1000 + 180000 });
+  assert.equal(late.boundaryAt, new Date(B * 1000).toISOString());
+  assert.ok(late.verdictHistory
+    .some(v => v.boundaryAt === new Date((B - 300) * 1000).toISOString()));
+  assert.equal(late.feedHealth.missedBoundaries, 1);
+  assert.equal(late.feedHealth.recoveredBoundaries, 1);
 });

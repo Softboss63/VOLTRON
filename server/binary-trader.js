@@ -36,7 +36,8 @@ import { analyzeFade, snapshotAsset, limitPerWindow, settleExact,
   BREAK_EVEN, ASSUMED_PAYOUT, tierView } from './binary-analysis.js';
 import { fetchTrades, subminuteReadings, confirmationFor } from './binary-subminute.js';
 import { fundamentals as loadFundamentals, assetFundamentals, newsStateFor, volatilityState } from './binary-fundamentals.js';
-import { runForexShadow, readForexState } from './binary-forex.js';
+import { runForexShadow, readForexState, forexClock,
+  FOREX_RECOVERY_AFTER_MS } from './binary-forex.js';
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
@@ -638,7 +639,18 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   // same rule, while a silently dropped boundary measures nothing.
   // runForexShadow dedupes a boundary already checked, so the late ping
   // can never double-run or double-charge it. See binary-forex.js.
-  const forexTarget = target ?? plan.missedBoundary ?? null;
+  // Recovery: background execution can be dropped silently (the 05:30 UTC
+  // verdict on 2026-12-22 never landed and nothing logged an error), so a
+  // mid-minute cycle whose latest boundary is past its poll+retry window
+  // asks forex for that boundary again. runForexShadow dedupes a boundary
+  // already in the verdict history with zero upstream calls, so this costs
+  // a database read on quiet minutes and only spends credits when a
+  // verdict is genuinely missing.
+  const lastBoundary = Math.floor(now() / BOUNDARY_MS) * BOUNDARY_MS;
+  const recoveryTarget = target == null && plan.missedBoundary == null
+    && now() - lastBoundary > FOREX_RECOVERY_AFTER_MS
+    && forexClock(lastBoundary).open ? lastBoundary : null;
+  const forexTarget = target ?? plan.missedBoundary ?? recoveryTarget;
   // Forex must never hold the cycle response open. An early ping arrives
   // up to 53s before the boundary and waits for it; forex then sleeps
   // until boundary+50s (retry +80s) for Twelve Data to publish. Awaited
