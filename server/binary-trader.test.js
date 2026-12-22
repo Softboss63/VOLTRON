@@ -64,15 +64,14 @@ test('tiers: exact RSI bands, measured rates, below-break-even said plainly', ()
   assert.equal(strong.signal.direction, 'CALL');
   assert.equal(strong.signal.probability, 0.57);
   assert.equal(strong.signal.belowBreakEven, false);
-  assert.equal(strong.signal.confidencePercent, 57.7, 'counter-trend cell label, not blended tier rate');
-  assert.match(strong.signal.reasons.join(' '), /57\.7% over 1,564/);
+  assert.match(strong.signal.reasons.join(' '), /57\.6% over 2,116/);
   const standard = analyzeFade(tier2(), B);
   assert.equal(standard.signal.tier, 2);
   assert.equal(standard.signal.belowBreakEven, true, '54.8% is below 55.6% too, not just Tier 3');
   assert.match(standard.signal.reasons.join(' '), /BELOW break-even/);
   const frequent = analyzeFade(tier3(), B);
   assert.equal(frequent.signal.tier, 3);
-  assert.match(frequent.signal.reasons.join(' '), /% over [0-9,]+ backtested/);
+  assert.match(frequent.signal.reasons.join(' '), /54\.4% over 3,110/);
   // Both directions, because a one-directional engine looks canned.
   assert.equal(analyzeFade(series(1, 12, 0.5), B).signal.direction, 'PUT');
   assert.equal(analyzeFade(series(1, 1, 0.2), B).signal.tier, 2);
@@ -80,22 +79,9 @@ test('tiers: exact RSI bands, measured rates, below-break-even said plainly', ()
   const steady = analyzeFade(steadyFall(), B);
   assert.equal(steady.signal, null, 'extreme RSI without expanding volatility was not the proven rule');
   assert.match(steady.reason, /volatility isn't expanding/);
-  // Second technique: confirmed trend stretched >=2σ from the 20-minute
-  // mean, no RSI fade firing (volatility gate closed) -> Bollinger snapback.
-  let bp = 100; const bcloses = [];
-  for (let i = 0; i < 179; i++) bcloses.push(bp += -0.05 + (i % 2 ? 0.2 : -0.2));
-  bcloses.push(bp -= 0.5);
-  const bcandles = bcloses.map((close, i) => { const open = i ? bcloses[i - 1] : close;
-    return { time: B - 60 - (179 - i) * 60, open, close, volume: 10,
-      high: Math.max(open, close) + 0.01, low: Math.min(open, close) - 0.01 }; });
-  const snap = analyzeFade(bcandles, B);
-  assert.equal(snap.signal.setup, 'trend-extension-bollinger');
-  assert.equal(snap.signal.direction, 'CALL');
-  assert.equal(snap.signal.confidencePercent, 58.8);
-  assert.match(snap.signal.reasons.join(' '), /location, not RSI/);
 });
 
-test('regime classifier: trend both ways, swing/range, transitional — calibrates labels, suppresses nothing', () => {
+test('regime classifier: trend both ways, swing/range, transitional — and it gates nothing', () => {
   assert.equal(analyzeFade(series(1, 12, 0.5), B).regime.label, 'Trend up');
   assert.equal(analyzeFade(tier1(), B).regime.label, 'Trend down');
   const range = analyzeFade(quiet(), B).regime;
@@ -112,7 +98,7 @@ test('regime classifier: trend both ways, swing/range, transitional — calibrat
   assert.equal(inRange.regime.kind, 'range');
   assert.ok(inRange.signal, 'regime is a label, never a filter');
   assert.match(analyzeFade(tier1(), B).signal.reasons.join(' '), /fades the trend extension/);
-  assert.match(inRange.signal.reasons.join(' '), /outside a confirmed trend/);
+  assert.match(inRange.signal.reasons.join(' '), /never gates/);
 });
 
 test('staleness, gaps, degenerate candles and forming candles never signal', () => {
@@ -383,7 +369,7 @@ test('one claim per minute, and the boundary minute cannot run twice', async () 
   const app = express();
   app.use('/api/binary', binaryCycleRouter({ pool: boundaryPool, ...boundaryOpts }));
   const res = await request(app).get('/api/binary/cycle').expect(200);
-  assert.deepEqual(res.body.setups, ['fade-1m-t1', 'fade-1m-t2', 'fade-1m-t3', 'trend-extension-bollinger']);
+  assert.deepEqual(res.body.setups, ['fade-1m-t1', 'fade-1m-t2', 'fade-1m-t3']);
   assert.equal(res.body.expiryMinutes, 1);
   assert.ok(!('history' in res.body) && !JSON.stringify(res.body).includes('telegram_chat'),
     'summary only, no user data');
@@ -570,7 +556,7 @@ test('15s/30s candles come from real trades, exact windows, no lookahead', async
 test('tier indicators: deep green, light green-yellow, yellow, with exact measured confidence', () => {
   assert.deepEqual(FADE_1M_TIERS.map(t => [t.name, t.indicator.colorName, t.indicator.fill, t.measured.winRate]),
     [['Strong','deep green','#14532d',57.6],['Standard','light green-yellow','#bef264',54.8],['Frequent','yellow','#fde047',54.4]]);
-  for (const [fixture, tier, pct] of [[tier1(),1,57.7],[tier2(),2,52.6],[tier3(),3,53.5]]) { // regime-cell labels
+  for (const [fixture, tier, pct] of [[tier1(),1,57.6],[tier2(),2,54.8],[tier3(),3,54.4]]) {
     const s = analyzeFade(fixture, B).signal;
     assert.equal(s.tier, tier); assert.equal(s.confidencePercent, pct);
     assert.equal(s.indicator.fill, FADE_1M_TIERS[tier-1].indicator.fill);
@@ -601,82 +587,4 @@ test('public stats aggregate tiers without account data', async () => {
   const app=express(); app.use('/api/binary',binaryCycleRouter({pool}));
   const res=await request(app).get('/api/binary/stats');
   assert.equal(res.status,200); assert.equal(res.body.overall.winRate,60);
-});
-
-test('a missed-boundary ping still checks forex while crypto stays silent', async () => {
-  // Scheduler ping 30s late (2026-12-22 root cause): crypto's 15s cutoff
-  // correctly refuses a stale signal, but forex must still verdict that
-  // boundary instead of dropping it silently.
-  const boundary = Date.parse('2026-12-21T13:00:00Z') / 1000;
-  const candles = extend(series(-1, 12, 0.5, { boundary }), [95, 95.1]);
-  const td = symbol => ({ meta: { symbol }, status: 'ok',
-    values: Array.from({ length: 200 }, (_, i) => ({
-      datetime: new Date((boundary - 60 * (200 - i)) * 1000).toISOString()
-        .slice(0, 19).replace('T', ' '),
-      open: '1.34000', high: '1.34010', low: '1.33990', close: '1.34000' })) });
-  let forexCalls = 0;
-  const fetcher = async url => {
-    if (String(url).includes('twelvedata')) { forexCalls++;
-      const symbol = decodeURIComponent(String(url).match(/symbol=([^&]+)/)[1]);
-      return { ok: true, status: 200, json: async () => td(symbol) }; }
-    if (String(url).includes('coinbase'))
-      return coinbase({ 'BTC-USD': candles })(url);
-    throw new Error('fundamentals offline in test');
-  };
-  const pool = fakePool({ settings: { u1: { enabled: 1, frequent_tier: 1 } },
-    chats: { u1: 42 } });
-  const result = await runBinaryCycle(pool, { fetcher,
-    now: () => boundary * 1000 + 30000, sleep: async () => {},
-    telegram: noTelegram, forexApiKey: 'test-key' });
-  assert.equal(result.stored.length, 0, 'crypto does not signal stale');
-  assert.match(result.waiting[0].reason, /past the 15s cutoff/);
-  assert.equal(forexCalls, 2, 'forex still polled both pairs for the boundary');
-  assert.equal(result.forex.boundaryAt, new Date(boundary * 1000).toISOString());
-  assert.equal(result.forex.assets.length, 2);
-  assert.equal(result.forex.feedHealth.boundariesChecked, 1);
-});
-
-test('an early ping returns after crypto; forex runs in the background', async () => {
-  // 2026-12-22 timeouts: pings at 03:39/03:44/03:49 WAT (the minute
-  // before a boundary) hung past the scheduler's 90s timeout because the
-  // cycle awaited forex inline — up to 53s waiting for the boundary,
-  // then until boundary+50s (retry +80s) for Twelve Data to publish.
-  // With a background runner the response must return once crypto is
-  // done, however long forex takes, and the verdict must still land.
-  const boundary = Date.parse('2026-12-21T13:00:00Z') / 1000;
-  const candles = extend(series(-1, 12, 0.5, { boundary }), [95, 95.1]);
-  const td = symbol => ({ meta: { symbol }, status: 'ok',
-    values: Array.from({ length: 200 }, (_, i) => ({
-      datetime: new Date((boundary - 60 * (200 - i)) * 1000).toISOString()
-        .slice(0, 19).replace('T', ' '),
-      open: '1.34000', high: '1.34010', low: '1.33990', close: '1.34000' })) });
-  let releaseForex;
-  const forexGate = new Promise(resolve => { releaseForex = resolve; });
-  let forexCalls = 0;
-  const fetcher = async url => {
-    if (String(url).includes('twelvedata')) { forexCalls++;
-      await forexGate; // feed hangs: the cycle must not hang with it
-      const symbol = decodeURIComponent(String(url).match(/symbol=([^&]+)/)[1]);
-      return { ok: true, status: 200, json: async () => td(symbol) }; }
-    if (String(url).includes('coinbase'))
-      return coinbase({ 'BTC-USD': candles })(url);
-    throw new Error('fundamentals offline in test');
-  };
-  const pool = fakePool({ settings: { u1: { enabled: 1, frequent_tier: 1 } },
-    chats: { u1: 42 } });
-  let backgroundWork = null;
-  let clock = boundary * 1000 - 40000;
-  const result = await runBinaryCycle(pool, { fetcher,
-    now: () => clock, sleep: async ms => { clock += ms; },
-    telegram: noTelegram, forexApiKey: 'test-key',
-    background: work => { backgroundWork = work; } });
-  assert.equal(result.forex.state, 'deferred',
-    'response returns without waiting for the forex poll');
-  assert.equal(result.forex.boundaryAt, new Date(boundary * 1000).toISOString());
-  assert.ok(backgroundWork, 'forex work was handed to the background runner');
-  releaseForex();
-  const forex = await backgroundWork;
-  assert.equal(forexCalls, 2, 'both pairs still polled in the background');
-  assert.equal(forex.assets.length, 2, 'the verdict still lands');
-  assert.equal(forex.feedHealth.boundariesChecked, 1);
 });

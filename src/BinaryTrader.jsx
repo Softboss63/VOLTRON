@@ -11,7 +11,7 @@ const watShort = value => new Intl.DateTimeFormat('en-GB',
 // Fixed decimals per magnitude, so one row doesn't read 44,967.86 / 57.7 / 0.7568.
 const num = value => {
   if (value == null) return '—';
-  const n = Number(value), digits = Math.abs(n) < 10 ? 4 : 2; // XRP-scale prices need the extra decimals
+  const n = Number(value), digits = Math.abs(n) < 1 ? 4 : 2;
   return n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 };
 const pct = value => Number.isFinite(Number(value)) ? Number(value).toFixed(1) + '%' : '—';
@@ -59,266 +59,51 @@ const RecordTable = ({ title, entries }) => {
 // rollover, live shadow — renders deliberately, because an empty-looking
 // section reads as broken even when it's being honest.
 const fxPrice = (value, digits) => value == null ? '—' : Number(value).toFixed(digits);
-const watHm = value => new Intl.DateTimeFormat('en-GB',
-  { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', hour12: false })
-  .format(new Date(value));
-// "15:25" today, "19 Dec, 23:55" once a reading has survived a weekend —
-// the date is the whole point of a stale label.
-const fxWhen = (value, now) => {
-  const day = v => new Intl.DateTimeFormat('en-GB',
-    { timeZone: 'Africa/Lagos', day: '2-digit', month: 'short' }).format(new Date(v));
-  return day(value) === day(now) ? watHm(value) : watShort(value);
-};
-const fxAge = ms => {
-  const minutes = Math.max(0, Math.floor(ms / 60000));
-  if (minutes < 1) return 'under a minute ago';
-  if (minutes < 60) return `${minutes} minute${minutes === 1 ? '' : 's'} ago`;
-  const hours = Math.floor(minutes / 60), rest = minutes % 60;
-  if (hours < 48) return `${hours}h${rest ? ` ${rest}m` : ''} ago`;
-  return `${Math.floor(hours / 24)} days ago`;
-};
-// The server's reason starts "NO TRADE — "; the verdict headline carries
-// that, so the explanation under it doesn't repeat it.
-const fxReason = reason => plainCopy(String(reason || '').replace(/^NO TRADE\s*—\s*/, ''));
-// A one-line verdict from the readings and the server's gates, used for the
-// card headline and every row of the checks list, so the two can't disagree.
-// A missing reading (feed skip, unpublished candle) is its own verdict,
-// taken from the server's reason rather than dressed up as a no-trade.
-const fxVerdict = (v, gates) => {
-  if (v.suppressed) return { kind: 'suppressed',
-    text: `Suppressed — ${v.tierName || 'Strong'} ${v.suppressedDirection || ''} not counted in this market window`.replace(/\s+/g, ' ') };
-  const direction = v.direction || v.signal?.direction;
-  if (direction) return { kind: direction.toLowerCase(),
-    text: `${v.tierName || v.signal?.tierName || 'Strong'} ${direction} ${direction === 'CALL' ? '⬆' : '⬇'} (shadow) — RSI ${v.rsi ?? '—'}` };
-  if (v.rsi == null) return { kind: 'no-reading',
-    text: `No reading — ${fxReason(v.reason).split('. ')[0].replace(/\.$/, '') || 'the feed gave nothing usable'}` };
-  if (v.rsi > 35 && v.rsi < 65) return { kind: 'no-trade',
-    text: `No trade — RSI ${v.rsi}, needs ≤35 or ≥65 for any tier` };
-  if (!(v.volRatio > gates.volRatioMin)) return { kind: 'no-trade',
-    text: `No trade — RSI ${v.rsi} is stretched, but volatility ${v.volRatio ?? '—'} needs > ${gates.volRatioMin}` };
-  return { kind: 'no-trade', text: `No trade — RSI ${v.rsi}` };
-};
-const fxDistance = rsi => rsi <= 25 ? 'in Strong CALL territory (RSI ≤25)'
-  : rsi <= 30 ? 'in Standard CALL territory (RSI 26–30)'
-  : rsi <= 35 ? 'in Frequent CALL territory (RSI 31–35)'
-  : rsi >= 75 ? 'in Strong PUT territory (RSI ≥75)'
-  : rsi >= 70 ? 'in Standard PUT territory (RSI 70–74)'
-  : rsi >= 65 ? 'in Frequent PUT territory (RSI 65–69)'
-  : `${rsi - 35} points from a Frequent CALL trigger (≤35) · ${65 - rsi} from a Frequent PUT (≥65)`;
-// Three tier bands each side, same colours as crypto: deep green Strong,
-// light green-yellow Standard, yellow Frequent.
-const ForexRsiGauge = ({ rsi }) => <div className="rsi-gauge" role="img"
-  aria-label={`RSI ${rsi}. Strong needs 25 or below for a CALL, 75 or above for a PUT; Standard 26–30 or 70–74; Frequent 31–35 or 65–69.`}>
-  <span className="rsi-band t1" style={{ left: '0%', width: '25%' }}/>
-  <span className="rsi-band t2" style={{ left: '25%', width: '5%' }}/>
-  <span className="rsi-band t3" style={{ left: '30%', width: '5%' }}/>
-  <span className="rsi-band t3" style={{ left: '65%', width: '5%' }}/>
-  <span className="rsi-band t2" style={{ left: '70%', width: '5%' }}/>
-  <span className="rsi-band t1" style={{ left: '75%', width: '25%' }}/>
-  <span className="rsi-marker" style={{ left: `${Math.max(0, Math.min(100, rsi))}%` }}/>
-</div>;
-// The countdown tells the truth about the +50s poll (and the one bounded
-// +80s retry for an unpublished candle). A timer that hits zero
-// at the boundary and then shows the old verdict for another 40 seconds
-// reads as broken, so this counts to when the next verdict is expected and
-// says "checking" during the gap, always naming which boundary the cards
-// below still show.
-function ForexClock({ forex, now }) {
-  if (!['active', 'rollover'].includes(forex.state)) return null;
-  const BOUNDARY = 5 * 60000;
-  const poll = (forex.pollDelaySeconds ?? 50) * 1000;
-  const current = Math.floor(now / BOUNDARY) * BOUNDARY;
-  const lastAt = forex.lastBoundaryAt ? Date.parse(forex.lastBoundaryAt) : null;
-  const showing = lastAt != null
-    ? `the cards below still show the ${fxWhen(lastAt, now)} WAT verdict`
-    : 'no verdict has landed yet';
-  const nextLine = boundary => <>Next check <strong>{fxWhen(boundary, now)} WAT</strong> ·
-    verdict expected about {wat(boundary + poll)}, in <strong>{countdown(boundary + poll - now)}</strong></>;
-  let line;
-  if (lastAt != null && lastAt >= current) {
-    line = <>{nextLine(current + BOUNDARY)}. Twelve Data publishes the closed candle
-      late, sometimes past 35 seconds, so the engine polls at +{forex.pollDelaySeconds ?? 50}s
-      and retries once at +{forex.retryDelaySeconds ?? 80}s only if a pair's candle is still
-      unpublished. This page refreshes every 10 seconds.</>;
-  } else if (now < current + poll) {
-    line = <>Boundary <strong>{fxWhen(current, now)} WAT</strong> reached — waiting for Twelve Data
-      to publish the closed candle. The engine polls at {wat(current + poll)},
-      in <strong>{countdown(current + poll - now)}</strong>; until that verdict lands, {showing}.</>;
-  } else if (now < current + poll + 2 * 60000) {
-    line = <><strong>Checking the {fxWhen(current, now)} WAT boundary now…</strong> The candle poll
-      was due at {wat(current + poll)} and this page refreshes every 10 seconds, so a landed verdict
-      appears here within seconds of it. For now, {showing}.</>;
-  } else {
-    line = <>The {fxWhen(current, now)} WAT verdict hasn't landed yet — a late scheduler ping
-      still checks this boundary, and an unpublished candle gets one bounded retry, so this
-      usually lands within the minute. {nextLine(current + BOUNDARY)}; until then, {showing}.</>;
-  }
-  return <p className="forex-clock">{line}
-    {forex.checkedAt && lastAt != null
-      ? <> Last check ran {wat(forex.checkedAt)} WAT{forex.lastPollDelaySeconds != null ? ` (+${forex.lastPollDelaySeconds}s past its boundary)` : ''}.</>
-      : null}
-  </p>;
-}
 export function ForexSection({ forex, now = Date.now() }) {
   if (!forex) return null;
   const stateLabel = { 'awaiting-feed': 'Awaiting data feed', closed: 'Market closed',
     rollover: 'Daily rollover', active: 'Shadow — proving itself' }[forex.state] || forex.state;
   const p = forex.promotion;
   const progress = Math.min(100, p.settled / p.needed * 100);
-  // Gates, history and staleness all come from the server; the fallbacks
-  // only cover a payload from before this change, never a second copy of
-  // the rule worth trusting.
-  const gates = forex.gates || { rsiCall: 25, rsiPut: 75, volRatioMin: 1.2 };
-  const checks = forex.verdictHistory || [];
-  const lastAt = forex.lastBoundaryAt ? Date.parse(forex.lastBoundaryAt) : null;
-  const stale = lastAt != null && (forex.state === 'closed'
-    || now - lastAt >= (forex.staleAfterMinutes ?? 15) * 60000);
   return <section aria-label="Forex shadow signals" className="binary-card forex-shadow">
     <div className="binary-line">
       <h2>Forex — shadow, proving itself</h2>
       <span className={`forex-state state-${forex.state}`}>{stateLabel}</span>
     </div>
     <p className="accounting-hint">
-      GBP/USD and USD/JPY run the same three tiers as crypto — Strong, Standard and Frequent,
-      colour-coded — each with its own measured label. On the full January–November sample every
-      tier sits <strong>below the 55.6% break-even</strong> and says so on its card; Strong's recent
-      holdout (58.0% pooled) is the only cell above it. Frequency with honest labels, tracked per
-      tier forward, and nothing here goes to Telegram unless a tier's own record earns it.
+      Two pairs earned a trial and the rest didn't, so this isn't crypto's tiers on forex pairs.
+      GBP/USD and USD/JPY run Strong only, with their own measured labels, and nothing here goes to Telegram
+      until the forward record earns it.
     </p>
     <p className="forex-feed-note" role="status">{forex.feedNote}
       {forex.state === 'closed' && forex.reopensAt ? ` Trading reopens ${watShort(forex.reopensAt)} WAT.` : ''}
+      {forex.state !== 'awaiting-feed' && forex.state !== 'closed' ? ` ${forex.sessionLabel} now.` : ''}
     </p>
-    {forex.feedHealth && forex.state !== 'awaiting-feed' && <p className="forex-feed-health" role="status">
-      Feed health today (UTC): {forex.feedHealth.boundariesChecked} boundaries checked ·{' '}
-      {forex.feedHealth.unpublished} unpublished at first poll ·{' '}
-      {forex.feedHealth.recovered} recovered on the bounded retry ·{' '}
-      {forex.feedHealth.retried} of {forex.retryDailyCap ?? 160} retry credits used
-      {forex.feedHealth.missedBoundaries ? ` · ${forex.feedHealth.missedBoundaries} boundaries missed, ${forex.feedHealth.recoveredBoundaries || 0} recovered after the fact` : ' · no boundaries missed'}
-      {forex.feedHealth.timeouts ? ` · ${forex.feedHealth.timeouts} timeouts` : ''}
-      {forex.feedHealth.errors ? ` · ${forex.feedHealth.errors} feed errors` : ''}
-      {forex.feedHealth.lastMissAt ? ` · last missed candle ${fxWhen(forex.feedHealth.lastMissAt, now)} WAT` : ' · no missed candles'}.
-    </p>}
-
-    <ForexClock forex={forex} now={now}/>
-    {stale && <p className="forex-stale" role="status">
-      <strong>Last readings: {fxWhen(lastAt, now)} WAT, {fxAge(now - lastAt)}.</strong>{' '}
-      {forex.state === 'closed'
-        ? 'The market has been closed since, so the cards keep the final checks before the close, with their age on them — nothing here poses as a live price.'
-        : `No boundary verdict has landed in the last ${forex.staleAfterMinutes ?? 15} minutes, which usually means scheduler pings or the feed are missing windows. The cards keep the last real readings instead of blanking, and the next landed boundary replaces them.`}
-    </p>}
-    {forex.expected?.note && forex.state !== 'awaiting-feed'
-      && <p className="forex-expected">{forex.expected.note}</p>}
 
     <div className="forex-grid">
-      {forex.pairs.map(pair => {
-        const live = pair.signal?.expiresAt && Date.parse(pair.signal.expiresAt) > now;
-        const verdict = lastAt != null && (pair.signal || pair.reason || pair.rsi != null)
-          ? fxVerdict(pair, gates) : null;
-        const atrPass = pair.volRatio != null && pair.volRatio > gates.volRatioMin;
-        return <article key={pair.pair}
+      {forex.pairs.map(pair => <article key={pair.pair}
         className={`forex-pair ${pair.signal ? pair.signal.direction.toLowerCase() : ''}`}
         style={pair.signal?.indicator ? { borderColor: pair.signal.indicator.border, boxShadow: `inset 0 6px 0 ${pair.signal.indicator.fill}` } : undefined}>
         <div className="binary-line">
           <strong>{pair.pair}</strong>
-          {pair.signal && live
-            ? <span className="binary-direction">{pair.signal.direction} {pair.signal.direction === 'CALL' ? '⬆' : '⬇'} · shadow</span>
-            : <span className="binary-waiting">{forex.state === 'closed' ? 'MARKET CLOSED'
-              : forex.state === 'awaiting-feed' ? 'AWAITING FEED'
-              : pair.signal ? `${pair.signal.direction} · expired`
-              : verdict ? (stale ? 'LAST: NO TRADE' : 'NO TRADE') : 'WAITING FOR FIRST CHECK'}</span>}
-        </div>
-
-        {verdict ? <div className={`forex-verdict ${verdict.kind}`}>
-          <p className="forex-verdict-head">
-            <span>{fxWhen(lastAt, now)} WAT verdict{stale ? ` · ${fxAge(now - lastAt)}` : ''}</span>
-            <strong>{verdict.text}</strong>
-          </p>
           {pair.signal
-            ? <p className="forex-verdict-why">
-                Shadow signal — shown here, not sent to Telegram.
-                {pair.signal.expiresAt ? (live
-                  ? ` Expires ${wat(pair.signal.expiresAt)} WAT (${countdown(Date.parse(pair.signal.expiresAt) - now)} left); settlement lands with the next boundary's series.`
-                  : ` It expired ${fxWhen(pair.signal.expiresAt, now)} WAT, so this is the last check's record, not a trade still open.`) : ''}</p>
-            : pair.reason ? <p className="forex-verdict-why">{fxReason(pair.reason)}</p> : null}
+            ? <span className="binary-direction">{pair.signal.direction} {pair.signal.direction === 'CALL' ? '⬆' : '⬇'} · shadow</span>
+            : <span className="binary-waiting">{forex.state === 'closed' ? 'MARKET CLOSED' : forex.state === 'awaiting-feed' ? 'AWAITING FEED' : 'NO TRADE'}</span>}
         </div>
-        : forex.state === 'awaiting-feed' ? null
-        : <div className="forex-verdict no-reading">
-            <p className="forex-verdict-head"><span>No check yet</span>
-              <strong>{forex.state === 'closed'
-                ? 'No readings were saved before the close'
-                : 'The first verdict lands with the next boundary'}</strong></p>
-            <p className="forex-verdict-why">{forex.state === 'closed'
-              ? `Checking resumes when trading reopens${forex.reopensAt ? ` ${watShort(forex.reopensAt)} WAT` : ''}, one verdict per five-minute boundary.`
-              : 'The engine checks every five-minute boundary and records a verdict either way — a no-trade with its reason, or a shadow signal.'}</p>
-          </div>}
-
-        {pair.rsi != null && <div className="rsi-block">
-          <p className="rsi-line"><span>RSI</span><strong>{pair.rsi}</strong>
-            <small>{pair.candleCloseAt ? `at the ${fxWhen(pair.candleCloseAt, now)} close` : 'at the last close'} · {fxDistance(pair.rsi, gates)}</small></p>
-          <ForexRsiGauge rsi={pair.rsi}/>
-          <p className="rsi-scale"><span>0</span><span>{gates.rsiCall}</span><span>50</span><span>{gates.rsiPut}</span><span>100</span></p>
-        </div>}
-        {pair.volRatio != null && <div className={`forex-gate ${atrPass ? 'pass' : 'fail'}`}>
-          <p className="forex-gate-line"><span>Volatility gate</span><strong>{pair.volRatio}</strong>
-            <small>{atrPass ? `passes — ATR14/ATR60 > ${gates.volRatioMin}` : `fails — ATR14/ATR60 needs > ${gates.volRatioMin}`}</small></p>
-          <div className="forex-atr-bar" role="img"
-            aria-label={`Volatility ratio ${pair.volRatio}, ${atrPass ? 'above' : 'not above'} the ${gates.volRatioMin} gate.`}>
-            <span className="forex-atr-fill" style={{ width: `${Math.min(100, pair.volRatio / (gates.volRatioMin * 2) * 100)}%` }}/>
-            <span className="forex-atr-mark"/>
-          </div>
-          <p className="rsi-scale"><span>0</span><span>{gates.volRatioMin} gate</span><span>{(gates.volRatioMin * 2).toFixed(1)}+</span></p>
-        </div>}
-        {pair.price != null && <p className="forex-reading">
-          <strong>{fxPrice(pair.price, pair.digits)}</strong>
-          {pair.candleCloseAt ? ` · candle closed ${wat(pair.candleCloseAt)} WAT` : ''}
-          {pair.regime?.label ? ` · ${pair.regime.label} (context only)` : ''}
-          {stale ? ` · ${fxAge(now - lastAt)}` : ''}
-        </p>}
-
-        <div className="forex-tiers">
-          {(pair.tiers || []).map(t => <div key={t.tier} className="forex-tier-row">
-            <span className="tier-tag" style={{ background: t.indicator.fill, color: t.indicator.text, borderColor: t.indicator.border }}>
-              Tier {t.tier} {t.name}</span>
-            <strong>{pct(t.measured.winRate)}</strong>
-            {t.belowBreakEven && <span className="binary-below forex-below">below break-even</span>}
-            <small>{t.rsiLabel} · {t.measured.n} backtested · holdout {pct(t.measured.holdout)} · about {t.measured.perDay}/day · forward {record(t.record)}</small>
-          </div>)}
-        </div>
+        <p className="binary-tier-rate">{pct(pair.measured.winRate)}<small>measured Strong · {pair.measured.n} backtested trades</small></p>
         <dl className="tier-facts">
-          <div><dt>Forward record</dt><dd>{record(pair.record)} across all tiers</dd></div>
+          <div><dt>Evidence</dt><dd>train {pct(pair.measured.train)} · holdout {pct(pair.measured.holdout)} · about {pair.measured.perDay} signals a calendar day</dd></div>
+          <div><dt>Forward record</dt><dd>{record(pair.record)}</dd></div>
+          {pair.price != null && <div><dt>Last boundary</dt><dd>{fxPrice(pair.price, pair.digits)} · RSI {pair.rsi ?? '—'} · volatility ratio {pair.volRatio ?? '—'}{pair.candleCloseAt ? ` · candle closed ${wat(pair.candleCloseAt)} WAT` : ''}</dd></div>}
         </dl>
-        {pair.signal && <ul className="binary-reasons">{pair.signal.reasons.map(r => <li key={r}>{r}</li>)}</ul>}
-      </article>; })}
+        {pair.signal
+          ? <><ul className="binary-reasons">{pair.signal.reasons.map(r => <li key={r}>{r}</li>)}</ul>
+              <p className="accounting-hint">Shadow signal — shown here, not sent to Telegram.
+                {pair.signal.expiresAt ? ` Expires ${wat(pair.signal.expiresAt)} WAT; settlement lands with the next boundary's series.` : ''}</p></>
+          : pair.reason && forex.state !== 'closed' && forex.state !== 'awaiting-feed'
+            ? <p className="accounting-hint">{plainCopy(pair.reason)}</p> : null}
+      </article>)}
     </div>
-
-    {(checks.length > 0 || ['active', 'rollover'].includes(forex.state)) && <div className="forex-checks">
-      <div className="binary-line">
-        <strong>Recent boundary checks</strong>
-        <span className="binary-waiting">one verdict per pair, every 5 minutes · newest first</span>
-      </div>
-      {checks.length ? <><ul className="forex-check-list">
-        {checks.slice(0, 4).map(check => <li key={check.boundaryAt}>
-          <span className="forex-check-time">{fxWhen(check.boundaryAt, now)}<small>WAT</small></span>
-          {check.pairs.map(v => { const verdict = fxVerdict(v, gates);
-            return <span key={v.pair} className={`forex-check-pair ${verdict.kind}`}>
-              <strong>{v.pair}</strong> {verdict.text}
-              {v.latePoll ? <span className="binary-shadow">recovered on retry</span> : ''}
-              {v.rollover ? <span className="binary-shadow">rollover</span> : ''}
-            </span>; })}
-        </li>)}
-      </ul>
-      {checks.length > 4 && <details className="how-it-works"><summary>Earlier checks ({checks.length - 4})</summary>
-        <ul className="forex-check-list">{checks.slice(4).map(check => <li key={check.boundaryAt}>
-          <span className="forex-check-time">{fxWhen(check.boundaryAt, now)}<small>WAT</small></span>
-          {check.pairs.map(v => { const verdict = fxVerdict(v, gates);
-            return <span key={v.pair} className={`forex-check-pair ${verdict.kind}`}>
-              <strong>{v.pair}</strong> {verdict.text}
-              {v.latePoll ? <span className="binary-shadow">recovered on retry</span> : ''}
-              {v.rollover ? <span className="binary-shadow">rollover</span> : ''}
-            </span>; })}
-        </li>)}</ul></details>}</>
-      : <p className="accounting-hint">No boundary checks in this list yet. It fills on its own from the next landed boundary — up to twelve checks, an hour of the engine's work, no-trades included.</p>}
-    </div>}
 
     <div className="forex-promotion">
       <div className="binary-line">
@@ -338,15 +123,10 @@ export function ForexSection({ forex, now = Date.now() }) {
           : p.criteria}
       </p>
       <div className="record-grid">
-        <RecordTable title="By signal tier (shadow)" entries={Object.fromEntries(
-          Object.entries(forex.byTier || {}).map(([k, v]) =>
-            [{ 1: 'Tier 1 Strong', 2: 'Tier 2 Standard', 3: 'Tier 3 Frequent' }[k] || k, v]))}/>
+        <RecordTable title="By session (shadow)" entries={Object.fromEntries(
+          Object.entries(forex.bySession || {}).map(([k, v]) =>
+            [{ asian: 'Asian', london: 'London', overlap: 'Overlap', 'new-york': 'New York' }[k] || k, v]))}/>
       </div>
-      <p className="accounting-hint">Promotion is per tier: each tier needs its own 200 settled
-        signals above break-even before it earns a Telegram decision. Strong is at{' '}
-        {forex.byTier?.[1]?.promotion?.settled ?? 0} settled, Standard at{' '}
-        {forex.byTier?.[2]?.promotion?.settled ?? 0}, Frequent at{' '}
-        {forex.byTier?.[3]?.promotion?.settled ?? 0}.</p>
       {forex.rolloverLog?.n > 0 && <p className="accounting-hint">Rollover log, kept separate: {record(forex.rolloverLog)}. {forex.rolloverLog.note}</p>}
     </div>
 
@@ -358,9 +138,9 @@ export function ForexSection({ forex, now = Date.now() }) {
       <ul className="binary-history forex-history">
         {forex.history.slice(0, 10).map((h, i) => <li key={i}>
           <span className="hist-asset"><strong>{h.asset}</strong> {h.direction}</span>
-          <span className="hist-tier"><span className="tier-tag">{{ 'forex-fade-1m-t2': 'Standard', 'forex-fade-1m-t3': 'Frequent' }[h.setup] || 'Strong'} · {h.measured_win_rate}% full sample</span>
+          <span className="hist-tier"><span className="tier-tag">Strong · {h.measured_win_rate}% (n={h.measured_n})</span>
             <span className="binary-shadow">shadow</span>{h.rollover ? <span className="binary-shadow">rollover</span> : ''}</span>
-          <span className="hist-meta">RSI {h.rsi ?? '—'}</span>
+          <span className="hist-meta">RSI {h.rsi ?? '—'} · {h.session}</span>
           <span className="hist-time">{watShort(h.window_start)} WAT</span>
           <span className={h.result ? `hist-result binary-result ${h.result}` : 'hist-result binary-waiting'}>
             {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result ? 'DRAW' : 'pending'}
@@ -374,7 +154,7 @@ export function ForexSection({ forex, now = Date.now() }) {
         {forex.rejected.map(r => <li key={r.pair}><strong>{r.pair}:</strong> {r.reason}</li>)}
         <li><strong>Rollover:</strong> {forex.rolloverLog.note}</li>
       </ul>
-      <p className="accounting-hint">{forex.sampleNote}</p>
+      <p className="accounting-hint">103 days of real 1-minute history, the exact shipped rule, no threshold tuning. Pooled forex Strong won 54.8% and fell to 52.6% in holdout, so the board as a whole doesn't clear break-even — two pairs do, thinly, and the interval still includes break-even. Shadow is how a thin edge proves it's real.</p>
     </details>
   </section>;
 }
@@ -617,19 +397,6 @@ export default function BinaryTrader() {
             </dl>
             <p className="accounting-hint"><strong>Live so far:</strong> {record(tier.live)}</p>
           </article>)}
-          {data.trendTechnique && <article className="binary-tier" style={{ borderColor: data.trendTechnique.indicator?.border, boxShadow: `inset 0 6px 0 ${data.trendTechnique.indicator?.fill}` }}>
-            <div className="binary-line">
-              <span className="tier-badge" style={{ background: data.trendTechnique.indicator?.fill, color: data.trendTechnique.indicator?.text, borderColor: data.trendTechnique.indicator?.border }}>🔵 Trend extension · {data.trendTechnique.confidencePercent}%</span>
-              <span className="binary-above">above break-even</span>
-            </div>
-            <p className="binary-tier-rate">{pct(data.trendTechnique.measured.winRate)}<small>measured over {data.trendTechnique.measured.n.toLocaleString('en-US')} trades</small></p>
-            <dl className="tier-facts">
-              <div><dt>Fires when</dt><dd>confirmed trend stretched ≥2σ from the 20-minute mean at the boundary close, and no RSI tier fires — location, not RSI</dd></div>
-              <div><dt>Adds</dt><dd>about {data.trendTechnique.addedPerDay} a day before the correlation cap</dd></div>
-              <div><dt>Evidence</dt><dd>train {pct(data.trendTechnique.measured.train)} · holdout {pct(data.trendTechnique.measured.holdout)}</dd></div>
-            </dl>
-            <p className="accounting-hint"><strong>Live so far:</strong> {record(data.trendTechnique.live)}</p>
-          </article>}
         </div>
       </section>
 
@@ -662,7 +429,7 @@ export default function BinaryTrader() {
 
       <details className="how-it-works binary-evidence" aria-label="Backtest evidence">
         <summary>Why the tiers look like this</summary>
-        <p>1-minute signals in three honest tiers, taken only at 5-minute candle boundaries — that’s where the backtest found the edge, and evaluating every minute dilutes it below break-even. Each asset shows its live regime, and since 22 December the regime also calibrates the label: fading a confirmed trend extension is the best-measured cell in every tier, so those signals carry that cell's rate, and a second technique — the Bollinger trend-extension snapback — fires when RSI reaches no tier. Trend continuation was tested at the same boundaries and rejected: pullbacks, impulse continuation, short breakouts and RSI midline resets all measured 31–53%, because the minute after a boundary snaps back instead of continuing.</p>
+        <p>1-minute signals in three honest tiers, taken only at 5-minute candle boundaries — that’s where the backtest found the edge, and evaluating every minute dilutes it below break-even. Each asset shows its live regime, but the regime never decides the trade.</p>
         <ul className="binary-reasons">
           <li><strong>Trend pullbacks:</strong> {data.honesty?.trendPullback}</li>
           <li><strong>Range swings:</strong> {data.honesty?.rangeSwing}</li>

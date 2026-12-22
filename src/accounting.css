@@ -193,7 +193,7 @@
 .suggested-tag { width: fit-content; padding: 3px 7px; border-radius: 99px; background: #eaf3c7; color: #5f7013; font-size: 9px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .pattern-description { color: #68796e; font-size: 11px; line-height: 1.5; }
 .yield-input { display: block; max-width: 300px; margin-top: 15px; }
-.yield-input small { display: block; margin-top: 5px; color: #5b6b62; font-size: 10px; line-height: 1.4; }
+.yield-input small { display: block; margin-top: 5px; color: #718078; font-size: 10px; line-height: 1.4; }
 .journey-plan { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin-top: 20px; overflow: hidden; border: 1px solid #dfe8df; border-radius: 11px; background: #dfe8df; }
 .journey-plan-copy { min-width: 0; padding: 14px; background: rgba(255,255,255,.9); }
 .journey-plan-copy > span { color: #637469; }

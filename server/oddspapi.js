@@ -11,7 +11,7 @@
 // is 250 requests a month, one call = one request whatever it returns, and
 // errors count too. /account is unmetered. A normal day here costs:
 //   1  /account             (unmetered — plan, usage, bookmakers on the key)
-//   5  /fixtures            (one per league, 14-day pre-match window; the
+//   5  /fixtures            (one per league, 7-day pre-match window; the
 //                            endpoint takes a single tournamentId)
 //   1  /odds-by-tournaments (ALL leagues that have fixtures in one call —
 //                            it accepts up to 5 tournamentIds, one bookmaker,
@@ -38,10 +38,7 @@ export const ODDSPAPI_CATALOGUE_MAX_AGE_DAYS = 30;
 // Bump when the market rules change, so a cached catalogue built under the
 // old rules refreshes on the next sync instead of living for a month.
 export const ODDSPAPI_CATALOGUE_VERSION = 2;
-// 14 days, not 7: the window costs the same one request per league
-// whatever its width, and a 7-day window over the Christmas break
-// (2026-12-22) held almost nothing while Boxing Day sat just outside it.
-export const ODDSPAPI_WINDOW_DAYS = 14;
+export const ODDSPAPI_WINDOW_DAYS = 7;
 export const ODDSPAPI_FRESH_HOURS = 36; // DB data older than this yields to the bridge
 const MIN_CALL_GAP_MS = 600; // docs: 0.5s between calls per endpoint; RATE_LIMITED still counts
 
@@ -259,26 +256,6 @@ export async function syncOddspapi(pool, {
     return { configured: true, ran: false, reason: `Already synced ${Math.round((now - lastSync) / 3600000)}h ago; the daily window protects the quota.`,
       lastSyncAt: state.lastSyncAt, requestsThisMonth: state.requestsThisMonth || 0 };
   }
-  // Quota-abuse guard (security audit 2026-12-22): this route is public so
-  // a scheduler can drive it, which means anyone can poke it. A failed
-  // attempt starts a 2-hour gap, and an in-progress claim blocks concurrent
-  // pokes — without these, repeated failures spend billable calls until
-  // the monthly ceiling trips and slips fall back to the bridge.
-  const lastAttempt = Date.parse(state.lastAttemptAt || '');
-  if (!force && state.lastError && Number.isFinite(lastAttempt) && now - lastAttempt < 2 * 3600000) {
-    return { configured: true, ran: false,
-      reason: 'The last sync attempt failed recently; the retry gap protects the monthly quota.',
-      lastSyncAt: state.lastSyncAt || null, requestsThisMonth: state.requestsThisMonth || 0 };
-  }
-  const inProgress = Date.parse(state.syncInProgressAt || '');
-  if (!force && Number.isFinite(inProgress) && now - inProgress < 15 * 60000) {
-    return { configured: true, ran: false, reason: 'A sync is already in progress.',
-      lastSyncAt: state.lastSyncAt || null, requestsThisMonth: state.requestsThisMonth || 0 };
-  }
-  // Claim before spending: record the attempt so concurrent instances and
-  // immediate re-pokes see it. Cleared on success and failure below.
-  await saveOddspapiState(pool, { ...state, lastAttemptAt: new Date(now).toISOString(),
-    syncInProgressAt: new Date(now).toISOString() }).catch(() => {});
 
   let spent = 0;
   let lastCallAt = 0;
@@ -298,10 +275,7 @@ export async function syncOddspapi(pool, {
     if (!res.ok) {
       // Never echo the URL — it carries the key.
       const body = await res.text().catch(() => '');
-      const error = new Error(`OddsPapi ${path} returned ${res.status}`);
-      error.status = res.status;
-      error.body = body;
-      throw error;
+      throw new Error(`OddsPapi ${path} returned ${res.status}${body ? `: ${body.slice(0, 160)}` : ''}`);
     }
     return res.json();
   };
@@ -350,23 +324,8 @@ export async function syncOddspapi(pool, {
     const known = new Set();
     const leaguesWithFixtures = [];
     for (const league of catalogue.leagues) {
-      let fixtures;
-      try {
-        fixtures = await call('/fixtures', { tournamentId: league.tournamentId,
-          from, to, statusId: 0, hasOdds: 'true', language: 'en' });
-      } catch (error) {
-        // A league on its winter break is a normal outcome, not a sync
-        // failure: OddsPapi answers 404 FIXTURE_NOT_FOUND when the window
-        // holds nothing for that league (Christmas week, 2026-12-22, the
-        // sync died on the first empty league and priced nothing). Treat
-        // it as zero fixtures and keep going; any other error still stops
-        // the sync honestly.
-        if (error.status === 404 && /FIXTURE_NOT_FOUND/.test(error.body || error.message)) {
-          emptyLeagues.push(league.name);
-          continue;
-        }
-        throw error;
-      }
+      const fixtures = await call('/fixtures', { tournamentId: league.tournamentId,
+        from, to, statusId: 0, hasOdds: 'true', language: 'en' });
       const upcoming = (Array.isArray(fixtures) ? fixtures : [])
         .filter(f => f.fixtureId && f.participant1Name && f.participant2Name
           && Date.parse(f.startTime) > now && (f.statusId ?? 0) === 0);
@@ -384,13 +343,6 @@ export async function syncOddspapi(pool, {
             f.participant1Name, f.participant2Name, new Date(f.startTime), 0, fetchedAt]);
         fixturesStored += 1;
       }
-    }
-    if (!leaguesWithFixtures.length) {
-      // Nothing anywhere in the window: fail honestly and keep the last
-      // good sync's timestamp, so stored data keeps its real age on the
-      // page and the bridge fallback says why. Marking this a sync would
-      // dress stale odds as fresh.
-      throw new Error(`OddsPapi returned no fixtures in the next ${ODDSPAPI_WINDOW_DAYS} days for ${emptyLeagues.join(', ') || 'any league'} — likely a thin calendar (winter break). Stored data and its age are unchanged; slips use the bridge fallback.`);
     }
     let chosenBook = bookmaker;
     const bookAttempts = [];
@@ -463,7 +415,7 @@ export async function syncOddspapi(pool, {
       thinRetryUsed: thin && Number.isFinite(lastSync) && now - lastSync < minHours * 3600000,
       requestsThisMonth: used + spent,
       requestLimit: subscription?.request_limit || ODDSPAPI_FREE_LIMIT,
-      lastSyncAt: fetchedAt.toISOString(), lastError: null, syncInProgressAt: null,
+      lastSyncAt: fetchedAt.toISOString(), lastError: null,
       lastSync: { fixturesStored, legsStored, requestsSpent: spent, emptyLeagues, bookAttempts,
         leagues: catalogue.leagues.map(l => l.name) } };
     await saveOddspapiState(pool, next);
@@ -474,8 +426,7 @@ export async function syncOddspapi(pool, {
     // Record what we spent even when the sync dies halfway — the counter
     // has to stay honest or the guard is theatre.
     const failed = { ...base, requestsThisMonth: base.requestsThisMonth + spent,
-      lastError: error.message, lastCheckedAt: new Date(now).toISOString(),
-      lastAttemptAt: new Date(now).toISOString(), syncInProgressAt: null };
+      lastError: error.message, lastCheckedAt: new Date(now).toISOString() };
     await saveOddspapiState(pool, failed).catch(() => {});
     return { configured: true, ran: false, error: error.message,
       requestsSpent: spent, requestsThisMonth: failed.requestsThisMonth };
