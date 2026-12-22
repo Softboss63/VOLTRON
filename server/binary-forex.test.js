@@ -112,12 +112,12 @@ test('the market clock: weekend closed, rollover flagged, sessions named', () =>
 test('Strong signals carry the pair\'s own label, never crypto\'s', () => {
   const call = evaluateForex(GBP, series(), B);
   assert.equal(call.signal.direction, 'CALL');
-  assert.equal(call.signal.confidencePercent, 52.0);
-  assert.equal(call.signal.measured.n, 686);
+  assert.equal(call.signal.confidencePercent, 54.9);
+  assert.equal(call.signal.measured.n, 579);
   assert.equal(call.signal.shadow, true);
-  assert.match(call.signal.reasons.join(' '), /52% over 686 backtested trades \(January–10 July 48\.8%, recent holdout 57\.5%\)/);
+  assert.match(call.signal.reasons.join(' '), /54\.9% over 579 backtested trades \(January–10 July 52\.1%, recent holdout 59\.5%\)/);
   assert.match(call.signal.reasons.join(' '), /below the 55\.6% break-even/);
-  assert.match(call.signal.reasons.join(' '), /forward shadow record decides/);
+  assert.match(call.signal.reasons.join(' '), /forward shadow record for this tier decides/);
   assert.doesNotMatch(call.signal.reasons.join(' '), /2,116|Coinbase/);
   const put = evaluateForex(JPY, series({ base: 156.2, dir: 1, step: 0.14 }), B);
   assert.equal(put.signal.direction, 'PUT');
@@ -125,10 +125,16 @@ test('Strong signals carry the pair\'s own label, never crypto\'s', () => {
   assert.equal(put.signal.measured.n, 780);
 });
 
-test('looser tiers and degenerate feeds don\'t signal', () => {
+test('looser tiers signal with their own labels; degenerate feeds don\'t', () => {
   const tier2 = evaluateForex(GBP, series({ step: 0.0008, up: 0.0006 }), B);
-  assert.equal(tier2.signal, null);
-  assert.match(tier2.reason, /forex has no Tier 2/);
+  assert.ok(tier2.signal, 'Standard signals now, like crypto');
+  assert.equal(tier2.signal.tier, 2);
+  assert.equal(tier2.signal.tierName, 'Standard');
+  assert.equal(tier2.signal.setup, 'forex-fade-1m-t2');
+  assert.equal(tier2.signal.confidencePercent, 51.7);
+  assert.equal(tier2.signal.measured.n, 632);
+  assert.equal(tier2.signal.belowBreakEven, true);
+  assert.match(tier2.signal.reasons.join(' '), /below the 55\.6% break-even/);
   const flat = evaluateForex(GBP, series({ flat: true }), B);
   assert.equal(flat.signal, null);
   assert.match(flat.reason, /degenerate/);
@@ -163,7 +169,7 @@ test('without a key the engine is dark: zero calls, zero writes, honest state', 
   assert.equal(page.state, 'awaiting-feed');
   assert.match(page.feedNote, /next 5-minute boundary starts the shadow log/);
   assert.deepEqual(page.pairs.map(p => [p.pair, p.measured.winRate, p.measured.n]),
-    [['GBP/USD', 52.0, 686], ['USD/JPY', 54.6, 780]]);
+    [['GBP/USD', 54.9, 579], ['USD/JPY', 54.6, 780]]);
   assert.equal(page.promotion.settled, 0);
   assert.equal(page.promotion.needed, 200);
   assert.equal(page.promotion.eligible, false);
@@ -270,7 +276,7 @@ test('the trader page renders every forex state without NaN or crypto labels', a
 
   const awaiting = render(await readForexState(fakePool(), { now: () => B * 1000, apiKey: '' }));
   assert.match(awaiting, /Awaiting data feed/);
-  assert.match(awaiting, /52\.0%.*686 backtested/);
+  assert.match(awaiting, /54\.9%/); assert.match(awaiting, /579 backtested/);
   assert.match(awaiting, /below break-even/);
   assert.match(awaiting, /0 of 200 settled/);
   assert.doesNotMatch(awaiting, /NaN|2,116/);
@@ -360,16 +366,16 @@ test('the read model carries the gates, timing and expected frequency', async ()
   // 6.7 measured per trading day, 6.3 counted after suppressing the
   // GBP/USD New York cell — the original window's 8-9 was the
   // favourable stretch talking.
-  assert.equal(page.expected.perTradingDay, 6.3);
-  assert.match(page.expected.note, /6\.3 counted predictions a trading day/);
+  assert.equal(page.expected.perTradingDay, 23.5);
+  assert.match(page.expected.note, /23\.5 counted predictions a trading day/);
   assert.match(page.expected.note, /out of 288 five-minute boundaries/);
   // Full-sample labels, below break-even, with the holdout as context.
   assert.ok(page.pairs.every(x => x.belowBreakEven));
-  assert.match(page.sampleNote, /53\.4% overall \(n=1,466\)/);
-  assert.match(page.sampleNote, /57\.3% in the recent holdout/);
+  assert.match(page.sampleNote, /Strong 54\.7% \(n=1,359; holdout 58\.0%\)/);
+  assert.match(page.sampleNote, /Frequent 52\.6% \(n=2,255; holdout 51\.6%\)/);
   assert.match(page.promotion.criteria, /may well never be reached/);
   assert.match(page.promotion.criteria, /switches nothing on by itself/);
-  assert.match(page.expected.note, /silent hour is the engine working as measured/);
+  assert.match(page.expected.note, /Frequency with honest labels/);
   // Gates arrive even when there's no feed to judge yet.
   const awaiting = await readForexState(fakePool(), { now: () => B * 1000, apiKey: '' });
   assert.deepEqual(awaiting.gates, page.gates);
@@ -454,19 +460,19 @@ test('the page shows the work: verdict, gates, countdown gap, history and stalen
   await boundaryRun(pool, B);
   const quiet = render(await read(pool, B * 1000 + 120000), B * 1000 + 120000);
   assert.match(quiet, /14:00 WAT verdict/);
-  assert.match(quiet, /No trade — RSI 45, needs ≤25 or ≥75/);
-  assert.match(quiet, /20 points from a CALL trigger \(≤25\) · 30 from a PUT \(≥75\)/);
+  assert.match(quiet, /No trade — RSI 45, needs ≤35 or ≥65 for any tier/);
+  assert.match(quiet, /10 points from a Frequent CALL trigger \(≤35\) · 20 from a Frequent PUT \(≥65\)/);
   assert.match(quiet, /Volatility gate/);
   assert.match(quiet, /fails — ATR14\/ATR60 needs (&gt;|>) 1\.2/);
-  assert.match(quiet, /Forex only has the Strong tier/, 'gauge draws no crypto tiers');
-  assert.match(quiet, /6\.3 counted predictions a trading day/);
+  assert.match(quiet, /Strong needs 25 or below/, 'gauge draws the three tiers');
+  assert.match(quiet, /23\.5 counted predictions a trading day/);
   assert.match(quiet, /Feed health today \(UTC\): 2 boundaries checked/);
-  assert.match(quiet, /52\.0%/);
+  assert.match(quiet, /54\.9%/);
   assert.match(quiet, /54\.6%/);
   assert.match(quiet, /below break-even/);
   // The old window appears once, as explained context in the details.
-  assert.equal((quiet.match(/57\.6%/g) || []).length, 1);
-  assert.match(quiet, /caught this rule in its best stretch/);
+  assert.ok((quiet.match(/below break-even/g) || []).length >= 6, 'every tier labelled below break-even');
+  assert.match(quiet, /Tier 3 Frequent/);
   assert.match(quiet, /Recent boundary checks/);
   assert.match(quiet, /13:55/, 'the previous boundary is in the list');
   // The countdown targets the verdict (14:05 + 50s), not the boundary.
@@ -503,7 +509,7 @@ test('the page shows the work: verdict, gates, countdown gap, history and stalen
   assert.match(live, /CALL ⬆ \(shadow\) — RSI 3/);
   assert.match(live, /prime session tier/);
   assert.match(live, /0:20 left/);
-  assert.match(live, /in CALL territory/);
+  assert.match(live, /in Strong CALL territory/);
   assert.match(live, /passes — ATR14\/ATR60/);
   const expired = render(await read(firing, B * 1000 + 180000), B * 1000 + 180000);
   assert.match(expired, /CALL · expired/);
@@ -698,14 +704,14 @@ test('prime tier is home-matched or overlap; GBP/USD New York is suppressed', ()
   assert.equal(suppressed.suppressed, true);
   assert.equal(suppressed.suppressedDirection, 'CALL');
   assert.match(suppressed.reason, /SUPPRESSED/);
-  assert.match(suppressed.reason, /35\.2%.*n=88/);
+  assert.match(suppressed.reason, /36\.4% at Strong, 50\.0% at Standard and 44\.5% at Frequent/);
   // Prime signal carries the closest measured cells, labelled as such.
   const prime = evaluateForex(GBP, series(), B);
   assert.equal(prime.signal.sessionTier, 'prime');
   assert.deepEqual(prime.signal.sessions, ['london', 'new-york']);
-  assert.match(prime.signal.reasons.join(' '), /55\.9% \(n=537\)/);
-  assert.match(prime.signal.reasons.join(' '), /nearest evidence, not an exact label/);
-  assert.equal(prime.signal.confidencePercent, 52.0, 'pair label stays the headline');
+  assert.match(prime.signal.reasons.join(' '), /57\.6% for GBP\/USD \(n=264\)/);
+  assert.match(prime.signal.reasons.join(' '), /prime did not help Standard or Frequent/);
+  assert.equal(prime.signal.confidencePercent, 54.9, 'pair-and-tier label stays the headline');
 });
 
 test('suppressed signals are never stored or counted; tier records split', async () => {
@@ -733,9 +739,13 @@ test('suppressed signals are never stored or counted; tier records split', async
     row(2, 'prime', 'london', 'lost'), row(3, 'standard', 'tokyo', 'won'),
     row(4, null, 'asian', 'lost'));
   const split = await readForexState(settled, { now: () => B * 1000, apiKey: 'k' });
-  assert.deepEqual([split.byTier.prime.won, split.byTier.prime.lost], [1, 1]);
-  assert.equal(split.byTier.standard.won, 1);
-  assert.equal(split.byTier['pre-tier'].lost, 1);
+  assert.deepEqual([split.bySessionTier.prime.won, split.bySessionTier.prime.lost], [1, 1]);
+  assert.equal(split.bySessionTier.standard.won, 1);
+  assert.equal(split.bySessionTier['pre-tier'].lost, 1);
+  // Signal-tier records split by setup id; legacy rows are Tier 1.
+  assert.equal(split.byTier[1].n, 4);
+  assert.equal(split.byTier[2].n, 0);
+  assert.equal(split.byTier[1].promotion.settled, 4);
   assert.equal(split.bySession.overlap.won, 1);
   assert.equal(split.bySession.asian.lost, 1);
   assert.equal(split.history[0].sessions[0], 'london');
@@ -793,7 +803,7 @@ test('the page shows suppression and feed health, with no session showcase', asy
   const html = renderToStaticMarkup(createElement(ForexSection,
     { forex: page, now: NY * 1000 + 120000 }));
   assert.match(html, /Suppressed — Strong CALL not counted/);
-  assert.match(html, /35\.2%/);
+  assert.match(html, /36\.4% at Strong/);
   assert.match(html, /Feed health today \(UTC\): 1 boundaries checked/);
   assert.match(html, /0 of 160 retry credits used/);
   assert.match(html, /no boundaries missed/);

@@ -37,8 +37,9 @@ pullbacks, Asian range fades, Bollinger fades, prior-hour sweeps and
 breakouts, momentum bursts, EMA-distance fades, liquid-hour EUR/AUD, and
 every-minute Strong (50.8% in holdout, and it would need a paid feed
 besides). EUR/USD and AUD/USD sit at 50.9% each on the extended sample;
-gold lost on the original window and wasn't retested. Forex Standard and
-Frequent tiers still don't exist. Frequency for its own sake was easy —
+gold lost on the original window and wasn't retested. (Standard and
+Frequent tiers shipped later, on 2026-12-22 — see the tiered section at
+the end.) Frequency for its own sake was easy —
 some of those setups print over a hundred signals a day — they just lose.
 One descriptive cell (Bollinger fade in the overlap) and one losing cell
 (GBP/USD after 17:00 UTC, 36.0% over n=100) earned forward shadow flags in
@@ -46,9 +47,12 @@ the report, but those are a separate decision and aren't in this engine.
 
 ## How the engine behaves
 
-- **Strong only** (RSI ≤25/≥75 at 5-minute boundaries, the shipped
-  ATR(14)/ATR(60) > 1.2 gate and candle hygiene). Each pair carries its
-  own measured label and sample size everywhere it appears.
+- **Three tiers, built like crypto** (since 2026-12-22; Strong only before
+  that): Strong RSI ≤25/≥75, Standard 26–30/70–74, Frequent 31–35/65–69
+  at 5-minute boundaries, the shipped ATR(14)/ATR(60) > 1.2 gate and
+  candle hygiene. Each pair-and-tier carries its own measured label and
+  sample size everywhere it appears, below-break-even tiers labelled
+  plainly rather than withheld.
 - **Shadow first.** Signals show on the trader page beside crypto, marked
   shadow, and never go to Telegram. Its tables are separate
   (`binary_forex_signals`, `binary_forex_state`), so forex can't pollute
@@ -293,3 +297,46 @@ Recovered verdicts and signals are labelled recovered, with the reason
 stating nobody could have taken them live; entry remains the boundary
 close, exactly as backtested. Feed health counts `missedBoundaries` and
 `recoveredBoundaries` alongside checks, and the page shows them.
+
+
+## Tiered forex (2026-12-22, Franklin's correction)
+
+"Six trades is too small. See how we worked on the crypto signals."
+Forex now ships the crypto philosophy: frequent tiered signals,
+colour-coded (deep green Strong, light green-yellow Standard, yellow
+Frequent), measured confidence on every tier, below-break-even tiers
+labelled plainly rather than withheld, each tier tracked separately
+forward, promotion per tier (200 settled above break-even, then
+Franklin decides), still shadow and out of Telegram.
+
+Backtest: exact shipped rule, January–13 November 2026, 226 trading
+days, DST-correct sessions, rollover excluded, GBP/USD New York-only
+suppression applied at every tier (that cell: Strong 36.4% n=107,
+Standard 50.0% n=118, Frequent 44.5% n=146).
+
+| Pair | Tier | Full | n | Train | Holdout | Per day |
+|---|---|---|---|---|---|---|
+| GBP/USD | Strong | 54.9% | 579 | 52.1% | 59.5% | 2.66 |
+| GBP/USD | Standard | 51.7% | 632 | 51.9% | 51.5% | 2.93 |
+| GBP/USD | Frequent | 54.4% | 975 | 54.6% | 54.0% | 4.51 |
+| USD/JPY | Strong | 54.6% | 780 | 52.3% | 57.1% | 3.54 |
+| USD/JPY | Standard | 51.6% | 864 | 52.7% | 50.1% | 3.93 |
+| USD/JPY | Frequent | 51.3% | 1,280 | 52.4% | 49.8% | 5.89 |
+| Pooled | Strong | 54.7% | 1,359 | 52.2% | 58.0% | 6.2 |
+| Pooled | Standard | 51.7% | 1,496 | 52.4% | 50.7% | 6.9 |
+| Pooled | Frequent | 52.6% | 2,255 | 53.4% | 51.6% | 10.4 |
+
+Total about **23.5 counted predictions per trading day** (52.9% pooled).
+Every tier is below the 55.6% break-even on the full sample and says so
+on its card; Strong's holdout is the only cell above it. Session cells:
+prime (home-matched or overlap) helped Strong only — GBP/USD prime
+57.6% (n=264), USD/JPY prime 57.0% (n=526) — and did not help Standard
+or Frequent, so prime stays a context tag, sessions stay internal, and
+no tier borrows a session cell as its label.
+
+Variants tested and rejected: relaxing the ATR gate to 1.0 in liquid
+hours for Standard/Frequent (36.3/day at 52.2% vs 23.5/day at 52.9% —
+frequency bought by dilution); no ATR gate at all in liquid hours
+(about 51% pooled); every-minute evaluation (already rejected, and it
+would need a paid feed). Credit budget unchanged: boundary polling
+both pairs, 576 + capped retries < 800.
