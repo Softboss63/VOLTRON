@@ -403,3 +403,17 @@ test('every league empty fails honestly and keeps the last good sync timestamp',
   assert.match(stateAfter.lastError, /no fixtures/i);
   assert.ok(result.requestsThisMonth > stateBefore.requestsThisMonth); // spend still counted
 });
+
+test('a failed sync starts a retry gap so public pokes cannot burn the quota', async () => {
+  const pool = fakePool();
+  pool.tables.oddspapi_state.set('1', { id: 1, payload: JSON.stringify({
+    lastError: 'OddsPapi /fixtures returned 500',
+    lastAttemptAt: new Date(NOW - 10 * 60000).toISOString(),
+    requestsThisMonth: 26,
+  }) });
+  const { fetcher, calls } = fakeFetcher();
+  const result = await sync(pool, fetcher);
+  assert.equal(result.ran, false);
+  assert.equal(calls.length, 0, 'no billable call inside the failure gap');
+  assert.match(result.reason, /quota/);
+});

@@ -3,7 +3,8 @@ import { today } from './live-feed.js';
 import { createPredictionStore } from './prediction-store.js';
 import { rankLegs, selectLegs, marketOption, verifyAcca, messageFor } from './auto-picks.js';
 import { suggestedUnit } from '../src/stake.js';
-import { createTelegramBot, formatBookingMessage, formatSettlementMessage, formatKillSwitchMessage, webhookSecretFor } from './telegram.js';
+import { createTelegramBot, formatBookingMessage, formatSettlementMessage, formatKillSwitchMessage, webhookSecretFor, telegramLinkPayload, verifyTelegramLinkPayload } from './telegram.js';
+import { timingSafeEqual } from 'node:crypto';
 import { STAKE_MODES, evaluateAutoStake, attemptStateFor, autoPlacementEnabled, automaticLossKill } from './auto-staking.js';
 import { createAutomationTables } from './automation-schema.js';
 import { nextRefreshAt, SYNC_SECONDS, sportyBetAutomationEnabled, SPORTYBET_OFF_REASON } from './sportybet-sync.js';
@@ -304,6 +305,9 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
       phone: settings?.phone || '',
       telegramLinked: Boolean(settings?.telegram_chat_id),
       telegramBotUsername: (process.env.TELEGRAM_BOT_USERNAME || '').replace(/^@/, '') || null,
+      // Fresh signed link each read; expires in 15 minutes.
+      telegramLinkPayload: process.env.TELEGRAM_BOT_TOKEN
+        ? telegramLinkPayload(process.env.TELEGRAM_BOT_TOKEN, account) : null,
       enabled: Boolean(settings?.enabled),
       sportyBetAutomation: { enabled: sportyBetAutomationEnabled(),
         reason: sportyBetAutomationEnabled() ? null : SPORTYBET_OFF_REASON,
@@ -354,17 +358,15 @@ export function automationRouter({ pool, booking, overview, telegram = null, sch
     res.json(await read(req.account));
   }));
 
-  // PUT /telegram — link or unlink Telegram chat.
+  // PUT /telegram — unlink only. Linking happens through the signed,
+  // expiring deep link (see telegramLinkPayload), never by typing a chat
+  // ID: an arbitrary chatId here let any account point bot messages at a
+  // stranger's chat (security audit 2026-12-22).
   router.put('/telegram', wrap(async (req, res) => {
     const { chatId } = req.body || {};
-    if (chatId === null) {
-      await pool.execute('UPDATE automation_settings SET telegram_chat_id=NULL WHERE account_id=?', [req.account]);
-    } else {
-      if (!Number.isInteger(Number(chatId)) || Number(chatId) <= 0)
-        return res.status(400).json({ error: 'Invalid Telegram chat ID.' });
-      await pool.execute(`INSERT INTO automation_settings (account_id, telegram_chat_id) VALUES (?, ?)
-        ON DUPLICATE KEY UPDATE telegram_chat_id=VALUES(telegram_chat_id)`, [req.account, Number(chatId)]);
-    }
+    if (chatId !== null)
+      return res.status(400).json({ error: 'Link Telegram with the connect button, so the chat proves it is yours.' });
+    await pool.execute('UPDATE automation_settings SET telegram_chat_id=NULL WHERE account_id=?', [req.account]);
     res.json(await read(req.account));
   }));
 
@@ -430,13 +432,22 @@ export function createBot(pool) {
   if (!token) return (sharedBot = null);
   const bot = createTelegramBot(token, {
     async onChatId(chatId, payload) {
-      // payload is the text after /start — Voltron encodes the account_id as a deep link.
-      const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-      if (!uuid.test(payload || '')) return false;
-      const [users] = await pool.execute('SELECT 1 FROM auth_users WHERE id=?', [payload]);
+      // payload is the text after /start — a signed, expiring link token,
+      // never the bare account id.
+      const accountId = verifyTelegramLinkPayload(token, payload);
+      if (!accountId) return false;
+      const [users] = await pool.execute('SELECT 1 FROM auth_users WHERE id=?', [accountId]);
       if (!users.length) return false;
+      const [[previous]] = await pool.execute(
+        'SELECT telegram_chat_id FROM automation_settings WHERE account_id=?', [accountId]);
       await pool.execute(`INSERT INTO automation_settings (account_id, telegram_chat_id) VALUES (?, ?)
-        ON DUPLICATE KEY UPDATE telegram_chat_id=VALUES(telegram_chat_id)`, [payload, chatId]);
+        ON DUPLICATE KEY UPDATE telegram_chat_id=VALUES(telegram_chat_id)`, [accountId, chatId]);
+      // Tell the previously linked chat it was replaced, so a hijack is
+      // visible instead of silent.
+      if (previous?.telegram_chat_id && Number(previous.telegram_chat_id) !== Number(chatId)) {
+        await bot.send(previous.telegram_chat_id,
+          'Your Voltron Telegram link was moved to a different chat. If that was not you, reconnect from the Bookings page.').catch(() => {});
+      }
       return true;
     },
   });
@@ -458,7 +469,9 @@ export function telegramWebhookRouter(pool) {
   router.post('/webhook', wrap(async (req, res) => {
     const token = process.env.TELEGRAM_BOT_TOKEN;
     if (!token) return res.status(404).json({ error: 'Telegram bot is not configured.' });
-    if (req.get('x-telegram-bot-api-secret-token') !== webhookSecretFor(token))
+    const given = Buffer.from(String(req.get('x-telegram-bot-api-secret-token') || ''));
+    const expected = Buffer.from(webhookSecretFor(token));
+    if (given.length !== expected.length || !timingSafeEqual(given, expected))
       return res.status(401).json({ error: 'Invalid webhook secret.' });
     await createBot(pool)?.handleUpdate(req.body);
     res.json({ ok: true });

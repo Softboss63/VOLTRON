@@ -156,7 +156,7 @@ export default function Automation({ accountId, request }) {
         onKillSwitch={killSwitch => update({ killSwitch })}
         onConfirm={confirmStake}/>}
 
-      <TelegramConnect accountId={accountId} linked={state.telegramLinked} botUsername={state.telegramBotUsername} request={request} onUpdate={setState}/>
+      <TelegramConnect accountId={accountId} linked={state.telegramLinked} botUsername={state.telegramBotUsername} linkPayload={state.telegramLinkPayload} request={request} onUpdate={setState}/>
 
       {notice && <p role="status">{notice}</p>}
 
@@ -173,8 +173,8 @@ export default function Automation({ accountId, request }) {
   </section>;
 }
 
-function TelegramConnect({ accountId, linked, botUsername, request, onUpdate }) {
-  const deepLink = botUsername ? `https://t.me/${botUsername}?start=${accountId}` : null;
+function TelegramConnect({ accountId, linked, botUsername, linkPayload, request, onUpdate }) {
+  const deepLink = botUsername && linkPayload ? `https://t.me/${botUsername}?start=${linkPayload}` : null;
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
 

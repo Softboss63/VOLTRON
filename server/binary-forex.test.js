@@ -507,7 +507,7 @@ test('the page shows the work: verdict, gates, countdown gap, history and stalen
   await boundaryRun(firing, B, { gbp: series() });
   const live = render(await read(firing, B * 1000 + 40000), B * 1000 + 40000);
   assert.match(live, /CALL ⬆ \(shadow\) — RSI 3/);
-  assert.match(live, /prime session tier/);
+  assert.doesNotMatch(live, /prime|session tier|By session/i);
   assert.match(live, /0:20 left/);
   assert.match(live, /in Strong CALL territory/);
   assert.match(live, /passes — ATR14\/ATR60/);
@@ -709,8 +709,8 @@ test('prime tier is home-matched or overlap; GBP/USD New York is suppressed', ()
   const prime = evaluateForex(GBP, series(), B);
   assert.equal(prime.signal.sessionTier, 'prime');
   assert.deepEqual(prime.signal.sessions, ['london', 'new-york']);
-  assert.match(prime.signal.reasons.join(' '), /57\.6% for GBP\/USD \(n=264\)/);
-  assert.match(prime.signal.reasons.join(' '), /prime did not help Standard or Frequent/);
+  // Sessions are internal only (Franklin): reasons never display them.
+  assert.doesNotMatch(prime.signal.reasons.join(' '), /prime|session|London|New York|Tokyo/i);
   assert.equal(prime.signal.confidencePercent, 54.9, 'pair-and-tier label stays the headline');
 });
 
