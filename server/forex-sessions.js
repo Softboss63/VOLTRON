@@ -77,7 +77,7 @@ export const sessionActive = (sessions, id) =>
 // tier, is what decides whether prime means anything live.
 export const FOREX_PRIME_LABEL = Object.freeze({
   tier: 'prime',
-  note: 'Session tier: prime (home-matched or London/New York overlap). Closest measured cells on the January–November sample, fixed-UTC windows: home-matched Strong 55.9% (n=537), London+overlap 56.5% (n=504). Live sessions are DST-correct local hours, so those rates are the nearest evidence, not an exact label for this definition; the forward record split by tier decides.',
+  note: 'Session tier: prime (home-matched or London/New York overlap). Measured with these DST-correct session definitions on the January–November sample, Strong prime won 57.6% for GBP/USD (n=264) and 57.0% for USD/JPY (n=526); prime did not help Standard or Frequent, so the tag is context, not a stronger label, and the forward record split by tier and session decides.',
 });
 
 export function sessionTierFor(pairName, sessions) {

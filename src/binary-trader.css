@@ -173,3 +173,6 @@
 .forex-verdict.suppressed { border-color:#d8c9a3; background:#fbf7ec; }
 .forex-verdict.suppressed .forex-verdict-head strong { color:#8a6d1f; }
 .forex-check-pair.suppressed { color:#8a6d1f; font-weight:700; }
+.forex-tiers { display:grid; gap:6px; margin:10px 0; }
+.forex-tier-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.forex-tier-row small { color:var(--muted,#5b6b72); }

@@ -86,28 +86,35 @@ const fxReason = reason => plainCopy(String(reason || '').replace(/^NO TRADE\s*�
 // taken from the server's reason rather than dressed up as a no-trade.
 const fxVerdict = (v, gates) => {
   if (v.suppressed) return { kind: 'suppressed',
-    text: `Suppressed — Strong ${v.suppressedDirection || ''} not counted in this session cell`.replace(/\s+/g, ' ') };
+    text: `Suppressed — ${v.tierName || 'Strong'} ${v.suppressedDirection || ''} not counted in this session cell`.replace(/\s+/g, ' ') };
   const direction = v.direction || v.signal?.direction;
   if (direction) return { kind: direction.toLowerCase(),
-    text: `${direction} ${direction === 'CALL' ? '⬆' : '⬇'} (shadow) — RSI ${v.rsi ?? '—'}` };
+    text: `${v.tierName || v.signal?.tierName || 'Strong'} ${direction} ${direction === 'CALL' ? '⬆' : '⬇'} (shadow) — RSI ${v.rsi ?? '—'}` };
   if (v.rsi == null) return { kind: 'no-reading',
     text: `No reading — ${fxReason(v.reason).split('. ')[0].replace(/\.$/, '') || 'the feed gave nothing usable'}` };
-  if (v.rsi > gates.rsiCall && v.rsi < gates.rsiPut) return { kind: 'no-trade',
-    text: `No trade — RSI ${v.rsi}, needs ≤${gates.rsiCall} or ≥${gates.rsiPut}` };
+  if (v.rsi > 35 && v.rsi < 65) return { kind: 'no-trade',
+    text: `No trade — RSI ${v.rsi}, needs ≤35 or ≥65 for any tier` };
   if (!(v.volRatio > gates.volRatioMin)) return { kind: 'no-trade',
     text: `No trade — RSI ${v.rsi} is stretched, but volatility ${v.volRatio ?? '—'} needs > ${gates.volRatioMin}` };
   return { kind: 'no-trade', text: `No trade — RSI ${v.rsi}` };
 };
-const fxDistance = (rsi, gates) => rsi <= gates.rsiCall
-  ? `in CALL territory (RSI ≤${gates.rsiCall})`
-  : rsi >= gates.rsiPut ? `in PUT territory (RSI ≥${gates.rsiPut})`
-  : `${rsi - gates.rsiCall} points from a CALL trigger (≤${gates.rsiCall}) · ${gates.rsiPut - rsi} from a PUT (≥${gates.rsiPut})`;
-// Strong-only bands. Crypto's gauge draws three tiers, and borrowing it here
-// would promise Standard and Frequent forex signals that don't exist.
-const ForexRsiGauge = ({ rsi, gates }) => <div className="rsi-gauge" role="img"
-  aria-label={`RSI ${rsi}. Forex only has the Strong tier: a CALL needs ${gates.rsiCall} or below, a PUT ${gates.rsiPut} or above.`}>
-  <span className="rsi-band t1" style={{ left: '0%', width: `${gates.rsiCall}%` }}/>
-  <span className="rsi-band t1" style={{ left: `${gates.rsiPut}%`, width: `${100 - gates.rsiPut}%` }}/>
+const fxDistance = rsi => rsi <= 25 ? 'in Strong CALL territory (RSI ≤25)'
+  : rsi <= 30 ? 'in Standard CALL territory (RSI 26–30)'
+  : rsi <= 35 ? 'in Frequent CALL territory (RSI 31–35)'
+  : rsi >= 75 ? 'in Strong PUT territory (RSI ≥75)'
+  : rsi >= 70 ? 'in Standard PUT territory (RSI 70–74)'
+  : rsi >= 65 ? 'in Frequent PUT territory (RSI 65–69)'
+  : `${rsi - 35} points from a Frequent CALL trigger (≤35) · ${65 - rsi} from a Frequent PUT (≥65)`;
+// Three tier bands each side, same colours as crypto: deep green Strong,
+// light green-yellow Standard, yellow Frequent.
+const ForexRsiGauge = ({ rsi }) => <div className="rsi-gauge" role="img"
+  aria-label={`RSI ${rsi}. Strong needs 25 or below for a CALL, 75 or above for a PUT; Standard 26–30 or 70–74; Frequent 31–35 or 65–69.`}>
+  <span className="rsi-band t1" style={{ left: '0%', width: '25%' }}/>
+  <span className="rsi-band t2" style={{ left: '25%', width: '5%' }}/>
+  <span className="rsi-band t3" style={{ left: '30%', width: '5%' }}/>
+  <span className="rsi-band t3" style={{ left: '65%', width: '5%' }}/>
+  <span className="rsi-band t2" style={{ left: '70%', width: '5%' }}/>
+  <span className="rsi-band t1" style={{ left: '75%', width: '25%' }}/>
   <span className="rsi-marker" style={{ left: `${Math.max(0, Math.min(100, rsi))}%` }}/>
 </div>;
 // The countdown tells the truth about the +50s poll (and the one bounded
@@ -172,11 +179,11 @@ export function ForexSection({ forex, now = Date.now() }) {
       <span className={`forex-state state-${forex.state}`}>{stateLabel}</span>
     </div>
     <p className="accounting-hint">
-      GBP/USD and USD/JPY run Strong only, with their own measured labels — and on the full
-      January–November sample both labels sit <strong>below the 55.6% break-even</strong>. The first
-      backtest's August–November window had caught this rule in its best stretch; the recent holdout
-      (57.3%) is why it's still being measured, the forward shadow record decides, and nothing here
-      goes to Telegram unless that record earns it.
+      GBP/USD and USD/JPY run the same three tiers as crypto — Strong, Standard and Frequent,
+      colour-coded — each with its own measured label. On the full January–November sample every
+      tier sits <strong>below the 55.6% break-even</strong> and says so on its card; Strong's recent
+      holdout (58.0% pooled) is the only cell above it. Frequency with honest labels, tracked per
+      tier forward, and nothing here goes to Telegram unless a tier's own record earns it.
     </p>
     <p className="forex-feed-note" role="status">{forex.feedNote}
       {forex.state === 'closed' && forex.reopensAt ? ` Trading reopens ${watShort(forex.reopensAt)} WAT.` : ''}
@@ -248,7 +255,7 @@ export function ForexSection({ forex, now = Date.now() }) {
         {pair.rsi != null && <div className="rsi-block">
           <p className="rsi-line"><span>RSI</span><strong>{pair.rsi}</strong>
             <small>{pair.candleCloseAt ? `at the ${fxWhen(pair.candleCloseAt, now)} close` : 'at the last close'} · {fxDistance(pair.rsi, gates)}</small></p>
-          <ForexRsiGauge rsi={pair.rsi} gates={gates}/>
+          <ForexRsiGauge rsi={pair.rsi}/>
           <p className="rsi-scale"><span>0</span><span>{gates.rsiCall}</span><span>50</span><span>{gates.rsiPut}</span><span>100</span></p>
         </div>}
         {pair.volRatio != null && <div className={`forex-gate ${atrPass ? 'pass' : 'fail'}`}>
@@ -268,12 +275,17 @@ export function ForexSection({ forex, now = Date.now() }) {
           {stale ? ` · ${fxAge(now - lastAt)}` : ''}
         </p>}
 
-        <p className="binary-tier-rate">{pct(pair.measured.winRate)}
-          {pair.belowBreakEven && <span className="binary-below forex-below">below break-even</span>}
-          <small>measured Strong, full January–November sample · {pair.measured.n} backtested trades</small></p>
+        <div className="forex-tiers">
+          {(pair.tiers || []).map(t => <div key={t.tier} className="forex-tier-row">
+            <span className="tier-tag" style={{ background: t.indicator.fill, color: t.indicator.text, borderColor: t.indicator.border }}>
+              Tier {t.tier} {t.name}</span>
+            <strong>{pct(t.measured.winRate)}</strong>
+            {t.belowBreakEven && <span className="binary-below forex-below">below break-even</span>}
+            <small>{t.rsiLabel} · {t.measured.n} backtested · holdout {pct(t.measured.holdout)} · about {t.measured.perDay}/day · forward {record(t.record)}</small>
+          </div>)}
+        </div>
         <dl className="tier-facts">
-          <div><dt>Evidence</dt><dd>January–10 July {pct(pair.measured.train)} · recent holdout {pct(pair.measured.holdout)} · about {pair.measured.perDay} signals a trading day. The holdout is why this is still being measured; the full sample doesn't clear break-even</dd></div>
-          <div><dt>Forward record</dt><dd>{record(pair.record)}</dd></div>
+          <div><dt>Forward record</dt><dd>{record(pair.record)} across all tiers</dd></div>
         </dl>
         {pair.signal && <ul className="binary-reasons">{pair.signal.reasons.map(r => <li key={r}>{r}</li>)}</ul>}
       </article>; })}
@@ -317,10 +329,18 @@ export function ForexSection({ forex, now = Date.now() }) {
           : p.criteria}
       </p>
       <div className="record-grid">
-        <RecordTable title="By session tier (shadow)" entries={Object.fromEntries(
+        <RecordTable title="By signal tier (shadow)" entries={Object.fromEntries(
           Object.entries(forex.byTier || {}).map(([k, v]) =>
+            [{ 1: 'Tier 1 Strong', 2: 'Tier 2 Standard', 3: 'Tier 3 Frequent' }[k] || k, v]))}/>
+        <RecordTable title="By session tier (shadow)" entries={Object.fromEntries(
+          Object.entries(forex.bySessionTier || {}).map(([k, v]) =>
             [{ prime: 'Prime', standard: 'Standard', 'pre-tier': 'Before tiering' }[k] || k, v]))}/>
       </div>
+      <p className="accounting-hint">Promotion is per tier: each tier needs its own 200 settled
+        signals above break-even before it earns a Telegram decision. Strong is at{' '}
+        {forex.byTier?.[1]?.promotion?.settled ?? 0} settled, Standard at{' '}
+        {forex.byTier?.[2]?.promotion?.settled ?? 0}, Frequent at{' '}
+        {forex.byTier?.[3]?.promotion?.settled ?? 0}.</p>
       {forex.rolloverLog?.n > 0 && <p className="accounting-hint">Rollover log, kept separate: {record(forex.rolloverLog)}. {forex.rolloverLog.note}</p>}
     </div>
 
@@ -332,7 +352,7 @@ export function ForexSection({ forex, now = Date.now() }) {
       <ul className="binary-history forex-history">
         {forex.history.slice(0, 10).map((h, i) => <li key={i}>
           <span className="hist-asset"><strong>{h.asset}</strong> {h.direction}</span>
-          <span className="hist-tier"><span className="tier-tag">Strong · {(forex.pairs.find(x => x.pair === h.asset)?.measured.winRate ?? h.measured_win_rate)}% full sample</span>
+          <span className="hist-tier"><span className="tier-tag">{{ 'forex-fade-1m-t2': 'Standard', 'forex-fade-1m-t3': 'Frequent' }[h.setup] || 'Strong'} · {h.measured_win_rate}% full sample</span>
             {h.session_tier ? <span className="binary-shadow">{h.session_tier} tier</span> : ''}
             <span className="binary-shadow">shadow</span>{h.rollover ? <span className="binary-shadow">rollover</span> : ''}</span>
           <span className="hist-meta">RSI {h.rsi ?? '—'}</span>

@@ -2,7 +2,12 @@
 // docs/binary-trader-forex-shadow.md). A separate engine with its own
 // evidence, because the crypto rule mostly didn't transfer — and the
 // evidence got weaker the day it shipped, which is exactly why the labels
-// below aren't the ones it shipped with. The first backtest covered
+// below aren't the ones it shipped with. On 2026-12-22 Franklin ordered
+// forex built the way crypto is built — frequent tiered signals,
+// colour-coded, every tier labelled with its measured rate and the
+// below-break-even ones labelled plainly rather than withheld — so
+// Standard and Frequent ship beside Strong (about 23.5 counted signals a
+// trading day across both pairs), each tier tracked separately forward. The first backtest covered
 // August to mid-November 2026 and found GBP/USD Strong at 57.6% and
 // USD/JPY at 56.3%. Extending the sample to January–13 November (about
 // 323,000 1-minute candles a pair, 226 trading days, rollover excluded,
@@ -50,15 +55,52 @@ import { forexSessions, sessionTierFor, isSuppressedCell,
 // Full-sample labels (January–13 November 2026, rollover excluded).
 // train is January–10 July, holdout 10 July–13 November, perDay is per
 // trading day. Both win rates sit below break-even.
+// Tiered labels, shipped design (ATR14/ATR60 > 1.2, GBP/USD New York-only
+// suppression applied, rollover excluded), January-13 November 2026,
+// 226 trading days, DST-correct sessions. Tier 1 Strong RSI <=25/>=75,
+// Tier 2 Standard 26-30/70-74, Tier 3 Frequent 31-35/65-69 — the same
+// bands and colours as crypto, with forex's own measured rates. Every
+// tier sits below the 55.6% break-even on the full sample; Tier 1's
+// recent holdout (58.0% pooled) is the only cell above it. Relaxing the
+// ATR gate in liquid hours was tested and rejected: 36.3 signals a day
+// at 52.2% against 23.5 a day at 52.9% with the gate kept — frequency
+// bought by dilution, exactly what the labels would then hide.
+const tierMeasured = (winRate, n, train, holdout, perDay) =>
+  Object.freeze({ winRate, n, train, holdout, perDay });
+export const FOREX_TIERS = Object.freeze([
+  Object.freeze({ tier: 1, name: 'Strong', setup: 'forex-fade-1m-t1',
+    rsiLabel: 'RSI \u226425 CALL / \u226575 PUT',
+    indicator: Object.freeze({ colorName: 'deep green', fill: '#14532d',
+      text: '#ffffff', border: '#166534', emoji: '\u{1F7E2}' }) }),
+  Object.freeze({ tier: 2, name: 'Standard', setup: 'forex-fade-1m-t2',
+    rsiLabel: 'RSI 26\u201330 CALL / 70\u201374 PUT',
+    indicator: Object.freeze({ colorName: 'light green-yellow', fill: '#bef264',
+      text: '#1a2e05', border: '#84cc16', emoji: '\u{1F7E2}\u{1F7E1}' }) }),
+  Object.freeze({ tier: 3, name: 'Frequent', setup: 'forex-fade-1m-t3',
+    rsiLabel: 'RSI 31\u201335 CALL / 65\u201369 PUT',
+    indicator: Object.freeze({ colorName: 'yellow', fill: '#fde047',
+      text: '#422006', border: '#eab308', emoji: '\u{1F7E1}' }) }),
+]);
 export const FOREX_PAIRS = Object.freeze([
   Object.freeze({ pair: 'GBP/USD', symbol: 'GBP/USD', digits: 5,
-    measured: Object.freeze({ winRate: 52.0, n: 686, train: 48.8, holdout: 57.5, units: -43.4, perDay: 3.2 }),
-    typicalMovePips: 0.8 }),
+    typicalMovePips: 0.8,
+    tiers: Object.freeze([
+      tierMeasured(54.9, 579, 52.1, 59.5, 2.66),
+      tierMeasured(51.7, 632, 51.9, 51.5, 2.93),
+      tierMeasured(54.4, 975, 54.6, 54.0, 4.51),
+    ]),
+    // Headline measured stays Tier 1 for pair-level displays.
+    measured: tierMeasured(54.9, 579, 52.1, 59.5, 2.66) }),
   Object.freeze({ pair: 'USD/JPY', symbol: 'USD/JPY', digits: 3,
-    measured: Object.freeze({ winRate: 54.6, n: 780, train: 52.3, holdout: 57.1, units: -13.2, perDay: 3.5 }),
-    typicalMovePips: 1.3 }),
+    typicalMovePips: 1.3,
+    tiers: Object.freeze([
+      tierMeasured(54.6, 780, 52.3, 57.1, 3.54),
+      tierMeasured(51.6, 864, 52.7, 50.1, 3.93),
+      tierMeasured(51.3, 1280, 52.4, 49.8, 5.89),
+    ]),
+    measured: tierMeasured(54.6, 780, 52.3, 57.1, 3.54) }),
 ]);
-export const FOREX_SETUP = 'forex-fade-1m-strong';
+export const FOREX_SETUP = 'forex-fade-1m-t1'; // legacy rows; tiers carry their own setup ids
 export const FOREX_PROMOTION_SETTLED = 200;
 export const FOREX_FEED_TIMEOUT_MS = 6000;
 // The gates the page draws, sourced from the rule itself. The JSX used to
@@ -77,18 +119,15 @@ export const FOREX_VERDICT_HISTORY = 12;
 // with its age beats an empty card every time.
 export const FOREX_STALE_AFTER_MINUTES = 15;
 // The sample behind every label on the page, in one place.
-export const FOREX_SAMPLE_NOTE = 'January to 13 November 2026, about 323,000 1-minute candles a pair over 226 trading days, the exact shipped rule, no threshold tuning, rollover excluded. The first backtest\'s August–November window had caught this rule in its best stretch (57.6% GBP/USD, 56.3% USD/JPY); the full sample says 50.5% from January to 10 July, 57.3% in the recent holdout, 53.4% overall (n=1,466). Both pairs sit below the 55.6% break-even, so the backtest no longer argues for this rule on its own — the recent holdout is why it\'s still being measured, and the forward shadow record decides.';
+export const FOREX_SAMPLE_NOTE = 'January to 13 November 2026, about 323,000 1-minute candles a pair over 226 trading days, the exact shipped tiered rule, no threshold tuning, rollover excluded, GBP/USD New York-only suppressed at every tier (that cell won 36.4% at Strong, 50.0% at Standard, 44.5% at Frequent). Pooled by tier: Strong 54.7% (n=1,359; holdout 58.0%), Standard 51.7% (n=1,496; holdout 50.7%), Frequent 52.6% (n=2,255; holdout 51.6%). Every tier is below the 55.6% break-even on the full sample; the forward shadow record, tracked per tier, decides what any of them is worth.';
 // Expected frequency, summed from the measured per-trading-day constants
 // above rather than restated by hand.
 export const FOREX_EXPECTED = Object.freeze((() => {
-  // 6.7 Strong a trading day unrestricted, minus the suppressed GBP/USD
-  // New York cell (about 0.4 a day): about 6.3 counted predictions a
-  // trading day. Realized frequency should also rise toward that number
-  // now that late-published candles and late scheduler pings stop
-  // dropping whole boundaries (see the feed-health line).
-  const perTradingDay = 6.3;
+  const perTradingDay = Number(FOREX_PAIRS
+    .reduce((sum, p) => sum + p.tiers.reduce((a, t) => a + t.perDay, 0), 0)
+    .toFixed(1));
   return { perTradingDay, boundariesPerTradingDay: 288,
-    note: `Expect quiet. Over the full January–November sample this rule averaged 6.7 Strong signals a trading day across both pairs; suppressing the persistently poor GBP/USD New York cell leaves about ${perTradingDay} counted predictions a trading day, out of 288 five-minute boundaries. Most checks are a no-trade by design, signals cluster when volatility expands, and a silent hour is the engine working as measured, not a dead feed.` };
+    note: `Built like the crypto tiers: Strong, Standard and Frequent, colour-coded, every tier labelled with its own measured rate. Over the full January\u2013November sample the three tiers together averaged about ${perTradingDay} counted predictions a trading day across both pairs (Strong about 6.2, Standard about 6.9, Frequent about 10.4), out of 288 five-minute boundaries. Every tier sits below the 55.6% break-even on the full sample and says so on its card; Strong\'s recent holdout is the only cell above it. Frequency with honest labels, not frequency dressed as quality.` };
 })());
 // What didn't earn a place, kept beside the engine so the page shows the
 // exact measured numbers instead of a paraphrase.
@@ -96,7 +135,7 @@ export const FOREX_REJECTED = Object.freeze([
   { pair: 'EUR/USD', reason: 'Strong won 50.9% over 692 trades on the extended January–November sample, 51.8% in holdout, and the liquid London/overlap hours didn\'t rescue it (54.0%). The deepest market on earth doesn\'t overshoot the way crypto does.' },
   { pair: 'AUD/USD', reason: 'Strong won 50.9% over 593 trades, 51.9% in holdout. There was never an edge here, and only about one signal a day to gain.' },
   { pair: 'XAU/USD', reason: 'Gold won 50.6% at Strong and 45.5% in holdout on the original August–November window, and it wasn\'t retested — it doesn\'t ship at any tier.' },
-  { pair: 'Standard / Frequent forex', reason: 'Pooled Standard won 51.2% and Frequent 52.7% on the original window. USD/JPY Standard at 47.1% was the worst cell in that test, so those tiers simply don\'t exist here.' },
+  { pair: 'Relaxed volatility gate', reason: 'Dropping the ATR gate to 1.0 in London/overlap hours for Standard and Frequent was tested on the full sample: 36.3 signals a day at 52.2% against 23.5 a day at 52.9% with the gate kept. Frequency bought by dilution, so the gate stays at 1.2 for every tier.' },
   { pair: 'Book candlestick/chart patterns', reason: 'Fourteen families from Franklin\'s two trading books (engulfing, pin bar, doji, stars, harami, tweezers, inside-bar forms, range/compression breakouts and more) were pre-registered and tested at 1-minute expiry. All fourteen rejected: the best, doji reversal, won 51.5% in holdout (n=14,545) against the 55.6% break-even. Both books warn against exactly this timeframe, and no book setup ships.' },
   { pair: 'Eight new setups', reason: 'Trend pullbacks, Asian range fades, Bollinger fades, hour sweeps and breakouts, momentum bursts, EMA-distance fades, liquid-hour EUR/AUD and every-minute Strong were pre-registered and tested on January–November. All ten primary cells failed holdout, most with four-figure samples. Frequency was easy — some print over a hundred signals a day — they just lose.' },
 ]);
@@ -183,46 +222,47 @@ export function evaluateForex(pair, candles, boundarySec) {
     // analyzeFade's reasons describe crypto's tiers; restate the two that
     // would mislead here. Candle-hygiene reasons pass through untouched.
     const own = base.rsi != null && /isn't stretched/.test(reason || '')
-      ? `NO TRADE — RSI ${base.rsi} isn't stretched enough. Forex only has the Strong tier (RSI ≤25 for a CALL, ≥75 for a PUT), because the looser tiers lost in backtest. Waiting.`
+      ? `NO TRADE — RSI ${base.rsi} isn't stretched enough for any tier (the widest, Frequent, needs \u226435 for a CALL or \u226565 for a PUT). Waiting.`
       : base.rsi != null && /volatility isn't expanding/.test(reason || '')
-        ? `NO TRADE — RSI ${base.rsi}, but volatility isn't expanding (ATR14/ATR60 = ${base.volRatio ?? '—'}, needs > 1.2). The backtest only earned its rates with that condition, and it removed 78.5% of forex candidates. Waiting.`
+        ? `NO TRADE — RSI ${base.rsi} reaches a tier, but volatility isn't expanding (ATR14/ATR60 = ${base.volRatio ?? '—'}, needs > 1.2). Every tier keeps that gate: relaxing it in liquid hours measured 36.3 signals a day at 52.2% against 23.5 at 52.9% with it kept. Waiting.`
         : reason;
     return { ...common, signal: null, reason: own };
   }
-  if (signal.tier !== 1)
-    return { ...common, signal: null,
-      reason: `NO TRADE — RSI ${base.rsi} reaches crypto's Tier ${signal.tier}, but forex has no Tier ${signal.tier}. Pooled Standard won 51.2% and Frequent 52.7% against a 55.6% break-even, so only Strong (RSI ≤25/≥75) signals here. Waiting.` };
+  const tierDef = FOREX_TIERS[signal.tier - 1];
+  const m = pair.tiers[signal.tier - 1];
   // Session intelligence, internal only: the GBP/USD New York cell is
-  // suppressed outright, everything else is tiered prime/standard. The
-  // verdict explains the suppression; the signal is never stored or
-  // counted, so the forward record can't be polluted by a cell the
-  // backtest already condemned in both halves.
+  // suppressed at every tier (Strong 36.4%, Standard 50.0%, Frequent
+  // 44.5% on the full sample), everything else is marked prime or
+  // standard session. The verdict explains the suppression; the signal
+  // is never stored or counted.
   if (!clock.rollover && isSuppressedCell(pair.pair, sessions))
     return { ...common, signal: null, suppressed: true,
-      suppressedDirection: signal.direction, sessionTier: 'suppressed',
-      reason: `SUPPRESSED — RSI ${base.rsi} reached Strong ${signal.direction}, but GBP/USD Strong in New York hours (London closed) won only 35.2% over the full January–November sample (n=88), bad in both halves (33.3% train, 39.3% holdout). The engine does not count this cell; it is explained here and stored nowhere.` };
-  const m = pair.measured;
+      suppressedDirection: signal.direction, suppressedTier: signal.tier,
+      sessionTier: 'suppressed',
+      reason: `SUPPRESSED — RSI ${base.rsi} reached ${tierDef.name} ${signal.direction}, but GBP/USD in New York hours (London closed) won only 36.4% at Strong, 50.0% at Standard and 44.5% at Frequent over the full January–November sample. The engine does not count this cell at any tier; it is explained here and stored nowhere.` };
   const sessionTier = sessionTierFor(pair.pair, sessions);
-  return { ...common, reason: null, sessionTier, signal: {
-    direction: signal.direction, setup: FOREX_SETUP,
-    setupName: 'Forex fade 1-minute · Strong (shadow)',
-    tier: 1, tierName: 'Strong', indicator: signal.indicator,
+  const below = m.winRate < BREAK_EVEN * 100;
+  return { ...common, reason: null, sessionTier, measured: m, signal: {
+    direction: signal.direction, setup: tierDef.setup,
+    setupName: `Forex fade 1-minute · Tier ${tierDef.tier} ${tierDef.name} (shadow)`,
+    tier: tierDef.tier, tierName: tierDef.name, indicator: tierDef.indicator,
     confidencePercent: m.winRate, measured: m, shadow: true,
+    belowBreakEven: below,
     rollover: clock.rollover, session: common.session,
     sessionLabel: clock.sessionLabel, sessions: sessions.active,
     primarySession: sessions.primary, sessionTier,
     sessionTierLabel: sessionTier === 'prime' ? FOREX_PRIME_LABEL.note
-      : 'Session tier: standard. This pair keeps its own full-sample label; the forward record split by tier decides whether the prime tier means anything live.',
+      : 'Session tier: standard. This signal keeps its pair-and-tier label; the forward record split by tier and session decides whether prime means anything live.',
     regime: signal.regime, regimeLabel: signal.regimeLabel,
     regimeDirection: signal.regimeDirection,
     reasons: [
-      `Strong only (RSI ≤25 CALL / ≥75 PUT): RSI(14) ${base.rsi} into the 5-minute close, with volatility expanding (ATR14/ATR60 = ${base.volRatio} > 1.2)`,
-      `${pair.pair}'s own measured rate over the full January–November sample: ${m.winRate}% over ${m.n} backtested trades (January–10 July ${m.train}%, recent holdout ${m.holdout}%), not crypto's label. That's below the 55.6% break-even at an 80% payout — the recent holdout is the only reason this is still being measured, and the forward shadow record decides`,
+      `Tier ${tierDef.tier} ${tierDef.name} (${tierDef.rsiLabel}): RSI(14) ${base.rsi} into the 5-minute close, with volatility expanding (ATR14/ATR60 = ${base.volRatio} > 1.2)`,
+      `${pair.pair} ${tierDef.name}'s own measured rate over the full January–November sample: ${m.winRate}% over ${m.n} backtested trades (January–10 July ${m.train}%, recent holdout ${m.holdout}%), not crypto's label.${below ? ' That is below the 55.6% break-even at an 80% payout — labelled plainly, the way crypto\'s Frequent tier is, so frequency never dresses as quality.' : ''} The forward shadow record for this tier decides what it is worth`,
       sessionTier === 'prime' ? FOREX_PRIME_LABEL.note
-        : 'Session tier: standard — not home-matched and not in the London/New York overlap, so it carries the pair label above and nothing stronger.',
+        : 'Session tier: standard — not home-matched and not in the London/New York overlap, so it carries the pair-and-tier label above and nothing stronger.',
       clock.rollover
         ? 'Daily rollover (22:00–24:00 UTC): spreads widen and bid quotes jump in ways an OTC quote won\'t reproduce, so this candidate is logged under a pre-registered flag and kept out of the forward record'
-        : 'Shadow signal: shown here, never sent to Telegram, and promotion isn\'t expected or automatic: it would need 200 settled forward signals above break-even, and then Franklin\'s decision',
+        : 'Shadow signal: shown here, never sent to Telegram. Promotion is per tier and never automatic: a tier would need 200 settled forward signals above break-even, and then Franklin\'s decision',
     ],
   } };
 }
@@ -374,6 +414,8 @@ const verdictEntry = summary => ({ boundaryAt: summary.boundaryAt,
   pollDelaySeconds: summary.pollDelaySeconds ?? null,
   pairs: (summary.assets || []).map(a => ({ pair: a.pair,
     direction: a.signal?.direction ?? null,
+    tier: a.signal?.tier ?? a.suppressedTier ?? null,
+    tierName: a.signal?.tierName ?? null,
     suppressed: Boolean(a.suppressed),
     suppressedDirection: a.suppressedDirection ?? null,
     sessionTier: a.signal?.sessionTier ?? a.sessionTier ?? null,
@@ -715,6 +757,10 @@ export function promotionState(record) {
     criteria: `Promotion to Telegram needs at least ${needed} settled shadow signals (both pairs, rollover excluded) with the forward record itself above the 55.6% break-even at 80% payout. The full-sample backtest sits below that bar, so this may well never be reached — that's the measurement working, not a delay. Even reaching it switches nothing on by itself; it makes the decision Franklin's, with the record in front of him.` };
 }
 
+// Legacy Strong rows carry the pre-tier setup id; they are Tier 1.
+export const tierOfSetup = setup =>
+  setup === 'forex-fade-1m-t2' ? 2 : setup === 'forex-fade-1m-t3' ? 3 : 1;
+
 export async function readForexState(pool, { now = Date.now,
     apiKey = process.env.TWELVEDATA_API_KEY } = {}) {
   const clock = forexClock(now());
@@ -724,7 +770,7 @@ export async function readForexState(pool, { now = Date.now,
   try {
     await createForexTables(pool);
     settled = rowsOf(await pool.execute(
-      `SELECT asset, direction, result, session, sessions, session_tier, rollover, expires_at
+      `SELECT asset, direction, result, session, sessions, session_tier, setup, rollover, expires_at
        FROM binary_forex_signals WHERE result IS NOT NULL ORDER BY expires_at DESC`));
     history = rowsOf(await pool.execute(
       `SELECT asset, direction, entry_price, exit_price, reasons, window_start,
@@ -754,6 +800,12 @@ export async function readForexState(pool, { now = Date.now,
   const pairView = pair => {
     const seen = last ? (last.assets || []).find(a => a.pair === pair.pair) : null;
     return { pair: pair.pair, digits: pair.digits, measured: pair.measured,
+      tiers: pair.tiers.map((m, i) => ({ tier: i + 1,
+        name: FOREX_TIERS[i].name, indicator: FOREX_TIERS[i].indicator,
+        rsiLabel: FOREX_TIERS[i].rsiLabel, measured: m,
+        belowBreakEven: m.winRate < BREAK_EVEN * 100,
+        record: forexTally(counted.filter(r => r.asset === pair.pair
+          && tierOfSetup(r.setup) === i + 1)) })),
       belowBreakEven: pair.measured.winRate < BREAK_EVEN * 100,
       typicalMovePips: pair.typicalMovePips,
       record: forexTally(counted.filter(r => r.asset === pair.pair)),
@@ -773,6 +825,8 @@ export async function readForexState(pool, { now = Date.now,
     reopensAt: clock.reopensAt, shadow: true,
     breakEven: Number((BREAK_EVEN * 100).toFixed(1)),
     pairs: FOREX_PAIRS.map(pairView),
+    tiers: FOREX_TIERS.map(t => ({ tier: t.tier, name: t.name,
+      setup: t.setup, rsiLabel: t.rsiLabel, indicator: t.indicator })),
     record, pending: Number(pending) || 0,
     // Forward records split the way the engine now decides: by primary
     // session (legacy 'asian' rows keep their own bucket rather than
@@ -781,7 +835,11 @@ export async function readForexState(pool, { now = Date.now,
     bySession: Object.fromEntries(['asian', 'tokyo', 'sydney', 'london',
       'overlap', 'new-york', 'none']
       .map(s => [s, forexTally(counted.filter(r => r.session === s))])),
-    byTier: Object.fromEntries(['prime', 'standard', 'pre-tier']
+    byTier: Object.fromEntries(FOREX_TIERS.map(t => [t.tier, {
+      ...forexTally(counted.filter(r => tierOfSetup(r.setup) === t.tier)),
+      promotion: promotionState(forexTally(counted
+        .filter(r => tierOfSetup(r.setup) === t.tier))) }])),
+    bySessionTier: Object.fromEntries(['prime', 'standard', 'pre-tier']
       .map(t => [t, forexTally(counted.filter(r =>
         (r.session_tier || 'pre-tier') === t))])),
     rolloverLog: { ...forexTally(rolloverRows),
