@@ -239,7 +239,7 @@ export function evaluateForex(pair, candles, boundarySec) {
     return { ...common, signal: null, suppressed: true,
       suppressedDirection: signal.direction, suppressedTier: signal.tier,
       sessionTier: 'suppressed',
-      reason: `SUPPRESSED — RSI ${base.rsi} reached ${tierDef.name} ${signal.direction}, but GBP/USD in New York hours (London closed) won only 36.4% at Strong, 50.0% at Standard and 44.5% at Frequent over the full January–November sample. The engine does not count this cell at any tier; it is explained here and stored nowhere.` };
+      reason: `SUPPRESSED — RSI ${base.rsi} reached ${tierDef.name} ${signal.direction}, but GBP/USD in this market window won only 36.4% at Strong, 50.0% at Standard and 44.5% at Frequent over the full January–November sample. The engine does not count this window at any tier; it is explained here and stored nowhere.` };
   const sessionTier = sessionTierFor(pair.pair, sessions);
   const below = m.winRate < BREAK_EVEN * 100;
   return { ...common, reason: null, sessionTier, measured: m, signal: {
@@ -256,10 +256,9 @@ export function evaluateForex(pair, candles, boundarySec) {
     regime: signal.regime, regimeLabel: signal.regimeLabel,
     regimeDirection: signal.regimeDirection,
     reasons: [
-      `Tier ${tierDef.tier} ${tierDef.name} (${tierDef.rsiLabel}): RSI(14) ${base.rsi} into the 5-minute close, with volatility expanding (ATR14/ATR60 = ${base.volRatio} > 1.2)`,
+      `Tier ${tierDef.tier} ${tierDef.name} (${tierDef.rsiLabel}): RSI(14) ${base.rsi} into the 5-minute close, with volatility expanding at entry (ATR14/ATR60 was ${base.volRatio}, above the 1.2 gate)`,
       `${pair.pair} ${tierDef.name}'s own measured rate over the full January–November sample: ${m.winRate}% over ${m.n} backtested trades (January–10 July ${m.train}%, recent holdout ${m.holdout}%), not crypto's label.${below ? ' That is below the 55.6% break-even at an 80% payout — labelled plainly, the way crypto\'s Frequent tier is, so frequency never dresses as quality.' : ''} The forward shadow record for this tier decides what it is worth`,
-      sessionTier === 'prime' ? FOREX_PRIME_LABEL.note
-        : 'Session tier: standard — not home-matched and not in the London/New York overlap, so it carries the pair-and-tier label above and nothing stronger.',
+      'Market timing is handled inside the engine and never displayed; the label above is the pair-and-tier rate either way.',
       clock.rollover
         ? 'Daily rollover (22:00–24:00 UTC): spreads widen and bid quotes jump in ways an OTC quote won\'t reproduce, so this candidate is logged under a pre-registered flag and kept out of the forward record'
         : 'Shadow signal: shown here, never sent to Telegram. Promotion is per tier and never automatic: a tier would need 200 settled forward signals above break-even, and then Franklin\'s decision',

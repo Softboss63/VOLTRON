@@ -259,6 +259,26 @@ export async function syncOddspapi(pool, {
     return { configured: true, ran: false, reason: `Already synced ${Math.round((now - lastSync) / 3600000)}h ago; the daily window protects the quota.`,
       lastSyncAt: state.lastSyncAt, requestsThisMonth: state.requestsThisMonth || 0 };
   }
+  // Quota-abuse guard (security audit 2026-12-22): this route is public so
+  // a scheduler can drive it, which means anyone can poke it. A failed
+  // attempt starts a 2-hour gap, and an in-progress claim blocks concurrent
+  // pokes — without these, repeated failures spend billable calls until
+  // the monthly ceiling trips and slips fall back to the bridge.
+  const lastAttempt = Date.parse(state.lastAttemptAt || '');
+  if (!force && state.lastError && Number.isFinite(lastAttempt) && now - lastAttempt < 2 * 3600000) {
+    return { configured: true, ran: false,
+      reason: 'The last sync attempt failed recently; the retry gap protects the monthly quota.',
+      lastSyncAt: state.lastSyncAt || null, requestsThisMonth: state.requestsThisMonth || 0 };
+  }
+  const inProgress = Date.parse(state.syncInProgressAt || '');
+  if (!force && Number.isFinite(inProgress) && now - inProgress < 15 * 60000) {
+    return { configured: true, ran: false, reason: 'A sync is already in progress.',
+      lastSyncAt: state.lastSyncAt || null, requestsThisMonth: state.requestsThisMonth || 0 };
+  }
+  // Claim before spending: record the attempt so concurrent instances and
+  // immediate re-pokes see it. Cleared on success and failure below.
+  await saveOddspapiState(pool, { ...state, lastAttemptAt: new Date(now).toISOString(),
+    syncInProgressAt: new Date(now).toISOString() }).catch(() => {});
 
   let spent = 0;
   let lastCallAt = 0;
@@ -278,7 +298,7 @@ export async function syncOddspapi(pool, {
     if (!res.ok) {
       // Never echo the URL — it carries the key.
       const body = await res.text().catch(() => '');
-      const error = new Error(`OddsPapi ${path} returned ${res.status}${body ? `: ${body.slice(0, 160)}` : ''}`);
+      const error = new Error(`OddsPapi ${path} returned ${res.status}`);
       error.status = res.status;
       error.body = body;
       throw error;
@@ -443,7 +463,7 @@ export async function syncOddspapi(pool, {
       thinRetryUsed: thin && Number.isFinite(lastSync) && now - lastSync < minHours * 3600000,
       requestsThisMonth: used + spent,
       requestLimit: subscription?.request_limit || ODDSPAPI_FREE_LIMIT,
-      lastSyncAt: fetchedAt.toISOString(), lastError: null,
+      lastSyncAt: fetchedAt.toISOString(), lastError: null, syncInProgressAt: null,
       lastSync: { fixturesStored, legsStored, requestsSpent: spent, emptyLeagues, bookAttempts,
         leagues: catalogue.leagues.map(l => l.name) } };
     await saveOddspapiState(pool, next);
@@ -454,7 +474,8 @@ export async function syncOddspapi(pool, {
     // Record what we spent even when the sync dies halfway — the counter
     // has to stay honest or the guard is theatre.
     const failed = { ...base, requestsThisMonth: base.requestsThisMonth + spent,
-      lastError: error.message, lastCheckedAt: new Date(now).toISOString() };
+      lastError: error.message, lastCheckedAt: new Date(now).toISOString(),
+      lastAttemptAt: new Date(now).toISOString(), syncInProgressAt: null };
     await saveOddspapiState(pool, failed).catch(() => {});
     return { configured: true, ran: false, error: error.message,
       requestsSpent: spent, requestsThisMonth: failed.requestsThisMonth };

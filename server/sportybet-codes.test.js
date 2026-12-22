@@ -362,3 +362,14 @@ test('a 19411 partway through codes still ends the day, and no call follows it',
   assert.equal((await run(pool, client, poolOf(12), { now: NOW + 3 * H })).ran, false);
   assert.equal(catalogueCalls, 1);
 });
+
+test('code attempts before 07:00 WAT spend nothing (timing-abuse guard)', async () => {
+  const result = await syncSportyBetCodes(fakePool(), {
+    now: Date.parse('2026-12-22T02:00:00Z'), // 03:00 WAT
+    client: { upstreamCalls: () => 0 },
+    legsLoader: async () => { throw new Error('must not load'); },
+  });
+  assert.equal(result.ran, false);
+  assert.equal(result.upstreamCalls, 0);
+  assert.match(result.reason, /07:00 WAT/);
+});

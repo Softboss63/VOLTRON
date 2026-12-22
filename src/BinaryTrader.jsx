@@ -11,7 +11,7 @@ const watShort = value => new Intl.DateTimeFormat('en-GB',
 // Fixed decimals per magnitude, so one row doesn't read 44,967.86 / 57.7 / 0.7568.
 const num = value => {
   if (value == null) return '—';
-  const n = Number(value), digits = Math.abs(n) < 1 ? 4 : 2;
+  const n = Number(value), digits = Math.abs(n) < 10 ? 4 : 2; // XRP-scale prices need the extra decimals
   return n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
 };
 const pct = value => Number.isFinite(Number(value)) ? Number(value).toFixed(1) + '%' : '—';
@@ -86,7 +86,7 @@ const fxReason = reason => plainCopy(String(reason || '').replace(/^NO TRADE\s*�
 // taken from the server's reason rather than dressed up as a no-trade.
 const fxVerdict = (v, gates) => {
   if (v.suppressed) return { kind: 'suppressed',
-    text: `Suppressed — ${v.tierName || 'Strong'} ${v.suppressedDirection || ''} not counted in this session cell`.replace(/\s+/g, ' ') };
+    text: `Suppressed — ${v.tierName || 'Strong'} ${v.suppressedDirection || ''} not counted in this market window`.replace(/\s+/g, ' ') };
   const direction = v.direction || v.signal?.direction;
   if (direction) return { kind: direction.toLowerCase(),
     text: `${v.tierName || v.signal?.tierName || 'Strong'} ${direction} ${direction === 'CALL' ? '⬆' : '⬇'} (shadow) — RSI ${v.rsi ?? '—'}` };
@@ -234,7 +234,7 @@ export function ForexSection({ forex, now = Date.now() }) {
             <strong>{verdict.text}</strong>
           </p>
           {pair.signal
-            ? <p className="forex-verdict-why"><span className={`forex-tier-tag tier-${pair.signal.sessionTier || 'standard'}`}>{pair.signal.sessionTier === 'prime' ? 'prime session tier' : 'standard session tier'}</span>{' '}
+            ? <p className="forex-verdict-why">
                 Shadow signal — shown here, not sent to Telegram.
                 {pair.signal.expiresAt ? (live
                   ? ` Expires ${wat(pair.signal.expiresAt)} WAT (${countdown(Date.parse(pair.signal.expiresAt) - now)} left); settlement lands with the next boundary's series.`
@@ -296,18 +296,27 @@ export function ForexSection({ forex, now = Date.now() }) {
         <strong>Recent boundary checks</strong>
         <span className="binary-waiting">one verdict per pair, every 5 minutes · newest first</span>
       </div>
-      {checks.length ? <ul className="forex-check-list">
-        {checks.map(check => <li key={check.boundaryAt}>
+      {checks.length ? <><ul className="forex-check-list">
+        {checks.slice(0, 4).map(check => <li key={check.boundaryAt}>
           <span className="forex-check-time">{fxWhen(check.boundaryAt, now)}<small>WAT</small></span>
           {check.pairs.map(v => { const verdict = fxVerdict(v, gates);
             return <span key={v.pair} className={`forex-check-pair ${verdict.kind}`}>
               <strong>{v.pair}</strong> {verdict.text}
-              {v.sessionTier === 'prime' && v.direction ? <span className="binary-shadow">prime</span> : ''}
               {v.latePoll ? <span className="binary-shadow">recovered on retry</span> : ''}
               {v.rollover ? <span className="binary-shadow">rollover</span> : ''}
             </span>; })}
         </li>)}
       </ul>
+      {checks.length > 4 && <details className="how-it-works"><summary>Earlier checks ({checks.length - 4})</summary>
+        <ul className="forex-check-list">{checks.slice(4).map(check => <li key={check.boundaryAt}>
+          <span className="forex-check-time">{fxWhen(check.boundaryAt, now)}<small>WAT</small></span>
+          {check.pairs.map(v => { const verdict = fxVerdict(v, gates);
+            return <span key={v.pair} className={`forex-check-pair ${verdict.kind}`}>
+              <strong>{v.pair}</strong> {verdict.text}
+              {v.latePoll ? <span className="binary-shadow">recovered on retry</span> : ''}
+              {v.rollover ? <span className="binary-shadow">rollover</span> : ''}
+            </span>; })}
+        </li>)}</ul></details>}</>
       : <p className="accounting-hint">No boundary checks in this list yet. It fills on its own from the next landed boundary — up to twelve checks, an hour of the engine's work, no-trades included.</p>}
     </div>}
 
@@ -332,9 +341,6 @@ export function ForexSection({ forex, now = Date.now() }) {
         <RecordTable title="By signal tier (shadow)" entries={Object.fromEntries(
           Object.entries(forex.byTier || {}).map(([k, v]) =>
             [{ 1: 'Tier 1 Strong', 2: 'Tier 2 Standard', 3: 'Tier 3 Frequent' }[k] || k, v]))}/>
-        <RecordTable title="By session tier (shadow)" entries={Object.fromEntries(
-          Object.entries(forex.bySessionTier || {}).map(([k, v]) =>
-            [{ prime: 'Prime', standard: 'Standard', 'pre-tier': 'Before tiering' }[k] || k, v]))}/>
       </div>
       <p className="accounting-hint">Promotion is per tier: each tier needs its own 200 settled
         signals above break-even before it earns a Telegram decision. Strong is at{' '}
@@ -353,7 +359,6 @@ export function ForexSection({ forex, now = Date.now() }) {
         {forex.history.slice(0, 10).map((h, i) => <li key={i}>
           <span className="hist-asset"><strong>{h.asset}</strong> {h.direction}</span>
           <span className="hist-tier"><span className="tier-tag">{{ 'forex-fade-1m-t2': 'Standard', 'forex-fade-1m-t3': 'Frequent' }[h.setup] || 'Strong'} · {h.measured_win_rate}% full sample</span>
-            {h.session_tier ? <span className="binary-shadow">{h.session_tier} tier</span> : ''}
             <span className="binary-shadow">shadow</span>{h.rollover ? <span className="binary-shadow">rollover</span> : ''}</span>
           <span className="hist-meta">RSI {h.rsi ?? '—'}</span>
           <span className="hist-time">{watShort(h.window_start)} WAT</span>

@@ -43,11 +43,13 @@ async function passwordMatches(password, encoded) {
   return timingSafeEqual(candidate, Buffer.from(hashHex, 'hex'));
 }
 function setSessionCookie(res, token) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  // Secure unless explicitly in local development: a missing NODE_ENV in
+  // production must not send the session cookie over plain HTTP.
+  const secure = process.env.NODE_ENV === 'development' ? '' : '; Secure';
   res.setHeader('Set-Cookie', `${cookieName}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${cookieLifetimeSeconds}${secure}`);
 }
 function clearSessionCookie(res) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const secure = process.env.NODE_ENV === 'development' ? '' : '; Secure';
   res.setHeader('Set-Cookie', `${cookieName}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`);
 }
 
@@ -60,6 +62,16 @@ export function authRouter(pool) {
   async function issueSession(user, res) {
     const token = randomBytes(32).toString('hex');
     await pool.execute('INSERT INTO auth_sessions (token_hash, user_id) VALUES (?, ?)', [digest(token), user.id]);
+    // Housekeeping: expired rows never linger, and concurrent sessions are
+    // capped so a stolen cookie has a bounded life (security audit).
+    await pool.execute(
+      'DELETE FROM auth_sessions WHERE created_at <= TIMESTAMPADD(SECOND, ?, CURRENT_TIMESTAMP)',
+      [-cookieLifetimeSeconds]).catch(() => {});
+    await pool.execute(
+      `DELETE FROM auth_sessions WHERE user_id = ? AND token_hash NOT IN
+         (SELECT token_hash FROM (SELECT token_hash FROM auth_sessions
+            WHERE user_id = ? ORDER BY created_at DESC LIMIT 5) recent)`,
+      [user.id, user.id]).catch(() => {});
     setSessionCookie(res, token);
     return { id: user.id, email: user.email };
   }

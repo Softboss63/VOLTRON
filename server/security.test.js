@@ -64,7 +64,7 @@ test('signup issues a bounded HttpOnly cookie without importing browser-selected
   const result = await client.post('/api/auth/signup').send({
     email: 'test@example.invalid', password: 'example-only', legacySlipId: '00000000-0000-4000-8000-000000000001',
   }).expect(201);
-  assert.equal(queries.length, 2);
+  assert.equal(queries.length, 4); // user + session + expired-prune + session cap
   assert.match(queries[1], /INSERT INTO auth_sessions/);
-  assert.match(result.headers['set-cookie'][0], /HttpOnly; SameSite=Lax; Max-Age=604800/);
+  assert.match(result.headers['set-cookie'][0], /HttpOnly; SameSite=Lax; Max-Age=604800; Secure/);
 });

@@ -3,7 +3,7 @@
 // never in git or chat. Users link a chat through the Bookings page deep link,
 // which sends /start with their account id; on Vercel that arrives by webhook,
 // locally by polling.
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 
 // Bot profile, matching the site (index.html: "Voltron — Match intelligence",
 // "Voltron daily soccer and basketball predictions.").
@@ -19,6 +19,34 @@ export const BOT_PROFILE = Object.freeze({
 
 export const webhookSecretFor = token =>
   createHash('sha256').update('voltron-telegram:' + token).digest('hex').slice(0, 48);
+
+// Signed, expiring account-link payload for the Telegram deep link. The
+// bare account UUID used to be the credential: anyone who learned it could
+// /start it and divert that account's notifications (security audit
+// 2026-12-22). Now the payload carries a 15-minute expiry and an HMAC
+// keyed from the bot token; Telegram start params allow 64 chars of
+// A-Za-z0-9_-, and this fits in ~55.
+const LINK_TTL_MS = 15 * 60 * 1000;
+const b64 = buf => Buffer.from(buf).toString('base64url');
+export function telegramLinkPayload(token, accountId, now = Date.now()) {
+  const id = b64(Buffer.from(String(accountId).replace(/-/g, ''), 'hex'));
+  const exp = Math.floor((now + LINK_TTL_MS) / 1000).toString(36);
+  const sig = b64(createHmac('sha256', webhookSecretFor(token))
+    .update(`link:${accountId}:${exp}`).digest().subarray(0, 18));
+  return `v1_${id}_${exp}_${sig}`;
+}
+export function verifyTelegramLinkPayload(token, payload, now = Date.now()) {
+  const match = /^v1_([A-Za-z0-9_-]{22})_([0-9a-z]+)_([A-Za-z0-9_-]{24})$/.exec(String(payload || ''));
+  if (!match) return null;
+  const [, id, exp, sig] = match;
+  if (parseInt(exp, 36) * 1000 < now) return null;
+  const hex = Buffer.from(id, 'base64url').toString('hex');
+  const accountId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  const expected = b64(createHmac('sha256', webhookSecretFor(token))
+    .update(`link:${accountId}:${exp}`).digest().subarray(0, 18));
+  const given = Buffer.from(sig), want = Buffer.from(expected);
+  return given.length === want.length && timingSafeEqual(given, want) ? accountId : null;
+}
 
 const BASE = token => `https://api.telegram.org/bot${token}`;
 
