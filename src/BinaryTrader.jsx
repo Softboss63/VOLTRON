@@ -612,6 +612,19 @@ export default function BinaryTrader() {
             </dl>
             <p className="accounting-hint"><strong>Live so far:</strong> {record(tier.live)}</p>
           </article>)}
+          {data.trendTechnique && <article className="binary-tier" style={{ borderColor: data.trendTechnique.indicator?.border, boxShadow: `inset 0 6px 0 ${data.trendTechnique.indicator?.fill}` }}>
+            <div className="binary-line">
+              <span className="tier-badge" style={{ background: data.trendTechnique.indicator?.fill, color: data.trendTechnique.indicator?.text, borderColor: data.trendTechnique.indicator?.border }}>🔵 Trend extension · {data.trendTechnique.confidencePercent}%</span>
+              <span className="binary-above">above break-even</span>
+            </div>
+            <p className="binary-tier-rate">{pct(data.trendTechnique.measured.winRate)}<small>measured over {data.trendTechnique.measured.n.toLocaleString('en-US')} trades</small></p>
+            <dl className="tier-facts">
+              <div><dt>Fires when</dt><dd>confirmed trend stretched ≥2σ from the 20-minute mean at the boundary close, and no RSI tier fires — location, not RSI</dd></div>
+              <div><dt>Adds</dt><dd>about {data.trendTechnique.addedPerDay} a day before the correlation cap</dd></div>
+              <div><dt>Evidence</dt><dd>train {pct(data.trendTechnique.measured.train)} · holdout {pct(data.trendTechnique.measured.holdout)}</dd></div>
+            </dl>
+            <p className="accounting-hint"><strong>Live so far:</strong> {record(data.trendTechnique.live)}</p>
+          </article>}
         </div>
       </section>
 
@@ -644,7 +657,7 @@ export default function BinaryTrader() {
 
       <details className="how-it-works binary-evidence" aria-label="Backtest evidence">
         <summary>Why the tiers look like this</summary>
-        <p>1-minute signals in three honest tiers, taken only at 5-minute candle boundaries — that’s where the backtest found the edge, and evaluating every minute dilutes it below break-even. Each asset shows its live regime, but the regime never decides the trade.</p>
+        <p>1-minute signals in three honest tiers, taken only at 5-minute candle boundaries — that’s where the backtest found the edge, and evaluating every minute dilutes it below break-even. Each asset shows its live regime, and since 22 December the regime also calibrates the label: fading a confirmed trend extension is the best-measured cell in every tier, so those signals carry that cell's rate, and a second technique — the Bollinger trend-extension snapback — fires when RSI reaches no tier. Trend continuation was tested at the same boundaries and rejected: pullbacks, impulse continuation, short breakouts and RSI midline resets all measured 31–53%, because the minute after a boundary snaps back instead of continuing.</p>
         <ul className="binary-reasons">
           <li><strong>Trend pullbacks:</strong> {data.honesty?.trendPullback}</li>
           <li><strong>Range swings:</strong> {data.honesty?.rangeSwing}</li>

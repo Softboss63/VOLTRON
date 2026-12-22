@@ -39,6 +39,8 @@ export const FADE_1M_TIERS = Object.freeze([
     indicator: Object.freeze({ colorName: 'deep green', fill: '#14532d', text: '#ffffff', border: '#166534', emoji: '🟢' }),
     measured: Object.freeze({ winRate: 57.6, n: 2116, ci: '55.1–60.1%',
       train: 57.8, holdout: 57.5 }),
+    regimeCells: Object.freeze({ trendExtension: Object.freeze({ winRate: 57.7, n: 1564, train: 58.9, holdout: 56.5 }),
+      other: Object.freeze({ winRate: 57.2, n: 552, train: 54.4, holdout: 60.1 }) }),
     addedPerDay: 18, cumulativePerDay: 18, cappedCumulativePerDay: 14,
     twoMinuteWinRate: 58.5,
   }),
@@ -49,6 +51,8 @@ export const FADE_1M_TIERS = Object.freeze([
     indicator: Object.freeze({ colorName: 'light green-yellow', fill: '#bef264', text: '#1a2e05', border: '#84cc16', emoji: '🟢🟡' }),
     measured: Object.freeze({ winRate: 54.8, n: 2000, ci: '51.8–57.7%',
       train: 54.2, holdout: 55.4 }),
+    regimeCells: Object.freeze({ trendExtension: Object.freeze({ winRate: 56.9, n: 1014, train: 54.2, holdout: 59.4 }),
+      other: Object.freeze({ winRate: 52.6, n: 986, train: 54.2, holdout: 51.1 }) }),
     addedPerDay: 17, cumulativePerDay: 35, cappedCumulativePerDay: 27,
     twoMinuteWinRate: 57.9,
   }),
@@ -59,11 +63,36 @@ export const FADE_1M_TIERS = Object.freeze([
     indicator: Object.freeze({ colorName: 'yellow', fill: '#fde047', text: '#422006', border: '#eab308', emoji: '🟡' }),
     measured: Object.freeze({ winRate: 54.4, n: 3110, ci: '52.3–56.5%',
       train: 55.6, holdout: 53.2 }),
+    regimeCells: Object.freeze({ trendExtension: Object.freeze({ winRate: 56.1, n: 1135, train: 57.1, holdout: 55.2 }),
+      other: Object.freeze({ winRate: 53.5, n: 1975, train: 54.8, holdout: 52.0 }) }),
     addedPerDay: 26, cumulativePerDay: 61, cappedCumulativePerDay: 46,
     twoMinuteWinRate: 55.2,
   }),
 ]);
 export const FADE_1M_SETUP_IDS = Object.freeze(FADE_1M_TIERS.map(t => t.id));
+
+// Second technique (2026-12-22): trend-extension snapback on Bollinger
+// location, not RSI. In a confirmed trend, a boundary close at least 2
+// standard deviations from the 20-minute mean in the trend direction is
+// faded for 1 minute. It only fires when no RSI fade tier fires, so the
+// measured population is the incremental one: 61.2% train (n=672),
+// 56.0% holdout (n=561), 58.8% pooled (n=1,233), ~10/day uncapped, and
+// 65.1% (n=43) on the fresh 2026-12-18..22 check. Trend continuation
+// was tested at the same boundaries and rejected on large samples:
+// pullback-to-EMA21 resumption 40.1%/53.3%, impulse continuation
+// 39.5%/45.9%, prior-5-minute breakout 31.1% fresh, RSI midline reset
+// 41.1%/51.4%. At a 5-minute boundary the next minute snaps back; it
+// does not continue. Suppressing counter-trend fades was also rejected:
+// they are the best cell in every tier (see regimeCells).
+export const TREND_EXTENSION = Object.freeze({
+  id: 'trend-extension-bollinger', name: 'Trend-extension snapback',
+  tier: 1, tierName: 'Trend extension',
+  calibratedProbability: 0.58,
+  indicator: Object.freeze({ colorName: 'blue', fill: '#1d4ed8', text: '#ffffff', border: '#1e40af', emoji: '🔵' }),
+  measured: Object.freeze({ winRate: 58.8, n: 1233, train: 61.2, holdout: 56.0 }),
+  addedPerDay: 10,
+});
+export const CRYPTO_SETUP_IDS = Object.freeze([...FADE_1M_SETUP_IDS, TREND_EXTENSION.id]);
 export const VOL_RATIO_MIN = 1.2;   // strictly greater, as backtested
 // The Strong band, named so consumers that display the gates (the forex
 // shadow page) read the rule's own numbers instead of copying literals
@@ -221,11 +250,15 @@ function prepare(candles, closeSec) {
     return { error: 'NO TRADE — this feed returns degenerate candles (open = high = low = close), so there is no real price action to measure.' };
   const closes = trailing.map(c => c.close);
   const atr14 = atr(trailing, 14), atr60 = atr(trailing, 60);
+  const last20 = closes.slice(-20);
+  const mean20 = sma(last20);
+  const sd20 = Math.sqrt(sma(last20.map(c => (c - mean20) ** 2)));
   return { trailing, base: {
     price: signalCandle.close,
     rsi: Math.round(rsi(closes)),
     volRatio: atr60 ? Number((atr14 / atr60).toFixed(3)) : null,
     atr: atr14,
+    bollingerZ: sd20 ? Number(((signalCandle.close - mean20) / sd20).toFixed(3)) : null,
     regime: classifyRegime(trailing),
     candleCloseAt: new Date(closeSec * 1000).toISOString(),
   } };
@@ -259,19 +292,53 @@ export function analyzeFade(candles, boundarySec) {
   if (boundarySec % 300 !== 0) return empty('NO TRADE — not a 5-minute boundary. Waiting.');
   const { error, base } = prepare(candles, boundarySec);
   if (error) return empty(error);
-  const { rsi: strength, volRatio, regime } = base;
+  const { rsi: strength, volRatio, regime, bollingerZ } = base;
   const found = tierForRsi(strength);
-  if (!found)
-    return { ...base, signal: null,
-      reason: `NO TRADE — RSI ${strength} isn't stretched enough for any tier (the widest needs ≤35 for a CALL or ≥65 for a PUT). Regime: ${regime.label}. Waiting.` };
-  if (!(volRatio > VOL_RATIO_MIN))
+  const fadeFires = found && volRatio > VOL_RATIO_MIN;
+  if (!fadeFires) {
+    // Second technique: Bollinger trend-extension snapback. Location,
+    // not RSI — a confirmed trend stretched 2σ from its 20-minute mean
+    // at the boundary close, faded for the expiry minute.
+    const trendDir = regime.kind === 'trend' ? (regime.direction === 'up' ? 1 : -1) : 0;
+    if (trendDir && bollingerZ != null && trendDir * bollingerZ >= 2) {
+      const direction = trendDir > 0 ? 'PUT' : 'CALL';
+      return { ...base, signal: {
+        direction,
+        setup: TREND_EXTENSION.id,
+        setupName: 'Trend-extension snapback · Bollinger 2σ',
+        tier: TREND_EXTENSION.tier,
+        tierName: TREND_EXTENSION.tierName,
+        indicator: TREND_EXTENSION.indicator,
+        confidencePercent: TREND_EXTENSION.measured.winRate,
+        regime: regime.id, regimeLabel: regime.label, regimeDirection: regime.direction,
+        probability: TREND_EXTENSION.calibratedProbability,
+        confidence: Math.round(TREND_EXTENSION.calibratedProbability * 100),
+        measured: TREND_EXTENSION.measured,
+        belowBreakEven: false,
+        extremity: 20 + Math.abs(bollingerZ) * 5,
+        reasons: [
+          `Trend-extension snapback: confirmed ${regime.label.toLowerCase()} stretched to ${bollingerZ}σ from the 20-minute mean at the 5-minute close, so the expiry minute is faded ${direction} — location, not RSI (RSI ${strength} reaches no fade tier)`,
+          `Regime: ${regime.label} (efficiency ratio ${regime.er60}, EMA21−EMA50 ${regime.emaSeparation}·ATR60). Trend continuation at these boundaries measured 31–53% and was rejected; the snapback is the technique this market pays for`,
+          `Measured rate when no RSI tier fires: ${TREND_EXTENSION.measured.winRate}% over ${TREND_EXTENSION.measured.n.toLocaleString('en-US')} backtested trades (train ${TREND_EXTENSION.measured.train}%, holdout ${TREND_EXTENSION.measured.holdout}%). Break-even at an 80% payout is 55.6%`,
+        ],
+      }, reason: null };
+    }
+    if (!found)
+      return { ...base, signal: null,
+        reason: `NO TRADE — RSI ${strength} isn't stretched enough for any tier (the widest needs ≤35 for a CALL or ≥65 for a PUT), and no trend-extension snapback either (Bollinger ${bollingerZ ?? '—'}σ, needs a confirmed trend stretched ≥2σ). Regime: ${regime.label}. Waiting.` };
     return { ...base, signal: null,
       reason: `NO TRADE — RSI ${strength} reaches Tier ${found.tier} (${found.name}), but volatility isn't expanding (ATR14/ATR60 = ${volRatio ?? '—'}, needs > ${VOL_RATIO_MIN}). The backtest only earned its rates with that condition. Waiting.` };
+  }
 
   const { direction, ...tier } = found;
-  const view = tierView(tier);
   const against = regime.kind === 'trend'
     && ((regime.direction === 'up') === (direction === 'PUT'));
+  // Regime-conditioned calibration (2026-12-22): counter-trend fades in a
+  // confirmed trend are the best cell in every tier; the same tier
+  // outside a trend is weaker. The label follows the cell the signal
+  // actually sits in, not the blended tier rate.
+  const cell = against ? tier.regimeCells.trendExtension : tier.regimeCells.other;
+  const view = { belowBreakEven: cell.winRate < BREAK_EVEN * 100 };
   return { ...base, signal: {
     direction,
     setup: tier.id,
@@ -279,20 +346,20 @@ export function analyzeFade(candles, boundarySec) {
     tier: tier.tier,
     tierName: tier.name,
     indicator: tier.indicator,
-    confidencePercent: tier.measured.winRate,
+    confidencePercent: cell.winRate,
     regime: regime.id,
     regimeLabel: regime.label,
     regimeDirection: regime.direction,
-    probability: tier.calibratedProbability,
-    confidence: Math.round(tier.calibratedProbability * 100), // legacy column, calibrated value
-    measured: tier.measured,
+    probability: Math.floor(cell.winRate) / 100,
+    confidence: Math.floor(cell.winRate), // legacy column, calibrated value
+    measured: cell,
     belowBreakEven: view.belowBreakEven,
     extremity: Math.abs(strength - 50),
     reasons: [
       `Tier ${tier.tier} ${tier.name} (${tier.rsiLabel}): RSI(14) ${strength}, so price has ${direction === 'CALL' ? 'fallen' : 'run'} too far too fast into the 5-minute close`,
-      `Regime: ${regime.label} (efficiency ratio ${regime.er60}, EMA21−EMA50 ${regime.emaSeparation}·ATR60)${against ? ' — this fades the trend extension, which is what most of these signals do' : ' — context only; the regime never gates the signal, because gating on it didn\'t improve holdout'}`,
+      `Regime: ${regime.label} (efficiency ratio ${regime.er60}, EMA21−EMA50 ${regime.emaSeparation}·ATR60)${against ? ' — this fades the trend extension, the best-measured cell in this tier' : ' — outside a confirmed trend, where this tier measured weaker'}`,
       `Volatility expanding: ATR(14)/ATR(60) = ${volRatio} (> 1.2), the condition the backtest required`,
-      `Measured rate for the signals this tier adds: ${tier.measured.winRate}% over ${tier.measured.n.toLocaleString('en-US')} backtested trades on Coinbase spot (shown as ${tier.measured.winRate}% confidence for this tier). Break-even at an 80% payout is 55.6%${view.belowBreakEven ? ', so this tier is BELOW break-even at that payout — it needs roughly 85%+ payout, or the 2-minute expiry, to be worth taking' : ''}`,
+      `Measured rate for this tier ${against ? 'fading a confirmed trend extension' : 'outside a confirmed trend'}: ${cell.winRate}% over ${cell.n.toLocaleString('en-US')} backtested trades on Coinbase spot (train ${cell.train}%, holdout ${cell.holdout}%). Break-even at an 80% payout is 55.6%${view.belowBreakEven ? ', so this cell is BELOW break-even at that payout — it needs roughly 85%+ payout, or the 2-minute expiry, to be worth taking' : ''}`,
     ],
   }, reason: null };
 }

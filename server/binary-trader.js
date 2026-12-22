@@ -32,7 +32,7 @@
 // only read; the deduped cycle is the only writer of signals.
 import express from 'express';
 import { analyzeFade, snapshotAsset, limitPerWindow, settleExact,
-  FADE_1M_TIERS, FADE_1M_SETUP_IDS, PREVIOUS_5M, REGIME_EVIDENCE,
+  FADE_1M_TIERS, FADE_1M_SETUP_IDS, CRYPTO_SETUP_IDS, TREND_EXTENSION, PREVIOUS_5M, REGIME_EVIDENCE,
   BREAK_EVEN, ASSUMED_PAYOUT, tierView } from './binary-analysis.js';
 import { fetchTrades, subminuteReadings, confirmationFor } from './binary-subminute.js';
 import { fundamentals as loadFundamentals, assetFundamentals, newsStateFor, volatilityState } from './binary-fundamentals.js';
@@ -359,7 +359,7 @@ export function performance(settled, count = 10) {
   return {
     trades: last.length, won, lost, draws, winRate, streak,
     sequence: last.map(t => t.result === 'won' ? 'W' : t.result === 'lost' ? 'L' : 'D').reverse(),
-    entries: last.map(t => { const tier = FADE_1M_TIERS.find(x => x.id === t.setup) || null;
+    entries: last.map(t => { const tier = FADE_1M_TIERS.find(x => x.id === t.setup) || (t.setup === TREND_EXTENSION.id ? TREND_EXTENSION : null);
       return { result: t.result === 'won' ? 'W' : t.result === 'lost' ? 'L' : 'D', asset: t.asset, direction: t.direction,
         tier: tier?.tier ?? null, tierName: tier?.name ?? null, indicator: tier?.indicator ?? null,
         confidencePercent: tier?.measured.winRate ?? null }; }).reverse(),
@@ -596,22 +596,22 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       `SELECT id, asset, direction, entry_price, confidence, reasons, window_start,
               expires_at, setup, calibrated_probability, tier, regime, regime_direction
        FROM binary_signals
-       WHERE notified=0 AND shadow=0 AND setup IN (${FADE_1M_SETUP_IDS.map(() => '?').join(',')})
+       WHERE notified=0 AND shadow=0 AND setup IN (${CRYPTO_SETUP_IDS.map(() => '?').join(',')})
          AND window_start > UTC_TIMESTAMP(3) - INTERVAL 15 SECOND
          AND window_start <= UTC_TIMESTAMP(3)
-       ORDER BY window_start DESC LIMIT 5`, [...FADE_1M_SETUP_IDS]);
+       ORDER BY window_start DESC LIMIT 5`, [...CRYPTO_SETUP_IDS]);
     for (const row of Array.isArray(pending) ? pending : []) {
       const age = now() - new Date(row.window_start).getTime();
       if (age < 0 || age > EMISSION_CUTOFF_MS) continue; // stale: never sent
       if (stored.some(item => item.pair === row.asset && (item.shadow || item.telegramSent > 0)))
         continue;
-      const tier = FADE_1M_TIERS.find(t => t.id === row.setup) || FADE_1M_TIERS[0];
+      const tier = FADE_1M_TIERS.find(t => t.id === row.setup) || (row.setup === TREND_EXTENSION.id ? TREND_EXTENSION : FADE_1M_TIERS[0]);
       const chats = await binaryRecipients(pool, tier.tier).catch(() => []);
       if (!chats.length) continue; // switched off since emission
       const delivery = await sendTo({ pair: row.asset, price: row.entry_price,
         regime: row.regime ? { id: row.regime, direction: row.regime_direction } : null,
         signal: { direction: row.direction, confidence: row.confidence,
-          setup: tier.id, setupName: `Fade 1-minute · Tier ${tier.tier} ${tier.name}`,
+          setup: tier.id, setupName: tier.id === TREND_EXTENSION.id ? 'Trend-extension snapback · Bollinger 2σ' : `Fade 1-minute · Tier ${tier.tier} ${tier.name}`,
           tier: tier.tier, tierName: tier.name, indicator: tier.indicator, confidencePercent: tier.measured.winRate, regime: row.regime,
           regimeDirection: row.regime_direction, measured: tier.measured,
           belowBreakEven: tierView(tier).belowBreakEven,
@@ -690,7 +690,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
       regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null,
       subminute: a.subminute ?? null })),
-    setups: [...FADE_1M_SETUP_IDS], assets, forex,
+    setups: [...CRYPTO_SETUP_IDS], assets, forex,
     fundamentals: fundCache && { fetchedAt: fundCache.fetchedAt,
       cacheAgeSeconds: fundCache.cacheAgeSeconds ?? null,
       fearGreed: fundCache.fearGreed, sources: fundCache.sources,
@@ -745,11 +745,11 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
   const [pendingRows] = await pool.execute(
     `SELECT setup FROM binary_signals WHERE result IS NULL AND setup IS NOT NULL`);
   const all = Array.isArray(settledRows) ? settledRows : [];
-  const settled = all.filter(r => FADE_1M_SETUP_IDS.includes(r.setup));
+  const settled = all.filter(r => CRYPTO_SETUP_IDS.includes(r.setup));
   const previous = all.filter(r => r.setup === PREVIOUS_5M.id);
   const delivered = settled.filter(r => !Number(r.shadow));
   const pending = (Array.isArray(pendingRows) ? pendingRows : [])
-    .filter(r => FADE_1M_SETUP_IDS.includes(r.setup)).length;
+    .filter(r => CRYPTO_SETUP_IDS.includes(r.setup)).length;
   const byConfirmation = rows => Object.fromEntries(
     ['confirmed', 'partial', 'unconfirmed', 'no-data']
       .map(state => [state, tallyRows(rows.filter(r => (r.confirmation || 'no-data') === state))]));
@@ -771,6 +771,10 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
     delivered: tallyRows(delivered),
     shadow: tallyRows(settled.filter(r => Number(r.shadow))),
     tiers,
+    trendTechnique: { id: TREND_EXTENSION.id, name: TREND_EXTENSION.name,
+      indicator: TREND_EXTENSION.indicator, confidencePercent: TREND_EXTENSION.measured.winRate,
+      backtest: TREND_EXTENSION.measured,
+      live: tallyRows(settled.filter(r => r.setup === TREND_EXTENSION.id)) },
     byTier: Object.fromEntries(tiers.map(t => [t.id, t.live])),
     byConfirmation: byConfirmation(settled),
     fundamentals: {
@@ -810,14 +814,15 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
   // Live stats judge the 1-minute tiers only. The previous 5-minute fade
   // keeps a separate tally, because blending a 59% 5-minute rule into a
   // 1-minute record would flatter exactly the number Franklin needs raw.
-  const settled = all.filter(r => FADE_1M_SETUP_IDS.includes(r.setup));
+  const settled = all.filter(r => CRYPTO_SETUP_IDS.includes(r.setup));
   const previous = all.filter(r => r.setup === PREVIOUS_5M.id);
   const group = key => Object.fromEntries(
     [...new Set(settled.map(r => r[key]))].map(v => [v, tallyRows(settled.filter(r => r[key] === v))]));
   const tiers = FADE_1M_TIERS.map(t => ({ ...tierView(t),
     live: tallyRows(settled.filter(r => r.setup === t.id)) }));
   const nextBoundary = Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS;
-  const tierOf = setup => FADE_1M_TIERS.find(t => t.id === setup) || null;
+  const tierOf = setup => FADE_1M_TIERS.find(t => t.id === setup)
+    || (setup === TREND_EXTENSION.id ? TREND_EXTENSION : null);
   return {
     generatedAt: new Date(now()).toISOString(),
     expiryMinutes: EXPIRY_MINUTES,
@@ -828,6 +833,10 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
     assumedPayout: ASSUMED_PAYOUT,
     settings,
     tiers,
+    trendTechnique: { id: TREND_EXTENSION.id, name: TREND_EXTENSION.name,
+      indicator: TREND_EXTENSION.indicator, confidencePercent: TREND_EXTENSION.measured.winRate,
+      measured: TREND_EXTENSION.measured, addedPerDay: TREND_EXTENSION.addedPerDay,
+      live: tallyRows(settled.filter(r => r.setup === TREND_EXTENSION.id)) },
     droppedAssets: DROPPED_ASSETS,
     nextBoundaryAt: new Date(nextBoundary).toISOString(),
     lastCycle: latest && { source: latest.source, ranAt: latest.ranAt,
@@ -849,7 +858,8 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
       return { ...h, reasons: decode(h.reasons), subminute: decode(h.subminute), fundamentals: decode(h.fundamentals), shadow: Boolean(Number(h.shadow)),
         tier: tier?.tier ?? null, tierName: tier?.name ?? null, indicator: tier?.indicator ?? null, confidencePercent: tier?.measured.winRate ?? null,
         previous5m: h.setup === PREVIOUS_5M.id,
-        setupLabel: tier ? `Tier ${tier.tier} ${tier.name} · 1-minute`
+        setupLabel: tier?.id === TREND_EXTENSION.id ? 'Trend-extension snapback · Bollinger 2σ'
+          : tier ? `Tier ${tier.tier} ${tier.name} · 1-minute`
           : h.setup === PREVIOUS_5M.id ? 'Previous 5-minute fade (excluded from live stats)'
           : h.setup };
     }),
@@ -892,7 +902,7 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
     nextBoundaryAt: summary?.nextBoundaryAt
       || new Date(Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS).toISOString(),
     expiryMinutes: EXPIRY_MINUTES, cycleSeconds: 60,
-    setups: [...FADE_1M_SETUP_IDS],
+    setups: [...CRYPTO_SETUP_IDS],
     enabledUsers: summary?.enabledUsers ?? null,
     regimes: summary?.regimes || [],
     stored: summary?.stored || [], settledCount: summary?.settledCount || 0,

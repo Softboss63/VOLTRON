@@ -218,3 +218,29 @@ tier name and exact measured confidence (57.6%, 54.8%, 54.4%), so colour
 is never the only cue and Standard/Frequent don't collapse into one rounded
 54%. Sub-minute confirmation remains shadow A/B and doesn't adjust
 confidence until forward data supports an adjustment.
+
+## Trend-market technique (2026-12-22)
+
+Franklin: fade-only bleeds in a confirmed trend; use a different technique
+for that market, inside the 1-minute horizon (no 15-minute structure for
+1-minute trades — late structure, late entry). Tested at 5-minute
+boundaries on 120 days of Coinbase 1-minute candles, train/holdout, plus a
+fresh 2026-12-18..22 check. Trend continuation all rejected: pullback to
+EMA21 resumption 40.1%/53.3%, impulse continuation 39.5%/45.9% (24.0%
+fresh), prior-5-minute breakout 31.1% fresh, prior-boundary-candle break
+39.2% fresh, RSI midline reset 41.1%/51.4%. Median move already spent at
+entry for continuation triggers was 0.7–2.3 ATR — Franklin's late-entry
+point, measured. Suppressing counter-trend fades also rejected: they are
+the best cell in every tier (Strong 57.7% n=1,564; Standard 56.9%
+n=1,014; Frequent 56.1% n=1,135, vs 57.2/52.6/53.5% outside a trend), so
+labels are now regime-conditioned per cell.
+
+Shipped second technique: Bollinger trend-extension snapback. Confirmed
+trend, boundary close ≥2σ from the 20-minute mean in the trend direction,
+faded 1 minute, only when no RSI tier fires. Incremental population:
+61.2% train (n=672), 56.0% holdout (n=561), 58.8% pooled (n=1,233),
+~10/day uncapped, 65.1% (n=43) fresh. Latency honesty: median 3.14 ATR of
+move already spent at entry — that extension is the setup, not chasing;
+the expiry minute's median favourable move was +0.126 ATR in holdout.
+Replay of 2026-12-22 00:00–06:45 WAT: old tiers 11–15 uncapped, the new
+technique would have added 0–4. It would not have saved that morning.
