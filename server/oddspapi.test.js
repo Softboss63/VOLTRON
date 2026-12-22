@@ -86,6 +86,11 @@ function fakeFetcher({ account = ACCOUNT, fixturesByTournament = { 17: [...PL, F
     if (fail && u.pathname.endsWith(fail)) {
       return { ok: false, status: 500, text: async () => 'upstream exploded', json: async () => ({}) };
     }
+    const leagueFixtures = fixturesByTournament[u.searchParams.get('tournamentId')];
+    if (u.pathname.endsWith('/fixtures') && leagueFixtures?.__error) {
+      return { ok: false, status: leagueFixtures.__error.status,
+        text: async () => leagueFixtures.__error.body, json: async () => ({}) };
+    }
     const body = u.pathname.endsWith('/account') ? account
       : u.pathname.endsWith('/tournaments') ? TOURNAMENTS
       : u.pathname.endsWith('/markets') ? MARKETS
@@ -227,7 +232,11 @@ test('an empty or unpriced response never wipes yesterday\'s stored data', async
   const oddsBefore = pool.tables.oddspapi_odds.size;
   const empty = fakeFetcher({ fixturesByTournament: { 17: [], 8: [] } });
   const result = await sync(pool, empty.fetcher, { force: true });
-  assert.equal(result.fixturesStored, 0);
+  // All leagues empty is an honest failure, not a sync: yesterday's data
+  // and its sync timestamp stay exactly as they were, so the page keeps
+  // showing the real data age instead of calling stale odds fresh.
+  assert.equal(result.ran, false);
+  assert.match(result.error, /no fixtures/i);
   assert.equal(pool.tables.oddspapi_odds.size, oddsBefore);
   assert.equal(empty.calls.filter(c => c.path.endsWith('/odds-by-tournaments')).length, 0);
   const unpriced = fakeFetcher({ odds: [] });
@@ -350,4 +359,47 @@ test('the book that priced yesterday goes first, so a normal day is one odds cal
   assert.equal(result.bookmaker, 'pinnacle+30');
   assert.equal(result.bookAttempts.length, 1);
   assert.ok(!day2.calls.some(c => c.includes('sportybet')));
+});
+
+test('a league with no fixtures (404 FIXTURE_NOT_FOUND) does not abort the sync', async () => {
+  // Christmas week, 2026-12-22: OddsPapi answered /fixtures with
+  // 404 FIXTURE_NOT_FOUND for a league on its winter break, and the sync
+  // died on the first empty league instead of pricing the rest.
+  const pool = fakePool();
+  const notFound = { __error: { status: 404,
+    body: '{"error":"FIXTURE_NOT_FOUND","message":"No fixtures found for the specified criteria"}' } };
+  const { fetcher, calls } = fakeFetcher({ fixturesByTournament: { 17: notFound, 8: LL } });
+  const result = await sync(pool, fetcher);
+  assert.equal(result.ran, true, JSON.stringify(result));
+  assert.deepEqual(result.emptyLeagues, ['Premier League']);
+  assert.equal(result.fixturesStored, LL.length);
+  assert.ok(result.legsStored > 0);
+  const oddsCalls = calls.filter(c => c.path.endsWith('/odds-by-tournaments'));
+  assert.equal(oddsCalls.length, 1);
+  assert.equal(oddsCalls[0].params.tournamentIds, '8'); // only leagues with games get priced
+  // The lookahead window reaches past a thin week (Boxing Day and beyond)
+  // at the same one-request-per-league cost.
+  const fixtureCall = calls.find(c => c.path.endsWith('/fixtures'));
+  const windowDays = (Date.parse(fixtureCall.params.to) - Date.parse(fixtureCall.params.from)) / 86400000;
+  assert.equal(windowDays, 14);
+});
+
+test('every league empty fails honestly and keeps the last good sync timestamp', async () => {
+  const pool = fakePool();
+  await sync(pool, fakeFetcher().fetcher);
+  const stateBefore = JSON.parse(pool.tables.oddspapi_state.get('1').payload);
+  const oddsBefore = pool.tables.oddspapi_odds.size;
+  const notFound = { __error: { status: 404,
+    body: '{"error":"FIXTURE_NOT_FOUND","message":"No fixtures found for the specified criteria"}' } };
+  const { fetcher, calls } = fakeFetcher({ fixturesByTournament: { 17: notFound, 8: notFound } });
+  const result = await sync(pool, fetcher, { force: true });
+  assert.equal(result.ran, false);
+  assert.match(result.error, /no fixtures/i);
+  assert.match(result.error, /Premier League/);
+  assert.equal(calls.filter(c => c.path.endsWith('/odds-by-tournaments')).length, 0);
+  assert.equal(pool.tables.oddspapi_odds.size, oddsBefore);
+  const stateAfter = JSON.parse(pool.tables.oddspapi_state.get('1').payload);
+  assert.equal(stateAfter.lastSyncAt, stateBefore.lastSyncAt); // stale stays labelled stale
+  assert.match(stateAfter.lastError, /no fixtures/i);
+  assert.ok(result.requestsThisMonth > stateBefore.requestsThisMonth); // spend still counted
 });
