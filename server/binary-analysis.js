@@ -65,6 +65,11 @@ export const FADE_1M_TIERS = Object.freeze([
 ]);
 export const FADE_1M_SETUP_IDS = Object.freeze(FADE_1M_TIERS.map(t => t.id));
 export const VOL_RATIO_MIN = 1.2;   // strictly greater, as backtested
+// The Strong band, named so consumers that display the gates (the forex
+// shadow page) read the rule's own numbers instead of copying literals
+// into JSX, where they'd drift the day anyone retunes anything.
+export const STRONG_RSI_CALL = 25;  // RSI at or below: CALL
+export const STRONG_RSI_PUT = 75;   // RSI at or above: PUT
 export const MAX_PER_WINDOW = 2;
 
 // The 5-minute fade this replaces (PR #47). Its rows stay in history,
@@ -106,10 +111,10 @@ export const tierView = t => ({ ...t,
 export function tierForRsi(strength) {
   if (!Number.isFinite(strength)) return null;
   const pick = (tier, direction) => ({ ...FADE_1M_TIERS[tier - 1], direction });
-  if (strength <= 25) return pick(1, 'CALL');
+  if (strength <= STRONG_RSI_CALL) return pick(1, 'CALL');
   if (strength <= 30) return pick(2, 'CALL');
   if (strength <= 35) return pick(3, 'CALL');
-  if (strength >= 75) return pick(1, 'PUT');
+  if (strength >= STRONG_RSI_PUT) return pick(1, 'PUT');
   if (strength >= 70) return pick(2, 'PUT');
   if (strength >= 65) return pick(3, 'PUT');
   return null;

@@ -627,12 +627,19 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     console.warn('Binary signal Telegram retry failed:', error.code || 'internal');
   }
 
-  // Forex shadow runs last, on boundary pings only, after crypto has
-  // stored, sent and retried everything it owes. A slow Twelve Data feed
-  // can skip a forex window; it can never delay a crypto signal, and
-  // without a key this makes zero upstream calls. See binary-forex.js.
-  const forex = target == null ? null
-    : await runForexShadow(pool, { fetcher, now, sleep, target, apiKey: forexApiKey });
+  // Forex shadow runs last, after crypto has stored, sent and retried
+  // everything it owes. A slow Twelve Data feed can skip a forex window;
+  // it can never delay a crypto signal, and without a key this makes zero
+  // upstream calls. Crypto's 15s emission cutoff does not apply here: a
+  // scheduler ping 16–60s late is a missed boundary for crypto, but forex
+  // still checks that boundary (polling immediately if its +50s mark has
+  // passed), because a shadow verdict a few seconds late measures the
+  // same rule, while a silently dropped boundary measures nothing.
+  // runForexShadow dedupes a boundary already checked, so the late ping
+  // can never double-run or double-charge it. See binary-forex.js.
+  const forexTarget = target ?? plan.missedBoundary ?? null;
+  const forex = forexTarget == null ? null
+    : await runForexShadow(pool, { fetcher, now, sleep, target: forexTarget, apiKey: forexApiKey });
 
   const waiting = assets.filter(a => !a.signal)
     .map(a => ({ pair: a.pair, reason: a.reason || 'NO TRADE — waiting.' }));

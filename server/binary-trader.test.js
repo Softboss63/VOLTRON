@@ -588,3 +588,36 @@ test('public stats aggregate tiers without account data', async () => {
   const res=await request(app).get('/api/binary/stats');
   assert.equal(res.status,200); assert.equal(res.body.overall.winRate,60);
 });
+
+test('a missed-boundary ping still checks forex while crypto stays silent', async () => {
+  // Scheduler ping 30s late (2026-12-22 root cause): crypto's 15s cutoff
+  // correctly refuses a stale signal, but forex must still verdict that
+  // boundary instead of dropping it silently.
+  const boundary = Date.parse('2026-12-21T13:00:00Z') / 1000;
+  const candles = extend(series(-1, 12, 0.5, { boundary }), [95, 95.1]);
+  const td = symbol => ({ meta: { symbol }, status: 'ok',
+    values: Array.from({ length: 200 }, (_, i) => ({
+      datetime: new Date((boundary - 60 * (200 - i)) * 1000).toISOString()
+        .slice(0, 19).replace('T', ' '),
+      open: '1.34000', high: '1.34010', low: '1.33990', close: '1.34000' })) });
+  let forexCalls = 0;
+  const fetcher = async url => {
+    if (String(url).includes('twelvedata')) { forexCalls++;
+      const symbol = decodeURIComponent(String(url).match(/symbol=([^&]+)/)[1]);
+      return { ok: true, status: 200, json: async () => td(symbol) }; }
+    if (String(url).includes('coinbase'))
+      return coinbase({ 'BTC-USD': candles })(url);
+    throw new Error('fundamentals offline in test');
+  };
+  const pool = fakePool({ settings: { u1: { enabled: 1, frequent_tier: 1 } },
+    chats: { u1: 42 } });
+  const result = await runBinaryCycle(pool, { fetcher,
+    now: () => boundary * 1000 + 30000, sleep: async () => {},
+    telegram: noTelegram, forexApiKey: 'test-key' });
+  assert.equal(result.stored.length, 0, 'crypto does not signal stale');
+  assert.match(result.waiting[0].reason, /past the 15s cutoff/);
+  assert.equal(forexCalls, 2, 'forex still polled both pairs for the boundary');
+  assert.equal(result.forex.boundaryAt, new Date(boundary * 1000).toISOString());
+  assert.equal(result.forex.assets.length, 2);
+  assert.equal(result.forex.feedHealth.boundariesChecked, 1);
+});
