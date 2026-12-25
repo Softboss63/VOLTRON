@@ -369,6 +369,124 @@ export function ForexSection({ forex, now = Date.now() }) {
   </section>;
 }
 
+// Chart-structure shadow: levels, structure and one pre-registered
+// level-fade rule, read from the same 1-minute candles at the same
+// boundaries. Shadow only — never Telegram, never a gate on live tiers.
+export function ChartSection({ chart, now = Date.now() }) {
+  if (!chart) return null;
+  const p = chart.promotion;
+  const progress = Math.min(100, p.settled / p.needed * 100);
+  const lastAt = chart.lastBoundaryAt ? Date.parse(chart.lastBoundaryAt) : null;
+  const stale = lastAt != null && now - lastAt >= (chart.staleAfterMinutes ?? 15) * 60000;
+  const levelLine = (label, level) => level
+    ? `${label} ${num(level.price)} · ${level.touches} touch${level.touches === 1 ? '' : 'es'}${level.tested ? ' (tested)' : ''} · ${level.distanceAtr}×ATR away · last touch ${level.minutesAgo} min ago`
+    : `${label}: none in the 180-candle window`;
+  return <section aria-label="Chart structure shadow" className="binary-card forex-shadow chart-shadow">
+    <div className="binary-line">
+      <h2>Chart structure — shadow, proving itself</h2>
+      <span className="forex-state state-active">Shadow</span>
+    </div>
+    <p className="accounting-hint">
+      Voltron now reads the chart every boundary: swing highs and lows, support and resistance
+      levels clustered by touches, market structure (HH/HL/LH/LL), breaks of structure,
+      Bollinger position and VWAP deviation — all from 1-minute candles, matching the 1-minute
+      expiry. One rule is traded in shadow only: <strong>{chart.rule}</strong> Backtest before
+      launch: train 52.6% (n=310), holdout 59.1% (n=337), pooled 56.0% — that swing is a noise
+      warning, not proof, so the forward record decides. Nothing here goes to Telegram.
+    </p>
+    {lastAt == null
+      ? <p className="forex-feed-note" role="status">Awaiting the first boundary verdict. It lands with the next 5-minute boundary cycle, one reading per asset, no-trades included.</p>
+      : <p className="forex-feed-health" role="status">
+          Last boundary verdict {fxWhen(lastAt, now)} WAT{stale ? ` · ${fxAge(now - lastAt)} — readings below keep their age, nothing poses as live` : ''}
+          {chart.missedBoundaries ? ` · ${chart.missedBoundaries} boundaries missed inside the kept history` : ' · no boundaries missed in the kept history'}.
+        </p>}
+    <div className="forex-grid">
+      {(chart.assets || []).map(asset => {
+        const r = asset.reading;
+        return <article key={asset.pair}
+          className={`forex-pair ${asset.direction ? asset.direction.toLowerCase() : ''}`}
+          style={asset.direction ? { borderColor: chart.indicator.border, boxShadow: `inset 0 6px 0 ${chart.indicator.fill}` } : undefined}>
+          <div className="binary-line">
+            <strong>{asset.pair}</strong>
+            {asset.direction
+              ? <span className="binary-direction">{asset.direction} {asset.direction === 'CALL' ? '⬆' : '⬇'} · shadow</span>
+              : <span className="binary-waiting">{r ? 'NO TRADE' : 'NO READING'}</span>}
+          </div>
+          {r ? <>
+            <p className="forex-reading"><strong>{num(r.price)}</strong>
+              {` · RSI ${r.rsi} · volatility ${r.volRatio ?? '—'} · ${r.regimeLabel}`}</p>
+            <ul className="binary-reasons chart-readings">
+              <li>{levelLine('Resistance', r.resistance)}</li>
+              <li>{levelLine('Support', r.support)}</li>
+              <li>Structure {r.structure.sequence || 'unformed'} ({r.structure.bias})
+                {r.structure.bos ? ` · break of structure ${r.structure.bos}${r.structure.choch ? ' — change of character' : ''}` : ' · no break'}
+                {` · ${r.swingHighs} swing highs, ${r.swingLows} swing lows`}</li>
+              <li>Bollinger %B {r.bollinger.percentB ?? '—'} (z {r.bollinger.z ?? '—'}) · VWAP deviation {r.vwapDeviationAtr ?? '—'}×ATR</li>
+            </ul>
+            {asset.reason && <p className="accounting-hint">{plainCopy(asset.reason)}</p>}
+          </> : <p className="accounting-hint">{plainCopy(asset.reason || 'No reading this boundary.')}</p>}
+        </article>;
+      })}
+    </div>
+    {(chart.verdictHistory || []).length > 0 && <div className="forex-checks">
+      <div className="binary-line">
+        <strong>Recent boundary checks</strong>
+        <span className="binary-waiting">one verdict per asset, every 5 minutes · newest first</span>
+      </div>
+      <ul className="forex-check-list chart-check-list">
+        {chart.verdictHistory.map(check => <li key={check.boundaryAt}>
+          <span className="forex-check-time">{fxWhen(check.boundaryAt, now)}<small>WAT</small></span>
+          {check.assets.map(v => <span key={v.pair}
+            className={`forex-check-pair ${v.direction ? v.direction.toLowerCase() : v.reading ? '' : 'no-reading'}`}>
+            <strong>{v.pair}</strong>{' '}
+            {v.direction ? `${v.direction} (shadow)`
+              : v.reading ? `No trade — structure ${v.reading.structure.sequence || 'unformed'}`
+              : 'No reading'}
+          </span>)}
+        </li>)}
+      </ul>
+    </div>}
+    <div className="forex-promotion">
+      <div className="binary-line">
+        <strong>Path to Telegram</strong>
+        <span className="binary-waiting">{p.settled} of {p.needed} settled · break-even {p.breakEven}%</span>
+      </div>
+      <div className="forex-progress" role="progressbar" aria-valuenow={p.settled} aria-valuemin="0" aria-valuemax={p.needed}
+        aria-label={`${p.settled} of ${p.needed} settled chart shadow signals`}>
+        <span style={{ width: `${progress}%` }}/>
+      </div>
+      <p className="accounting-hint">
+        {chart.record.n
+          ? <>Forward record so far: <strong>{record(chart.record)}</strong>{chart.pending ? ` · ${chart.pending} pending settlement` : ''}. </>
+          : 'No settled shadow signals yet. '}
+        {p.eligible
+          ? 'The bar is cleared — this has earned a promotion decision, and that decision is yours. Nothing switched itself on.'
+          : p.criteria}
+      </p>
+      <div className="record-grid">
+        <RecordTable title="By asset (shadow)" entries={chart.byAsset}/>
+      </div>
+    </div>
+    <p className="accounting-warning">{chart.note}</p>
+    {chart.history?.length > 0 && <>
+      <div className="binary-line"><strong>Recent shadow signals</strong>
+        <span className="binary-waiting">settled on the exact expiry candle</span></div>
+      <ul className="binary-history forex-history">
+        {chart.history.map((h, i) => <li key={i}>
+          <span className="hist-asset"><strong>{h.asset}</strong> {h.direction}</span>
+          <span className="hist-tier"><span className="tier-tag">level fade</span>
+            <span className="binary-shadow">shadow</span></span>
+          <span className="hist-meta">RSI {h.rsi ?? '—'}</span>
+          <span className="hist-time">{watShort(h.window_start)} WAT</span>
+          <span className={h.result ? `hist-result binary-result ${h.result}` : 'hist-result binary-waiting'}>
+            {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result ? 'DRAW' : 'pending'}
+          </span>
+        </li>)}
+      </ul>
+    </>}
+  </section>;
+}
+
 export default function BinaryTrader() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -540,6 +658,8 @@ export default function BinaryTrader() {
 
 
       <ForexSection forex={data.forex} now={now}/>
+
+      <ChartSection chart={data.chart} now={now}/>
 
       <section aria-label="Fundamental analysis" className="binary-card binary-fundamentals">
         <div className="binary-line">

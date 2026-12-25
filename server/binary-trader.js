@@ -38,6 +38,7 @@ import { fetchTrades, subminuteReadings, confirmationFor } from './binary-submin
 import { fundamentals as loadFundamentals, assetFundamentals, newsStateFor, volatilityState } from './binary-fundamentals.js';
 import { runForexShadow, readForexState, forexClock,
   FOREX_RECOVERY_AFTER_MS } from './binary-forex.js';
+import { runChartShadow, readChartState } from './binary-chart.js';
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
 export const BINARY_ASSETS = Object.freeze([
@@ -646,6 +647,19 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   // already in the verdict history with zero upstream calls, so this costs
   // a database read on quiet minutes and only spends credits when a
   // verdict is genuinely missing.
+  // Chart-structure shadow (2026-12-25): reads levels/structure from the
+  // candles already fetched, after crypto signals are stored, sent and
+  // retried — it adds no fetch and can never delay Telegram. Shadow
+  // only: its own tables, never a recipient, never a gate on the live
+  // tiers. A missed-boundary ping still logs that boundary's verdict
+  // (entry measured at the boundary close, like forex recovery), and
+  // gaps in the verdict history are counted as missed boundaries.
+  const chartTarget = target ?? plan.missedBoundary;
+  const chart = chartTarget != null
+    ? await runChartShadow(pool, { assets: BINARY_ASSETS,
+        candlesByPair, target: chartTarget, now })
+    : null;
+
   const lastBoundary = Math.floor(now() / BOUNDARY_MS) * BOUNDARY_MS;
   const recoveryTarget = target == null && plan.missedBoundary == null
     && now() - lastBoundary > FOREX_RECOVERY_AFTER_MS
@@ -690,7 +704,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
       regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null,
       subminute: a.subminute ?? null })),
-    setups: [...FADE_1M_SETUP_IDS], assets, forex,
+    setups: [...FADE_1M_SETUP_IDS], assets, forex, chart,
     fundamentals: fundCache && { fetchedAt: fundCache.fetchedAt,
       cacheAgeSeconds: fundCache.cacheAgeSeconds ?? null,
       fearGreed: fundCache.fearGreed, sources: fundCache.sources,
@@ -718,7 +732,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   }
   return { generatedAt: new Date(now()).toISOString(), automation: { source, ...summary },
     assets, stored, settledCount, waiting, boundaryAt: summary.boundaryAt,
-    nextBoundaryAt: summary.nextBoundaryAt, enabledUsers, regimes: summary.regimes, forex };
+    nextBoundaryAt: summary.nextBoundaryAt, enabledUsers, regimes: summary.regimes, forex, chart };
 }
 
 // One tally shape for the page and the public stats, so the two can't drift.
@@ -785,6 +799,7 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
     last10: performance(settled, 10),
     previous5m: tallyRows(previous),
     forex: await readForexState(pool, { now, apiKey: forexApiKey }),
+    chart: await readChartState(pool, { now }),
     note: 'Live record of the 1-minute tiers since the rebuild, shadow signals included in the headline tallies and settled against the exact Coinbase candle that closes 60 seconds after entry. Units assume flat 1-unit stakes at 80% payout, so break-even is 55.6%. This measures spot; an OTC platform quote is a different price, and a few dozen trades can look broken or brilliant by chance alone.',
   };
 }
@@ -843,6 +858,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
     fundamentals: latest?.summary?.fundamentals || null,
     fundamentalsNote: FUNDAMENTALS_NOTE,
     forex: await readForexState(pool, { now, apiKey: forexApiKey }),
+    chart: await readChartState(pool, { now }),
     platforms: ['Pocket Option', 'Binomo'],
     history: (Array.isArray(history) ? history : []).map(h => {
       const tier = tierOf(h.setup);
@@ -899,6 +915,7 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
     waiting: summary?.waiting || [],
     telegramRetries: summary?.telegramRetries || [],
     forex: summary?.forex ? { state: summary.forex.state, stored: summary.forex.stored || [], settledCount: summary.forex.settledCount || 0 } : null,
+    chart: summary?.chart ? { state: summary.chart.state, boundaryAt: summary.chart.boundaryAt, stored: summary.chart.stored || [], settledCount: summary.chart.settledCount || 0 } : null,
     fundamentals: summary?.fundamentals || null,
     ...(note ? { note } : {}) });
   if (!claim.affectedRows) {
