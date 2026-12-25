@@ -176,3 +176,12 @@
 .forex-tiers { display:grid; gap:6px; margin:10px 0; }
 .forex-tier-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
 .forex-tier-row small { color:var(--muted,#5b6b72); }
+
+/* Chart-structure shadow: violet identity, same card system as forex. */
+.chart-shadow .forex-state.state-active { background:#ede9fe; border-color:#c4b5fd; color:#5b21b6; }
+.chart-readings { margin-top:10px; }
+.chart-check-list li { grid-template-columns:96px 1fr 1fr 1fr 1fr; }
+@media (max-width: 640px) {
+  .chart-check-list li { grid-template-columns:76px 1fr 1fr; }
+  .chart-shadow .binary-line { flex-wrap:wrap; }
+}
