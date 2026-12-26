@@ -250,6 +250,8 @@ function fakePool({ pending = [], history = [], settled = [], runs = [],
         return [{ affectedRows: 1 }];
       }
       if (sql.includes('FROM binary_automation_runs')) return [state.runs.slice(0, 1)];
+      if (sql.includes('shadow = 0')) return [settled.filter(r => !Number(r.shadow))];
+      if (sql.includes('FROM binary_adaptation_events')) return [[]];
       if (sql.includes('setup IS NOT NULL AND result IS NOT NULL')) return [settled];
       if (sql.includes('FROM binary_signals WHERE setup IS NOT NULL')) return [history];
       return [{ affectedRows: 1 }];
@@ -454,7 +456,9 @@ test('page polls read only; live stats are 1-minute tiers, 5-minute fade separat
     assert.match(res.body.honesty.combined, /592 signals a day/);
     assert.match(res.body.honesty.otc, /0\.1 ATR haircut takes Tier 1 from 57\.6% to 54\.8%/);
     assert.equal(res.body.assets[0].regime.label, 'Swing / range');
-    assert.ok(!('adaptation' in res.body));
+    assert.equal(res.body.adaptation.mode, 'normal',
+      'two-loss adaptation state is visible, never silent');
+    assert.match(res.body.adaptation.rule, /two consecutive settled delivered losses/i);
   }
   assert.deepEqual(pool.state.writes, [], 'polls must not write signals, runs or settings');
   assert.equal((await readBinaryState(pool, { now: () => B * 1000 })).droppedAssets.length, 5);
@@ -665,4 +669,34 @@ test('an early ping returns after crypto; forex runs in the background', async (
   assert.equal(forexCalls, 2, 'both pairs still polled in the background');
   assert.equal(forex.assets.length, 2, 'the verdict still lands');
   assert.equal(forex.feedHealth.boundariesChecked, 1);
+});
+
+
+test('two delivered losses put the next boundary into protection: weaker tiers shadow-log', async () => {
+  const settled = [0, 1].map(i => ({
+    id: 100 + i, asset: i ? 'ETH/USD' : 'SOL/USD', direction: 'PUT',
+    result: 'lost', setup: 'fade-1m-t3', tier: 3, shadow: 0, regime: 'range',
+    rsi: 70, vol_ratio: 1.5, entry_price: 100, exit_price: 101,
+    window_start: new Date((B - 600 + i * 300) * 1000),
+    expires_at: new Date((B - 540 + i * 300) * 1000) }));
+  let clock = B * 1000 - 5000;
+  const sent = [];
+  const pool = fakePool({ settled,
+    settings: { u1: { enabled: 1, frequent_tier: 1 } }, chats: { u1: 42 } });
+  const result = await runBinaryCycle(pool, {
+    fetcher: coinbase({ 'BTC-USD': tier1(), 'ETH-USD': tier3() }),
+    now: () => clock, sleep: async ms => { clock += ms; },
+    telegram: { send: async (id, text) => sent.push([id, text]) },
+    source: 'trigger' });
+  assert.equal(result.adaptation.mode, 'protection');
+  assert.deepEqual(result.adaptation.cooldownCombos.sort(),
+    ['ETH/USD|PUT', 'SOL/USD|PUT']);
+  const frequent = result.stored.find(x => x.tier === 3);
+  assert.ok(frequent, 'Frequent signal is stored, not dropped');
+  assert.equal(frequent.shadow, true, 'Frequent is not delivered in protection');
+  assert.equal(frequent.telegramSent, 0);
+  assert.ok(frequent.adaptationBlocked.length > 0, 'block reason is recorded');
+  assert.ok(sent.length <= 1, 'at most one delivered signal in protection');
+  assert.ok(pool.state.writes.some(w => w.includes('binary_adaptation_events')),
+    'episode written to the learning ledger');
 });
