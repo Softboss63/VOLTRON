@@ -159,6 +159,47 @@ function ForexClock({ forex, now }) {
       : null}
   </p>;
 }
+// Two-loss adaptation (core instruction): the state is always visible —
+// normal with the current chain count, or protection with its trigger,
+// what changed, and the exit condition. Absence here would read as the
+// instruction having been dropped again.
+export function AdaptationSection({ adaptation, now = Date.now() }) {
+  if (!adaptation) return null;
+  const active = adaptation.mode === 'protection';
+  const ep = adaptation.activeEpisode;
+  const replay = adaptation.replay;
+  return <section aria-label="Two-loss adaptation" className="binary-card adaptation">
+    <div className="binary-line">
+      <h2>Two-loss adaptation</h2>
+      <span className={`forex-state ${active ? 'state-rollover' : 'state-active'}`}>
+        {active ? 'PROTECTION — Strong only' : 'Normal feed'}
+      </span>
+    </div>
+    {active && ep ? <>
+      <p role="status"><strong>Protection since {watShort(ep.triggeredAt)} WAT</strong>
+        {' '}({fxAge(now - Date.parse(ep.triggeredAt))}) after two consecutive delivered losses
+        {ep.triggerCombos?.length ? <> on {ep.triggerCombos.join(', ').replaceAll('|', ' ')}</> : null}.
+        Standard and Frequent are shadow-logged, not delivered; only Strong signals that pass the
+        chart-structure reading go out, at most one per boundary, and the trigger combinations are cooled down.</p>
+      <p className="accounting-hint">Exit: {adaptation.exitCondition}
+        {' '}Protection record so far: {ep.protectionDelivered.won}W–{ep.protectionDelivered.lost}L
+        {ep.protectionDelivered.draws ? `–${ep.protectionDelivered.draws}D` : ''} delivered.</p>
+    </> : <p role="status">Consecutive delivered losses: <strong>{adaptation.consecutiveDeliveredLosses} of {adaptation.triggerLossesNeeded}</strong>.
+      At two, delivery automatically drops to Strong only under a tighter chart-structure reading —
+      the feed that produced the losses never continues unchanged. A draw breaks the chain.</p>}
+    <p className="accounting-hint">{adaptation.honestLimit}</p>
+    {replay?.baseline?.delivered > 0 && <p className="accounting-hint">
+      Replay over the delivered record: baseline {replay.baseline.delivered} delivered,
+      longest loss chain {replay.baseline.maxChain}, {units(replay.baseline.units)} units;
+      with protection {replay.adapted.delivered} delivered ({replay.frequencyCost}% fewer),
+      longest chain {replay.adapted.maxChain}, {units(replay.adapted.units)} units,
+      across {replay.adapted.episodes} episodes. {replay.note}</p>}
+    <p className="accounting-hint">{adaptation.episodeCount} adaptation episode{adaptation.episodeCount === 1 ? '' : 's'} on record;
+      every trigger, its market context, settlement check and outcome is kept in the learning ledger,
+      and technique records are shrunk toward baseline so two trades can never promote or demote anything.</p>
+  </section>;
+}
+
 export function ForexSection({ forex, now = Date.now() }) {
   if (!forex) return null;
   const stateLabel = { 'awaiting-feed': 'Awaiting data feed', closed: 'Market closed',
@@ -656,6 +697,8 @@ export default function BinaryTrader() {
         </article>)}
       </div>
 
+
+      <AdaptationSection adaptation={data.adaptation} now={now}/>
 
       <ForexSection forex={data.forex} now={now}/>
 

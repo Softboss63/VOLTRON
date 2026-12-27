@@ -151,3 +151,30 @@ test('polish regressions: a loss is never tier green, and the stake caption name
   assert.doesNotMatch(plainCopy('off (SPORTYBET_AUTOMATION), pinnacle+30 odds, p=0.93, 3197 minutes ago'),
     /SPORTYBET|pinnacle\+30|p=|3197/);
 });
+
+test('two-loss adaptation card renders normal and protection states', async t => {
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null } });
+  t.after(() => vite.close());
+  const { AdaptationSection } = await vite.ssrLoadModule('/src/BinaryTrader.jsx');
+  const base = { consecutiveDeliveredLosses: 1, triggerLossesNeeded: 2,
+    episodeCount: 3, exitCondition: 'First delivered win in protection, or 6 hours.',
+    honestLimit: 'This cannot guarantee a second loss never follows a first.',
+    replay: { baseline: { delivered: 340, maxChain: 7, units: 11 },
+      adapted: { delivered: 300, maxChain: 4, units: 14, episodes: 40 },
+      frequencyCost: 11.8, note: 'BOS gate measured forward.' } };
+  const normal = renderToStaticMarkup(createElement(AdaptationSection,
+    { adaptation: { ...base, mode: 'normal', activeEpisode: null } }));
+  assert.match(normal, /Two-loss adaptation/);
+  assert.match(normal, /1 of 2/);
+  assert.match(normal, /longest loss chain 7/);
+  const protection = renderToStaticMarkup(createElement(AdaptationSection,
+    { adaptation: { ...base, mode: 'protection',
+      activeEpisode: { triggeredAt: '2026-12-26T15:00:00Z',
+        triggerCombos: ['BTC/USD|CALL'],
+        protectionDelivered: { won: 0, lost: 1, draws: 0 } } },
+      now: Date.parse('2026-12-26T16:00:00Z') }));
+  assert.match(protection, /PROTECTION — Strong only/);
+  assert.match(protection, /BTC\/USD CALL/);
+  assert.match(protection, /shadow-logged, not delivered/);
+  assert.doesNotMatch(protection, /NaN|undefined/);
+});
