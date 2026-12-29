@@ -884,6 +884,13 @@ export function promotionState(record) {
 export const tierOfSetup = setup =>
   setup === 'forex-fade-1m-t2' ? 2 : setup === 'forex-fade-1m-t3' ? 3 : 1;
 
+export async function loadForexSettledRows(pool) {
+  await createForexTables(pool);
+  return rowsOf(await pool.execute(
+    `SELECT asset, direction, result, setup, rollover, delivered, expires_at
+     FROM binary_forex_signals WHERE result IS NOT NULL ORDER BY expires_at DESC`));
+}
+
 export async function readForexState(pool, { now = Date.now,
     apiKey = process.env.TWELVEDATA_API_KEY } = {}) {
   const clock = forexClock(now());

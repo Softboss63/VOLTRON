@@ -178,3 +178,32 @@ test('two-loss adaptation card renders normal and protection states', async t =>
   assert.match(protection, /shadow-logged, not delivered/);
   assert.doesNotMatch(protection, /NaN|undefined/);
 });
+
+
+test('daily profit and loss section renders segments without dashes in its copy', async t => {
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null } });
+  t.after(() => vite.close());
+  const { DailySection } = await vite.ssrLoadModule('/src/BinaryTrader.jsx');
+  const tally = { won: 2, lost: 1, draws: 0, n: 3, winRate: 66.7,
+    grossProfitUnits: 1.6, grossLossUnits: 1, profitFactor: 1.6, netUnits: 0.6, units: 0.6,
+    tiers: { strong: { won: 2, lost: 0, draws: 0, n: 2, winRate: 100,
+        grossProfitUnits: 1.6, grossLossUnits: 0, profitFactor: null, netUnits: 1.6, units: 1.6 },
+      standard: { won: 0, lost: 1, draws: 0, n: 1, winRate: 0,
+        grossProfitUnits: 0, grossLossUnits: 1, profitFactor: 0, netUnits: -1, units: -1 },
+      frequent: { won: 0, lost: 0, draws: 0, n: 0, winRate: null,
+        grossProfitUnits: 0, grossLossUnits: 0, profitFactor: null, netUnits: 0, units: 0 } } };
+  const daily = { definition: 'Profit factor means gross profit units divided by gross loss units.',
+    period: { from: '2026-12-22', to: '2026-12-29', days: 8 },
+    days: [{ date: '2026-12-29', combinedDelivered: tally }],
+    totals: { combinedDelivered: tally } };
+  const html = renderToStaticMarkup(createElement(DailySection, { daily }));
+  assert.match(html, /Daily profit and loss/);
+  assert.match(html, /Combined delivered/);
+  assert.match(html, /Crypto delivered/);
+  assert.match(html, /Forex shadow/);
+  assert.match(html, /Profit factor/);
+  assert.match(html, /plus 0\.60/);
+  assert.match(html, /minus 1\.00/);
+  assert.doesNotMatch(html.replace(/<[^>]+>/g, ' '), /[-\u2010-\u2015]/);
+  assert.doesNotMatch(html, /NaN|undefined/);
+});

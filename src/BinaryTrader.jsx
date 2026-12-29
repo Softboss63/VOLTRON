@@ -165,6 +165,86 @@ function ForexClock({ forex, now }) {
 // normal with the current chain count, or protection with its trigger,
 // what changed, and the exit condition. Absence here would read as the
 // instruction having been dropped again.
+
+const dailySegments = [
+  ['combinedDelivered', 'Combined delivered'],
+  ['cryptoDelivered', 'Crypto delivered'],
+  ['cryptoShadow', 'Crypto shadow'],
+  ['forexDelivered', 'Forex delivered'],
+  ['forexShadow', 'Forex shadow'],
+];
+const dailyDate = value => new Intl.DateTimeFormat('en-GB',
+  { timeZone: 'UTC', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
+  .format(new Date(`${value}T12:00:00Z`));
+const dailyUnits = value => {
+  const n = Number(value || 0);
+  if (n < 0) return `minus ${Math.abs(n).toFixed(2)}`;
+  if (n > 0) return `plus ${n.toFixed(2)}`;
+  return '0.00';
+};
+const dailyFactor = t => t.profitFactor == null
+  ? (t.grossProfitUnits > 0 ? 'no losses' : 'not applicable')
+  : t.profitFactor.toFixed(3);
+
+export function DailySection({ daily }) {
+  const [segment, setSegment] = useState('combinedDelivered');
+  if (!daily?.days?.length) return null;
+  const total = daily.totals?.[segment];
+  const label = dailySegments.find(([key]) => key === segment)?.[1] || segment;
+  const row = (day, t, heading) => <tr key={day}>
+    <th scope="row">{heading}</th>
+    <td className="num">{t.won}</td><td className="num">{t.lost}</td>
+    <td className="num">{t.draws}</td>
+    <td className="num">{t.winRate == null ? 'none settled' : pct(t.winRate)}</td>
+    <td className="num">{t.grossProfitUnits.toFixed(2)}</td>
+    <td className="num">{t.grossLossUnits.toFixed(2)}</td>
+    <td className="num">{dailyFactor(t)}</td>
+    <td className={`num ${t.netUnits > 0 ? 'net-up' : t.netUnits < 0 ? 'net-down' : ''}`}>{dailyUnits(t.netUnits)}</td>
+  </tr>;
+  return <section aria-label="Daily profit and loss" className="binary-card daily-breakdown">
+    <div className="binary-line">
+      <h2>Daily profit and loss</h2>
+      <span className="binary-waiting">Lagos calendar days by settlement time</span>
+    </div>
+    <p className="accounting-hint">{daily.definition} This is the paper record at a flat
+      stake of 1 unit per signal and 80 percent payout. It is not your account result.</p>
+    <div className="daily-segment-buttons" role="group" aria-label="Choose daily segment">
+      {dailySegments.map(([key, text]) => <button key={key} type="button"
+        aria-pressed={segment === key} onClick={() => setSegment(key)}>{text}</button>)}
+    </div>
+    <div className="record-table-wrap daily-table-wrap">
+      <h3>{label} from {dailyDate(daily.period.from)} to {dailyDate(daily.period.to)}</h3>
+      <table className="record-table daily-table">
+        <thead><tr><th scope="col">Day</th><th scope="col" className="num">Won</th>
+          <th scope="col" className="num">Lost</th><th scope="col" className="num">Draws</th>
+          <th scope="col" className="num">Win rate</th>
+          <th scope="col" className="num">Gross profit units</th>
+          <th scope="col" className="num">Gross loss units</th>
+          <th scope="col" className="num">Profit factor</th>
+          <th scope="col" className="num">Net units</th></tr></thead>
+        <tbody>{daily.days.map(day => row(day.date, day[segment], dailyDate(day.date)))}</tbody>
+        {total && <tfoot>{row('total', total, 'Period total')}</tfoot>}
+      </table>
+    </div>
+    {total?.tiers && <div className="record-table-wrap daily-table-wrap">
+      <h3>{label} tier split for the period</h3>
+      <table className="record-table daily-table">
+        <thead><tr><th scope="col">Tier</th><th scope="col" className="num">Won</th>
+          <th scope="col" className="num">Lost</th><th scope="col" className="num">Draws</th>
+          <th scope="col" className="num">Win rate</th>
+          <th scope="col" className="num">Gross profit units</th>
+          <th scope="col" className="num">Gross loss units</th>
+          <th scope="col" className="num">Profit factor</th>
+          <th scope="col" className="num">Net units</th></tr></thead>
+        <tbody>{[['strong', 'Strong'], ['standard', 'Standard'], ['frequent', 'Frequent']]
+          .map(([key, text]) => row(key, total.tiers[key], text))}</tbody>
+      </table>
+    </div>}
+    <p className="accounting-hint">Forex delivered starts on 29 Dec 2026. Earlier forex
+      signals remain in forex shadow. Rollover signals stay out of every daily total.</p>
+  </section>;
+}
+
 export function AdaptationSection({ adaptation, now = Date.now() }) {
   if (!adaptation) return null;
   const active = adaptation.mode === 'protection';
@@ -714,6 +794,8 @@ export default function BinaryTrader() {
 
 
       <AdaptationSection adaptation={data.adaptation} now={now}/>
+
+      <DailySection daily={data.daily}/>
 
       <ForexSection forex={data.forex} now={now}/>
 

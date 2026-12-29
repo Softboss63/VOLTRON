@@ -587,6 +587,10 @@ test('public stats aggregate tiers without account data', async () => {
   assert.equal(s.tiers[0].name,'Strong'); assert.equal(s.tiers[0].live.winRate,66.7);
   assert.equal(s.byConfirmation['no-data'].n,1);
   assert.equal(s.previous5m.n,1); assert.equal(s.last10.trades,6);
+  assert.equal(s.daily.days.length,8);
+  assert.equal(s.daily.totals.cryptoDelivered.won,2);
+  assert.equal(s.daily.totals.cryptoDelivered.profitFactor,1.6);
+  assert.equal(s.daily.reconciliation.cryptoDelivered.allTime.won,s.delivered.won);
   assert.equal(JSON.stringify(s).includes('telegram'),false);
   const app=express(); app.use('/api/binary',binaryCycleRouter({pool}));
   const res=await request(app).get('/api/binary/stats');
