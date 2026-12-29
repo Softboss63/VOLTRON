@@ -417,6 +417,25 @@ export async function loadAdaptationState(pool, nowMs = Date.now()) {
      ORDER BY expires_at ASC, window_start ASC, asset ASC, id ASC`,
     [...FADE_1M_SETUP_IDS]);
   const delivered = Array.isArray(rows) ? rows : [];
+  // Forex delivered losses count in the same chain (Franklin approved
+  // forex Telegram delivery 2026-12-29; the two-loss core instruction
+  // covers every delivered feed, not crypto alone). Ids are namespaced
+  // so trigger keys can never collide with crypto rows. Tables may not
+  // exist before the first forex cycle — that is an empty record, not
+  // an adaptation failure.
+  try {
+    const [fxRows] = await pool.execute(
+      `SELECT id, asset, direction, result, setup, rsi, vol_ratio,
+              window_start, expires_at, entry_price, exit_price,
+              delivery_age_seconds AS entry_delay_seconds
+       FROM binary_forex_signals
+       WHERE delivered = 1 AND result IS NOT NULL AND rollover = 0
+       ORDER BY expires_at ASC, window_start ASC, asset ASC, id ASC`);
+    for (const row of Array.isArray(fxRows) ? fxRows : [])
+      delivered.push({ ...row, id: `fx-${row.id}`,
+        tier: row.setup === 'forex-fade-1m-t2' ? 2
+          : row.setup === 'forex-fade-1m-t3' ? 3 : 1 });
+  } catch { /* forex tables arrive with the first forex cycle */ }
   return { state: deriveAdaptationState(delivered, nowMs), delivered };
 }
 
@@ -784,7 +803,32 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   let forex = null;
   if (forexTarget != null) {
     const forexWork = runForexShadow(pool,
-      { fetcher, now, sleep, target: forexTarget, apiKey: forexApiKey })
+      { fetcher, now, sleep, target: forexTarget, apiKey: forexApiKey,
+        protection: adaptation ? { mode: adaptation.mode,
+          cooldownCombos: adaptation.cooldownCombos,
+          alreadyDeliveredThisBoundary:
+            stored.filter(x => x.telegramSent > 0).length } : null,
+        // Behind Franklin's existing switch only: binaryRecipients is
+        // the same gate crypto uses (enabled + linked chat + Frequent
+        // toggle for Tier 3). Off means zero chats and shadow logging.
+        deliver: async signal => {
+          const chats = await recipients(signal.tier);
+          if (!chats.length) return { sent: 0, attempted: 0 };
+          if (!telegram) return { sent: 0, attempted: chats.length,
+            note: 'Telegram bot is not configured in this environment' };
+          const { formatForexSignalMessage } = await import('./telegram.js');
+          let sent = 0;
+          for (const chatId of chats) {
+            try {
+              await telegram.send(chatId, formatForexSignalMessage(signal));
+              sent++;
+            } catch (error) {
+              console.warn('Forex Telegram drop failed:',
+                error.code || 'internal');
+            }
+          }
+          return { sent, attempted: chats.length };
+        } })
       .catch(error => {
         console.warn('Forex shadow check failed:', error.code || error.message || 'internal');
         return null;

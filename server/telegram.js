@@ -204,3 +204,23 @@ export function formatBinarySignalMessage({ pair, price, signal, regime, fundame
     'Pocket Option / Binomo: open the pair, set 1-minute expiry (2 minutes measured better for every tier, if your payout there is similar), and decide for yourself. OTC quotes can differ enough from spot to erase a 1-minute edge, binary trades can lose the full stake, and no trade is placed for you.',
   ].filter(Boolean).join('\n');
 }
+
+// Forex Telegram line (Franklin approved delivery 2026-12-29). Short and
+// actionable: pair, direction, tier colour, RSI, the pair-and-tier
+// measured rate with its below-break-even warning in plain sight, and an
+// enter-by rule — the signal is already ~35-45s old when it lands, and
+// entering a minute late measured 50.5-52.5% pooled, so late is skip.
+// Sessions are never displayed.
+export function formatForexSignalMessage({ pair, direction, tier, tierName,
+    indicator, rsi, price, measured, belowBreakEven, ageSeconds }) {
+  const call = direction === 'CALL';
+  const emoji = indicator?.emoji || (tier === 1 ? '\u{1F7E2}' : tier === 2 ? '\u{1F7E2}\u{1F7E1}' : '\u{1F7E1}');
+  const breakEvenPayout = measured?.winRate
+    ? Math.ceil((100 / measured.winRate - 1) * 100) : null;
+  return [
+    `${emoji} <b>${escapeTelegramHtml(pair)} ${escapeTelegramHtml(direction)}</b> ${call ? '\u2B06\uFE0F' : '\u2B07\uFE0F'} \u00B7 Tier ${tier} ${escapeTelegramHtml(tierName)} \u00B7 RSI ${rsi} \u00B7 1 min`,
+    `Measured: <b>${measured.winRate}%</b> over ${Number(measured.n).toLocaleString('en-US')} backtested trades (holdout ${measured.holdout}%)${belowBreakEven ? ` \u2014 <b>below the 55.6% break-even at 80% payout</b>; needs about ${breakEvenPayout}%+ payout on this pair to break even` : ' \u2014 above the 55.6% break-even at 80% payout'}.`,
+    price != null ? `Reference ${escapeTelegramHtml(price)} at the boundary close. ` : '',
+    `<b>Enter within ~15 seconds or skip it</b> \u2014 this signal is ${ageSeconds}s old; a minute-late entry measured 50.5-52.5%. Set 1-minute expiry. Spot quote: a Pocket Option OTC price can differ enough to flip this. No trade is placed for you.`,
+  ].filter(Boolean).join('\n');
+}

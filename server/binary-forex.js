@@ -99,6 +99,23 @@ export const FOREX_PAIRS = Object.freeze([
       tierMeasured(51.3, 1280, 52.4, 49.8, 5.89),
     ]),
     measured: tierMeasured(54.6, 780, 52.3, 57.1, 3.54) }),
+  // EUR/GBP added 2026-12-29 at Franklin's order for more frequent forex
+  // predictions. Same rule, no tuning: full-day it was the only extra pair
+  // above break-even (57.6/54.5/56.4, pooled 56.1), but the free Twelve
+  // Data tier cannot carry a third full-day pair (864 > 800 credits), so
+  // it is polled only while its home market is open (108 credits/day) and
+  // its labels are that window's own measured cells: pooled 56.8%
+  // (n=920, train 57.3, holdout 56.2), about 4.3 more signals a trading
+  // day. Median 1-minute move is only ~0.3 pips — the worst quote-flip
+  // risk of the three pairs, stated wherever it shows.
+  Object.freeze({ pair: 'EUR/GBP', symbol: 'EUR/GBP', digits: 5,
+    typicalMovePips: 0.3, pollWindow: 'london',
+    tiers: Object.freeze([
+      tierMeasured(57.8, 187, 54.6, 61.1, 0.86),
+      tierMeasured(57.2, 276, 58.9, 55.1, 1.33),
+      tierMeasured(56.2, 457, 57.4, 54.7, 2.15),
+    ]),
+    measured: tierMeasured(57.8, 187, 54.6, 61.1, 0.86) }),
 ]);
 export const FOREX_SETUP = 'forex-fade-1m-t1'; // legacy rows; tiers carry their own setup ids
 export const FOREX_PROMOTION_SETTLED = 200;
@@ -119,7 +136,7 @@ export const FOREX_VERDICT_HISTORY = 12;
 // with its age beats an empty card every time.
 export const FOREX_STALE_AFTER_MINUTES = 15;
 // The sample behind every label on the page, in one place.
-export const FOREX_SAMPLE_NOTE = 'January to 13 November 2026, about 323,000 1-minute candles a pair over 226 trading days, the exact shipped tiered rule, no threshold tuning, rollover excluded, GBP/USD New York-only suppressed at every tier (that cell won 36.4% at Strong, 50.0% at Standard, 44.5% at Frequent). Pooled by tier: Strong 54.7% (n=1,359; holdout 58.0%), Standard 51.7% (n=1,496; holdout 50.7%), Frequent 52.6% (n=2,255; holdout 51.6%). Every tier is below the 55.6% break-even on the full sample; the forward shadow record, tracked per tier, decides what any of them is worth.';
+export const FOREX_SAMPLE_NOTE = 'January to 13 November 2026, about 323,000 1-minute candles a pair over 226 trading days, the exact shipped tiered rule, no threshold tuning, rollover excluded, GBP/USD New York-only suppressed at every tier (that cell won 36.4% at Strong, 50.0% at Standard, 44.5% at Frequent). GBP/USD+USD/JPY pooled by tier: Strong 54.7% (n=1,359; holdout 58.0%), Standard 51.7% (n=1,496; holdout 50.7%), Frequent 52.6% (n=2,255; holdout 51.6%) — every tier below the 55.6% break-even on the full sample. EUR/GBP, polled only in its home-market hours since 2026-12-29, measured 56.8% pooled in that window (n=920; train 57.3%, holdout 56.2%). Franklin approved Telegram delivery on 2026-12-29 knowing the forward record was 45-45 (50%), below break-even; delivery is behind his on/off switch, stale signals are never sent, and the forward record keeps deciding what any tier is worth.';
 // Expected frequency, summed from the measured per-trading-day constants
 // above rather than restated by hand.
 export const FOREX_EXPECTED = Object.freeze((() => {
@@ -127,7 +144,7 @@ export const FOREX_EXPECTED = Object.freeze((() => {
     .reduce((sum, p) => sum + p.tiers.reduce((a, t) => a + t.perDay, 0), 0)
     .toFixed(1));
   return { perTradingDay, boundariesPerTradingDay: 288,
-    note: `Built like the crypto tiers: Strong, Standard and Frequent, colour-coded, every tier labelled with its own measured rate. Over the full January\u2013November sample the three tiers together averaged about ${perTradingDay} counted predictions a trading day across both pairs (Strong about 6.2, Standard about 6.9, Frequent about 10.4), out of 288 five-minute boundaries. Every tier sits below the 55.6% break-even on the full sample and says so on its card; Strong\'s recent holdout is the only cell above it. Frequency with honest labels, not frequency dressed as quality.` };
+    note: `Built like the crypto tiers: Strong, Standard and Frequent, colour-coded, every tier labelled with its own measured rate. Over the full January-November sample the three tiers together averaged about ${perTradingDay} counted predictions a trading day across GBP/USD and USD/JPY all day plus EUR/GBP in its home-market hours, out of 288 five-minute boundaries. GBP/USD and USD/JPY tiers sit below the 55.6% break-even on the full sample and say so on their cards; EUR/GBP window cells sit above it. Delivered to Telegram only while Franklin's switch is on and only when still fresh enough to enter - stale or recovered signals are shadow-logged, never sent. Frequency with honest labels, not frequency dressed as quality.` };
 })());
 // What didn't earn a place, kept beside the engine so the page shows the
 // exact measured numbers instead of a paraphrase.
@@ -137,9 +154,11 @@ export const FOREX_REJECTED = Object.freeze([
   { pair: 'XAU/USD', reason: 'Gold won 50.6% at Strong and 45.5% in holdout on the original August–November window, and it wasn\'t retested — it doesn\'t ship at any tier.' },
   { pair: 'Relaxed volatility gate', reason: 'Dropping the ATR gate to 1.0 in London/overlap hours for Standard and Frequent was tested on the full sample: 36.3 signals a day at 52.2% against 23.5 a day at 52.9% with the gate kept. Frequency bought by dilution, so the gate stays at 1.2 for every tier.' },
   { pair: 'Book candlestick/chart patterns', reason: 'Fourteen families from Franklin\'s two trading books (engulfing, pin bar, doji, stars, harami, tweezers, inside-bar forms, range/compression breakouts and more) were pre-registered and tested at 1-minute expiry. All fourteen rejected: the best, doji reversal, won 51.5% in holdout (n=14,545) against the 55.6% break-even. Both books warn against exactly this timeframe, and no book setup ships.' },
+  { pair: 'Every-minute evaluation', reason: 'Measured 2026-12-22: about 5x frequency (GBP/USD 53.8/day, USD/JPY 68.3/day) at 51.7-52.6% pooled — dilution toward a coin flip, consecutive signals highly correlated, and 2,880 Twelve Data credits a day against the 800 free cap. Frequency comes from more pairs, not weaker rules.' },
+  { pair: 'Late entry / next-minute framing', reason: 'Measured 2026-12-29: entering 60 seconds after the boundary close collapses the snapback (GBP/USD 50.5%, EUR/GBP 51.1% pooled; USD/JPY 52.5%). At about 30-40 seconds late the rates roughly hold, so delivery is capped at a 45-second signal age and anything older is shadow-logged, never sent.' },
   { pair: 'Eight new setups', reason: 'Trend pullbacks, Asian range fades, Bollinger fades, hour sweeps and breakouts, momentum bursts, EMA-distance fades, liquid-hour EUR/AUD and every-minute Strong were pre-registered and tested on January–November. All ten primary cells failed holdout, most with four-figure samples. Frequency was easy — some print over a hundred signals a day — they just lose.' },
 ]);
-export const FOREX_OTC_NOTE = 'A typical 1-minute move on these signals is 0.8 pips for GBP/USD and 1.3 pips for USD/JPY. A Pocket Option or Binomo quote only needs to differ from spot by a fraction of a pip to flip a large share of outcomes, and a generated OTC price may not contain the 5-minute-boundary snapback at all. That quote gap is exactly why forex proves itself in shadow first.';
+export const FOREX_OTC_NOTE = 'A typical 1-minute move on these signals is 0.8 pips for GBP/USD, 1.3 pips for USD/JPY and only about 0.3 pips for EUR/GBP. A Pocket Option or Binomo quote only needs to differ from spot by a fraction of a pip to flip a large share of outcomes, and a generated OTC price may not contain the 5-minute-boundary snapback at all. That quote gap is exactly why forex proves itself in shadow first.';
 
 // --- The market clock -----------------------------------------------------
 // All UTC, as backtested. The week closes Friday 22:00 and reopens Sunday
@@ -244,9 +263,9 @@ export function evaluateForex(pair, candles, boundarySec) {
   const below = m.winRate < BREAK_EVEN * 100;
   return { ...common, reason: null, sessionTier, measured: m, signal: {
     direction: signal.direction, setup: tierDef.setup,
-    setupName: `Forex fade 1-minute · Tier ${tierDef.tier} ${tierDef.name} (shadow)`,
+    setupName: `Forex fade 1-minute · Tier ${tierDef.tier} ${tierDef.name}`,
     tier: tierDef.tier, tierName: tierDef.name, indicator: tierDef.indicator,
-    confidencePercent: m.winRate, measured: m, shadow: true,
+    confidencePercent: m.winRate, measured: m, shadow: false,
     belowBreakEven: below,
     rollover: clock.rollover, session: common.session,
     sessionLabel: clock.sessionLabel, sessions: sessions.active,
@@ -256,11 +275,11 @@ export function evaluateForex(pair, candles, boundarySec) {
     regimeDirection: signal.regimeDirection,
     reasons: [
       `Tier ${tierDef.tier} ${tierDef.name} (${tierDef.rsiLabel}): RSI(14) ${base.rsi} into the 5-minute close, with volatility expanding (ATR14/ATR60 = ${base.volRatio} > 1.2)`,
-      `${pair.pair} ${tierDef.name}'s own measured rate over the full January–November sample: ${m.winRate}% over ${m.n} backtested trades (January–10 July ${m.train}%, recent holdout ${m.holdout}%), not crypto's label.${below ? ' That is below the 55.6% break-even at an 80% payout — labelled plainly, the way crypto\'s Frequent tier is, so frequency never dresses as quality.' : ''} The forward shadow record for this tier decides what it is worth`,
+      `${pair.pair} ${tierDef.name}'s own measured rate over the full January–November sample: ${m.winRate}% over ${m.n} backtested trades (January–10 July ${m.train}%, recent holdout ${m.holdout}%), not crypto's label.${below ? ' That is below the 55.6% break-even at an 80% payout — labelled plainly, the way crypto\'s Frequent tier is, so frequency never dresses as quality.' : ''} 'The forward record for this tier decides what it is worth`,
       'Market timing is handled inside the engine and never displayed; the label above is the pair-and-tier rate either way.',
       clock.rollover
-        ? 'Daily rollover (22:00–24:00 UTC): spreads widen and bid quotes jump in ways an OTC quote won\'t reproduce, so this candidate is logged under a pre-registered flag and kept out of the forward record'
-        : 'Shadow signal: shown here, never sent to Telegram. Promotion is per tier and never automatic: a tier would need 200 settled forward signals above break-even, and then Franklin\'s decision',
+        ? 'Daily rollover (22:00–24:00 UTC): spreads widen and bid quotes jump in ways an OTC quote won\'t reproduce, so this candidate is logged under a pre-registered flag, kept out of the forward record and never sent'
+        : 'Delivered to Telegram only while Franklin\'s switch is on and only if still fresh enough to enter (45-second age cap); stale, recovered or protection-blocked signals are shadow-logged with the reason, never sent late. Franklin approved delivery on 2026-12-29 knowing the forward record was below break-even.',
     ],
   } };
 }
@@ -282,6 +301,13 @@ export const FOREX_SIGNAL_COLUMNS = Object.freeze({
   setup: "setup VARCHAR(48) NOT NULL DEFAULT 'forex-fade-1m-strong'",
   sessions: 'sessions JSON DEFAULT NULL',
   session_tier: 'session_tier VARCHAR(16) DEFAULT NULL',
+  // Delivery audit (2026-12-29): whether this signal actually reached
+  // Telegram, how many chats, at what signal age, and why not if it
+  // didn't. Delivered rows feed the two-loss chain like crypto's.
+  delivered: 'delivered BOOLEAN NOT NULL DEFAULT FALSE',
+  telegram_sent: 'telegram_sent INT NOT NULL DEFAULT 0',
+  delivery_age_seconds: 'delivery_age_seconds INT DEFAULT NULL',
+  delivery_note: 'delivery_note VARCHAR(255) DEFAULT NULL',
 });
 export async function migrateForexTables(db) {
   const columns = rowsOf(await db.execute(
@@ -328,6 +354,10 @@ export function createForexTables(db) {
         session VARCHAR(16) DEFAULT NULL,
         setup VARCHAR(48) NOT NULL DEFAULT 'forex-fade-1m-strong',
         sessions JSON DEFAULT NULL, session_tier VARCHAR(16) DEFAULT NULL,
+        delivered BOOLEAN NOT NULL DEFAULT FALSE,
+        telegram_sent INT NOT NULL DEFAULT 0,
+        delivery_age_seconds INT DEFAULT NULL,
+        delivery_note VARCHAR(255) DEFAULT NULL,
         rollover BOOLEAN NOT NULL DEFAULT FALSE,
         measured_win_rate DECIMAL(5,1) DEFAULT NULL, measured_n INT DEFAULT NULL,
         UNIQUE KEY uniq_forex_asset_window_setup (asset, window_start, setup),
@@ -361,9 +391,14 @@ export function createForexTables(db) {
 // backtested rule exactly (entry is still the boundary close), but it
 // isn't a live entry anyone could take comfortably, and the page says so;
 // promotion would need a faster feed as well as a proven record.
-export const FOREX_POLL_DELAY_MS = 50000;
-export const FOREX_RETRY_DELAY_MS = 80000;
-export const FOREX_RETRY_DAILY_CAP = 160;
+export const FOREX_POLL_DELAY_MS = 35000;
+export const FOREX_RETRY_DELAY_MS = 50000;
+export const FOREX_RETRY_DAILY_CAP = 70;
+// Send-time age cap (2026-12-29, Franklin approved Telegram delivery):
+// entering ~60s after the boundary measured 50.5-52.5% pooled — the
+// snapback is gone — while ~30-40s roughly holds. A signal older than
+// this at send time is shadow-logged with the reason, never sent stale.
+export const FOREX_SEND_MAX_AGE_MS = 45000;
 // Background execution can be dropped silently: on 2026-12-22 the 05:30 UTC
 // boundary verdict never landed (05:25 and 05:35 did, no error logged,
 // feed health counted 35 checked where 36 boundaries had passed since the
@@ -378,8 +413,12 @@ export const FOREX_RETRY_DAILY_CAP = 160;
 // Recovered verdicts are labelled, and feed health counts missed and
 // recovered boundaries honestly instead of only counting checks that ran.
 export const FOREX_RECOVERY_AFTER_MS = 150000;
-export const FOREX_RECOVERY_DAILY_CAP = 20;
-export const FOREX_GAP_FILL_MAX = 6;
+export const FOREX_RECOVERY_DAILY_CAP = 12;
+// Gap fill from the same series is credit-free; the 300-candle series
+// still holds the 180-candle rule window for boundaries up to ~2 hours
+// old, so fill up to 24 instead of dropping the oldest hole forever
+// (2026-12-29: 25 missed, 21 recovered, 4 dropped by the old cap of 6).
+export const FOREX_GAP_FILL_MAX = 24;
 
 // Feed health, persisted in the state summary JSON and reset each UTC
 // day: the engine showing its work, so a missed boundary is a counted,
@@ -407,7 +446,7 @@ export function mergeFeedHealth(previous, boundaryAt, delta) {
 // the latest candle close ride along so every boundary can show whether
 // the feed, not the rule, decided it.
 const verdictEntry = summary => ({ boundaryAt: summary.boundaryAt,
-  checkedAt: summary.checkedAt, session: summary.session ?? null,
+  checkedAt: summary.checkedAt,
   recovered: Boolean(summary.recovered),
   pollDelaySeconds: summary.pollDelaySeconds ?? null,
   pairs: (summary.assets || []).map(a => ({ pair: a.pair,
@@ -416,8 +455,7 @@ const verdictEntry = summary => ({ boundaryAt: summary.boundaryAt,
     tierName: a.signal?.tierName ?? null,
     suppressed: Boolean(a.suppressed),
     suppressedDirection: a.suppressedDirection ?? null,
-    sessionTier: a.signal?.sessionTier ?? a.sessionTier ?? null,
-    sessions: a.sessions ?? a.signal?.sessions ?? [],
+
     attempts: a.attempts ?? 1, latePoll: Boolean(a.latePoll),
     pollDelaySeconds: a.pollDelaySeconds ?? summary.pollDelaySeconds ?? null,
     latestCandleCloseAt: a.latestCandleCloseAt ?? null,
@@ -455,7 +493,8 @@ const parseSummary = row => {
 // ping, a rerun and the schedule can never double-run or double-charge it.
 export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
     sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
-    target = null, apiKey = process.env.TWELVEDATA_API_KEY } = {}) {
+    target = null, apiKey = process.env.TWELVEDATA_API_KEY,
+    deliver = null, protection = null } = {}) {
   const at = target ?? now();
   const clock = forexClock(at);
   const base = { boundaryAt: target == null ? null : new Date(target).toISOString(),
@@ -510,15 +549,37 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
 
     const recoveryCapSpent = recovery
       && (healthBefore.recoveredBoundaries || 0) >= FOREX_RECOVERY_DAILY_CAP;
+    // Missing boundaries since the previous verdict, computed before the
+    // fetch so a windowed pair (EUR/GBP, home-market hours only) is
+    // fetched when a gap boundary fell inside its window even if the
+    // target boundary is outside it. Gap verdicts fill from the same
+    // series at no extra credit cost.
+    const gapBoundaries = [];
+    if (previous?.boundaryAt) {
+      const prevMs = Date.parse(previous.boundaryAt);
+      const known = new Set((previous.verdictHistory || [])
+        .map(v => v?.boundaryAt));
+      for (let t = prevMs + 300000; t < target; t += 300000) {
+        const isoT = new Date(t).toISOString();
+        if (isoT.slice(0, 10) !== dayUtc || known.has(isoT)) continue;
+        if (!forexClock(t).open) continue;
+        gapBoundaries.push(t);
+      }
+    }
+    const gapFill = gapBoundaries.slice(-FOREX_GAP_FILL_MAX);
+    const pairActiveAt = (pair, ms) => !pair.pollWindow
+      || forexSessions(ms).active.includes(pair.pollWindow);
+    const activePairs = FOREX_PAIRS.filter(pair =>
+      pairActiveAt(pair, target) || gapFill.some(t => pairActiveAt(pair, t)));
     const waitMs = target + FOREX_POLL_DELAY_MS - now();
     if (waitMs > 0) await sleep(waitMs);
     base.checkedAt = new Date(now()).toISOString();
     base.pollDelaySeconds = Math.round((now() - target) / 1000);
     const fetched = recoveryCapSpent
-      ? FOREX_PAIRS.map(pair => ({ pair, candles: null, attempts: 0,
+      ? activePairs.map(pair => ({ pair, candles: null, attempts: 0,
           latePoll: false, pollDelaySeconds: base.pollDelaySeconds,
           error: 'the daily recovery budget is spent' }))
-      : await Promise.all(FOREX_PAIRS.map(fetchPair));
+      : await Promise.all(activePairs.map(fetchPair));
 
     // One bounded retry, only where the boundary candle is unpublished
     // (a fetch error or timeout is not retried — it may be a rate limit,
@@ -580,19 +641,6 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
     // verdict, never a silent hole. The recovery fetch itself is capped:
     // past FOREX_RECOVERY_DAILY_CAP recovered boundaries a day the verdict
     // still lands, but as an explained skip with no upstream call.
-    const gapBoundaries = [];
-    if (previous?.boundaryAt) {
-      const prevMs = Date.parse(previous.boundaryAt);
-      const known = new Set((previous.verdictHistory || [])
-        .map(v => v?.boundaryAt));
-      for (let t = prevMs + 300000; t < target; t += 300000) {
-        const isoT = new Date(t).toISOString();
-        if (isoT.slice(0, 10) !== dayUtc || known.has(isoT)) continue;
-        if (!forexClock(t).open) continue;
-        gapBoundaries.push(t);
-      }
-    }
-    const gapFill = gapBoundaries.slice(-FOREX_GAP_FILL_MAX);
     delta.missedBoundaries += gapBoundaries.length;
     delta.recoveredBoundaries += gapFill.length;
     delta.boundariesChecked += gapFill.length;
@@ -602,7 +650,8 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
     const evaluateBoundary = (boundaryMs, isRecovery) => {
       const bClock = forexClock(boundaryMs);
       const bSessions = forexSessions(boundaryMs);
-      return fetched.map(entry => {
+      return fetched.filter(entry => pairActiveAt(entry.pair, boundaryMs))
+        .map(entry => {
         const { pair, candles, error } = entry;
         const asset = candles && !(isRecovery && recoveryCapSpent && boundaryMs === target)
           ? evaluateForex(pair, candles, boundaryMs / 1000)
@@ -659,14 +708,80 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
            asset.rollover ? 1 : 0, asset.measured.winRate, asset.measured.n]);
         asset.signal.entryAt = entryAt.toISOString();
         asset.signal.expiresAt = expiresAt.toISOString();
-        if (insert?.affectedRows) stored.push({ pair: asset.pair,
+        if (!insert?.affectedRows) continue;
+        // Telegram delivery (Franklin approved 2026-12-29, overriding the
+        // shadow promotion bar by his word). Only the target boundary,
+        // never a recovered/gap verdict, never rollover, and only inside
+        // the send-age cap — a stale signal is shadow-logged with its
+        // reason instead of arriving unenterable. Two-loss protection
+        // applies exactly like crypto: Strong only, trigger combos
+        // cooled down, max one delivered per boundary across engines.
+        const ageMs = now() - run.at;
+        let delivery = { sent: 0, attempted: 0, note: null };
+        if (run.at !== target || asset.recovered)
+          delivery.note = 'recovered verdict — shadow-logged, never sent stale';
+        else if (asset.rollover)
+          delivery.note = 'rollover candidate — logged separately, never sent';
+        else if (ageMs > FOREX_SEND_MAX_AGE_MS)
+          delivery.note = `stale at send time (${Math.round(ageMs / 1000)}s past the boundary, cap ${FOREX_SEND_MAX_AGE_MS / 1000}s) — shadow-logged, never sent late`;
+        else if (protection?.mode === 'protection'
+            && asset.signal.tier !== 1)
+          delivery.note = 'shadow-logged during two-loss protection — only Strong is delivered';
+        else if (protection?.mode === 'protection'
+            && (protection.cooldownCombos || [])
+              .includes(`${asset.pair}|${asset.signal.direction}`))
+          delivery.note = 'trigger combination cooled down during two-loss protection — shadow-logged';
+        else if (protection?.mode === 'protection'
+            && (protection.alreadyDeliveredThisBoundary || 0)
+              + stored.filter(x => x.telegramSent > 0).length >= 1)
+          delivery.note = 'one delivered signal per boundary during protection — shadow-logged';
+        else if (!deliver)
+          delivery.note = 'no delivery channel configured — shadow-logged';
+        else {
+          try {
+            delivery = await deliver({ pair: asset.pair,
+              direction: asset.signal.direction, tier: asset.signal.tier,
+              tierName: asset.signal.tierName,
+              indicator: asset.signal.indicator, rsi: asset.rsi,
+              volRatio: asset.volRatio, price: asset.price,
+              measured: asset.measured,
+              belowBreakEven: asset.signal.belowBreakEven,
+              entryAt: entryAt.toISOString(),
+              expiresAt: expiresAt.toISOString(),
+              ageSeconds: Math.round(ageMs / 1000) });
+          } catch (error) {
+            delivery = { sent: 0, attempted: 0,
+              note: `Telegram delivery failed (${error.code || 'internal'})` };
+          }
+          if (!delivery.note && !delivery.sent)
+            delivery.note = delivery.attempted
+              ? 'Telegram send failed — shadow-logged'
+              : 'switch off or no linked chat — shadow-logged';
+        }
+        asset.signal.delivered = delivery.sent > 0;
+        asset.signal.telegramSent = delivery.sent || 0;
+        asset.signal.deliveryNote = delivery.note;
+        await pool.execute(
+          `UPDATE binary_forex_signals
+           SET delivered=?, telegram_sent=?, delivery_age_seconds=?,
+               delivery_note=?
+           WHERE asset=? AND window_start=? AND setup=?`,
+          [delivery.sent > 0 ? 1 : 0, delivery.sent || 0,
+           Math.round(ageMs / 1000),
+           delivery.note ? String(delivery.note).slice(0, 255) : null,
+           asset.pair, entryAt, asset.signal.setup])
+          .catch(() => {});
+        stored.push({ pair: asset.pair,
           direction: asset.signal.direction, rollover: asset.rollover,
-          session: asset.session, sessions: asset.sessions,
-          sessionTier: asset.signal.sessionTier, rsi: asset.rsi,
-          recovered: Boolean(asset.recovered),
+          tier: asset.signal.tier, tierName: asset.signal.tierName,
+          rsi: asset.rsi, recovered: Boolean(asset.recovered),
           confidencePercent: asset.measured.winRate, measured: asset.measured,
           entryAt: entryAt.toISOString(), expiresAt: expiresAt.toISOString(),
-          shadow: true });
+          delivered: delivery.sent > 0, telegramSent: delivery.sent || 0,
+          telegramAttempted: delivery.attempted || 0,
+          deliveryAgeSeconds: Math.round(ageMs / 1000),
+          deliveryNote: delivery.note,
+          shadow: !(delivery.sent > 0) });
       }
     }
 
@@ -683,9 +798,6 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
       && Date.parse(fresh.boundaryAt) > Date.parse(previous?.boundaryAt || 0)
       ? fresh : previous;
     const summary = { ...base, state: clock.rollover ? 'rollover' : 'active',
-      session: clock.rollover ? 'rollover' : sessions.primary ?? 'none',
-      sessionLabel: clock.sessionLabel,
-      sessions: sessions.active, primarySession: sessions.primary,
       recovered: recovery, stored, settledCount, assets,
       feedHealth: mergeFeedHealth(mergeBase?.feedHealth, base.boundaryAt, delta) };
     // The verdict ring buffer rides in the same summary. A summary written
@@ -713,10 +825,6 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
       summary.boundaryAt = mergeBase.boundaryAt;
       summary.checkedAt = mergeBase.checkedAt;
       summary.state = mergeBase.state;
-      summary.session = mergeBase.session;
-      summary.sessionLabel = mergeBase.sessionLabel;
-      summary.sessions = mergeBase.sessions;
-      summary.primarySession = mergeBase.primarySession;
       summary.assets = mergeBase.assets;
       summary.recovered = Boolean(mergeBase.recovered);
     }
@@ -752,7 +860,7 @@ export function promotionState(record) {
   return { settled, needed, remaining: Math.max(0, needed - settled),
     breakEven: Number((BREAK_EVEN * 100).toFixed(1)), clearsBreakEven: clears,
     eligible: settled >= needed && clears,
-    criteria: `Promotion to Telegram needs at least ${needed} settled shadow signals (both pairs, rollover excluded) with the forward record itself above the 55.6% break-even at 80% payout. The full-sample backtest sits below that bar, so this may well never be reached — that's the measurement working, not a delay. Even reaching it switches nothing on by itself; it makes the decision Franklin's, with the record in front of him.` };
+    criteria: `Franklin approved Telegram delivery on 2026-12-29, overriding the original promotion bar (${needed} settled above the 55.6% break-even) by his word after being told the forward record was 45-45 (50%). Delivery runs behind his on/off switch with a ${FOREX_SEND_MAX_AGE_MS / 1000}-second send-age cap; stale, recovered, rollover and protection-blocked signals stay shadow-logged. The settled count above is now measurement, not a gate.` };
 }
 
 // Legacy Strong rows carry the pre-tier setup id; they are Tier 1.
@@ -768,12 +876,13 @@ export async function readForexState(pool, { now = Date.now,
   try {
     await createForexTables(pool);
     settled = rowsOf(await pool.execute(
-      `SELECT asset, direction, result, session, sessions, session_tier, setup, rollover, expires_at
+      `SELECT asset, direction, result, session, sessions, session_tier, setup, rollover, delivered, telegram_sent, delivery_age_seconds, delivery_note, expires_at
        FROM binary_forex_signals WHERE result IS NOT NULL ORDER BY expires_at DESC`));
     history = rowsOf(await pool.execute(
       `SELECT asset, direction, entry_price, exit_price, reasons, window_start,
               expires_at, result, rsi, vol_ratio, regime, session, setup,
-              sessions, session_tier, rollover,
+              sessions, session_tier, rollover, delivered, telegram_sent,
+              delivery_age_seconds, delivery_note,
               measured_win_rate, measured_n
        FROM binary_forex_signals ORDER BY window_start DESC LIMIT 20`));
     pending = rowsOf(await pool.execute(
@@ -813,14 +922,21 @@ export async function readForexState(pool, { now = Date.now,
       signal: seen?.signal ?? null,
       suppressed: Boolean(seen?.suppressed),
       suppressedDirection: seen?.suppressedDirection ?? null,
-      sessionTier: seen?.signal?.sessionTier ?? seen?.sessionTier ?? null,
+      windowed: Boolean(pair.pollWindow),
       attempts: seen?.attempts ?? null, latePoll: Boolean(seen?.latePoll),
       latestCandleCloseAt: seen?.latestCandleCloseAt ?? null,
       reason: seen?.reason ?? null };
   };
+  // Sessions are internal decision intelligence, never displayed
+  // (Franklin, 2026-12-22): no session names, labels, splits or tiers
+  // leave this read model, in the stats API or anywhere else.
+  const deliveredRows = counted.filter(r => Number(r.delivered));
   return {
-    state, session: clock.session, sessionLabel: clock.sessionLabel,
-    reopensAt: clock.reopensAt, shadow: true,
+    state, reopensAt: clock.reopensAt, shadow: false,
+    deliveryApprovedAt: '2026-12-29',
+    sendMaxAgeSeconds: FOREX_SEND_MAX_AGE_MS / 1000,
+    deliveredRecord: forexTally(deliveredRows),
+    shadowRecord: forexTally(counted.filter(r => !Number(r.delivered))),
     breakEven: Number((BREAK_EVEN * 100).toFixed(1)),
     pairs: FOREX_PAIRS.map(pairView),
     tiers: FOREX_TIERS.map(t => ({ tier: t.tier, name: t.name,
@@ -830,16 +946,10 @@ export async function readForexState(pool, { now = Date.now,
     // session (legacy 'asian' rows keep their own bucket rather than
     // being relabelled) and by session tier. Rows stored before tiering
     // existed are 'pre-tier', never quietly counted as standard.
-    bySession: Object.fromEntries(['asian', 'tokyo', 'sydney', 'london',
-      'overlap', 'new-york', 'none']
-      .map(s => [s, forexTally(counted.filter(r => r.session === s))])),
     byTier: Object.fromEntries(FOREX_TIERS.map(t => [t.tier, {
       ...forexTally(counted.filter(r => tierOfSetup(r.setup) === t.tier)),
       promotion: promotionState(forexTally(counted
         .filter(r => tierOfSetup(r.setup) === t.tier))) }])),
-    bySessionTier: Object.fromEntries(['prime', 'standard', 'pre-tier']
-      .map(t => [t, forexTally(counted.filter(r =>
-        (r.session_tier || 'pre-tier') === t))])),
     rolloverLog: { ...forexTally(rolloverRows),
       note: 'Rollover candidates (22:00–24:00 UTC) logged under a pre-registered flag, settled separately and kept out of the record above. The backtest showed 64.1% there, and spread widening is exactly why nobody should trust it yet.' },
     promotion: promotionState(record),
@@ -861,21 +971,26 @@ export async function readForexState(pool, { now = Date.now,
     stale, staleAfterMinutes: FOREX_STALE_AFTER_MINUTES,
     readingsAgeSeconds: readingsAgeMs == null ? null
       : Math.max(0, Math.round(readingsAgeMs / 1000)),
-    verdictHistory: Array.isArray(last?.verdictHistory) && last.verdictHistory.length
+    verdictHistory: (Array.isArray(last?.verdictHistory) && last.verdictHistory.length
       ? last.verdictHistory.filter(v => v?.boundaryAt && Array.isArray(v.pairs))
-      : last?.boundaryAt && last?.assets?.length ? [verdictEntry(last)] : [],
+      : last?.boundaryAt && last?.assets?.length ? [verdictEntry(last)] : [])
+      .map(v => ({ boundaryAt: v.boundaryAt, checkedAt: v.checkedAt,
+        recovered: Boolean(v.recovered),
+        pollDelaySeconds: v.pollDelaySeconds ?? null,
+        pairs: v.pairs.map(({ sessionTier, sessions, ...pair }) => pair) })),
     feedNote: state === 'awaiting-feed'
-      ? 'Built, tested and waiting for its data feed. Once the Twelve Data key is in Vercel and the site has redeployed, the next 5-minute boundary starts the shadow log on its own — there is no switch to flip here.'
+      ? 'Built, tested and waiting for its data feed. Once the Twelve Data key is in Vercel and the site has redeployed, the next 5-minute boundary starts checking on its own; Telegram delivery still follows Franklin\'s on/off switch.'
       : state === 'closed'
         ? 'The forex market is closed for the weekend (Friday 22:00 to Sunday 22:00 UTC). No stale signals, no Saturday confidence.'
         : state === 'rollover'
           ? 'Daily rollover right now (22:00–24:00 UTC). Candidates get logged under the rollover flag, but nothing counts toward the record.'
-          : 'Shadow — proving itself, not sent to Telegram. Twelve Data publishes a closed forex candle late, with a tail past 35 seconds, so the engine polls 50 seconds past each 5-minute boundary, after crypto has finished its own, and retries once at +80 seconds only for a pair whose candle is still unpublished (capped at 160 retry credits a day, inside the free budget). A shadow signal lands inside its 60-second window but too late for a comfortable live entry; promotion would need a faster feed as well as a proven record.',
-    history: history.map(h => ({ ...h,
-      reasons: typeof h.reasons === 'string' ? JSON.parse(h.reasons) : h.reasons,
-      sessions: typeof h.sessions === 'string'
-        ? JSON.parse(h.sessions) : (h.sessions ?? []),
-      rollover: Boolean(Number(h.rollover)),
-      window_start: iso(h.window_start), expires_at: iso(h.expires_at) })),
+          : `Telegram delivery approved by Franklin on 2026-12-29, behind his on/off switch. Twelve Data publishes a closed forex candle late (first seen 17-40 seconds after the close), so the engine polls 35 seconds past each 5-minute boundary and retries once at +50 seconds only for a pair whose candle is still unpublished (capped at ${FOREX_RETRY_DAILY_CAP} retry credits a day, inside the free budget with EUR/GBP windowed). A signal older than ${FOREX_SEND_MAX_AGE_MS / 1000} seconds at send time is shadow-logged, never sent stale — entering a minute late measured 50.5-52.5% pooled.`, 
+    history: history.map(h => { const { session, sessions, session_tier,
+        ...rest } = h;
+      return { ...rest,
+        reasons: typeof h.reasons === 'string' ? JSON.parse(h.reasons) : h.reasons,
+        rollover: Boolean(Number(h.rollover)),
+        delivered: Boolean(Number(h.delivered)),
+        window_start: iso(h.window_start), expires_at: iso(h.expires_at) }; }),
   };
 }
