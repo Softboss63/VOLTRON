@@ -185,3 +185,11 @@
   .chart-check-list li { grid-template-columns:76px 1fr 1fr; }
   .chart-shadow .binary-line { flex-wrap:wrap; }
 }
+
+.daily-breakdown { margin: 18px 0; }
+.daily-segment-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.daily-segment-buttons button { border: 1px solid var(--line, #dfe6e8); border-radius: 999px; padding: 8px 12px; background: #fff; font-weight: 700; }
+.daily-segment-buttons button[aria-pressed="true"] { background: #14705e; color: #fff; border-color: #14705e; }
+.daily-table-wrap { overflow-x: auto; margin-top: 14px; }
+.daily-table { min-width: 760px; }
+.daily-table tfoot th, .daily-table tfoot td { font-weight: 800; border-top: 2px solid var(--line, #dfe6e8); }

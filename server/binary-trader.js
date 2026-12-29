@@ -36,9 +36,10 @@ import { analyzeFade, snapshotAsset, limitPerWindow, settleExact,
   BREAK_EVEN, ASSUMED_PAYOUT, tierView } from './binary-analysis.js';
 import { fetchTrades, subminuteReadings, confirmationFor } from './binary-subminute.js';
 import { fundamentals as loadFundamentals, assetFundamentals, newsStateFor, volatilityState } from './binary-fundamentals.js';
-import { runForexShadow, readForexState, forexClock,
+import { runForexShadow, readForexState, loadForexSettledRows, forexClock,
   FOREX_RECOVERY_AFTER_MS } from './binary-forex.js';
 import { runChartShadow, readChartState, analyzeChart } from './binary-chart.js';
+import { buildDailyBreakdown } from './binary-daily.js';
 import { deriveAdaptationState, protectionGate, settlementDiagnostics,
   learningSummary, replayAdaptation, recordAdaptationEpisodes,
   readAdaptationLedger } from './binary-adaptation.js';
@@ -1008,6 +1009,8 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
     live: tallyRows(settled.filter(r => r.setup === t.id)),
     delivered: tallyRows(delivered.filter(r => r.setup === t.id)) }));
   const iso = v => v == null ? null : new Date(v).toISOString();
+  const forex = await readForexState(pool, { now, apiKey: forexApiKey });
+  const forexRows = await loadForexSettledRows(pool).catch(() => []);
   return {
     generatedAt: new Date(now()).toISOString(),
     expiryMinutes: EXPIRY_MINUTES,
@@ -1034,7 +1037,8 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
     last10: performance(settled, 10),
     adaptation: await combinedAdaptationView(pool, now, delivered, settled),
     previous5m: tallyRows(previous),
-    forex: await readForexState(pool, { now, apiKey: forexApiKey }),
+    forex,
+    daily: buildDailyBreakdown({ cryptoRows: settled, forexRows, nowMs: now() }),
     chart: await readChartState(pool, { now }),
     note: 'Live record of the 1-minute tiers since the rebuild, shadow signals included in the headline tallies and settled against the exact Coinbase candle that closes 60 seconds after entry. Units assume flat 1-unit stakes at 80% payout, so break-even is 55.6%. This measures spot; an OTC platform quote is a different price, and a few dozen trades can look broken or brilliant by chance alone.',
   };
@@ -1072,6 +1076,8 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
     live: tallyRows(settled.filter(r => r.setup === t.id)) }));
   const nextBoundary = Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS;
   const tierOf = setup => FADE_1M_TIERS.find(t => t.id === setup) || null;
+  const forex = await readForexState(pool, { now, apiKey: forexApiKey });
+  const forexRows = await loadForexSettledRows(pool).catch(() => []);
   return {
     generatedAt: new Date(now()).toISOString(),
     expiryMinutes: EXPIRY_MINUTES,
@@ -1096,7 +1102,8 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
       reason: 'NO TRADE — no minute cycle has run under the 1-minute engine yet. The next minute will fill in the regime.' })),
     fundamentals: latest?.summary?.fundamentals || null,
     fundamentalsNote: FUNDAMENTALS_NOTE,
-    forex: await readForexState(pool, { now, apiKey: forexApiKey }),
+    forex,
+    daily: buildDailyBreakdown({ cryptoRows: settled, forexRows, nowMs: now() }),
     chart: await readChartState(pool, { now }),
     platforms: ['Pocket Option', 'Binomo'],
     history: (Array.isArray(history) ? history : []).map(h => {
