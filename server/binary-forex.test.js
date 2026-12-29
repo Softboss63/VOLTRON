@@ -1003,3 +1003,24 @@ test('protection refresh after settlement gates the same boundary', async () => 
     .every(s => /two-loss protection|cooled down|one delivered signal/.test(s.deliveryNote)),
     'blocked signals say protection shadow-logged them');
 });
+
+test('protection is per market so crypto losses never silence forex', async () => {
+  const { loadAdaptationState } = await import('./binary-trader.js');
+  const row = (id, asset, setup, atMin) => ({ id, asset, direction: 'CALL',
+    result: 'lost', setup, tier: 2, rsi: 28, vol_ratio: 1.5,
+    window_start: new Date(B * 1000 + atMin * 60000),
+    expires_at: new Date(B * 1000 + (atMin + 1) * 60000),
+    entry_price: 100, exit_price: 99, entry_delay_seconds: 8 });
+  const pool = { async execute(sql) {
+    if (sql.includes('binary_forex_signals'))
+      return [[row(9, 'GBP/USD', 'forex-fade-1m-t2', 10)]];
+    return [[row(1, 'BTC/USD', 'fade-1m-t1', 0),
+      row(2, 'ETH/USD', 'fade-1m-t2', 5)]];
+  } };
+  const { states } = await loadAdaptationState(pool, B * 1000 + 3600000);
+  assert.equal(states.crypto.mode, 'protection',
+    'two crypto losses protect crypto');
+  assert.equal(states.forex.mode, 'normal',
+    'crypto protection must not silence forex weaker tiers');
+  assert.equal(states.forex.consecutiveDeliveredLosses, 1);
+});
