@@ -700,3 +700,25 @@ test('two delivered losses put the next boundary into protection: weaker tiers s
   assert.ok(pool.state.writes.some(w => w.includes('binary_adaptation_events')),
     'episode written to the learning ledger');
 });
+
+test('public stats adaptation counts delivered forex losses, not crypto alone', async () => {
+  // Regression 2026-12-29: two delivered GBP/USD losses triggered (then
+  // exited) protection in the cycle, but stats derived adaptation from
+  // crypto rows only, so episodeCount never moved and the episode was
+  // invisible to the hourly check.
+  const base = fakePool({ settled: [] });
+  const fxLoss = (id, atMin) => ({ id, asset: 'GBP/USD', direction: 'PUT',
+    result: 'lost', setup: 'forex-fade-1m-t2', rsi: 70, vol_ratio: 1.5,
+    window_start: new Date(B * 1000 + atMin * 60000),
+    expires_at: new Date(B * 1000 + (atMin + 1) * 60000),
+    entry_price: 1.34, exit_price: 1.341, entry_delay_seconds: 36 });
+  const pool = { ...base, async execute(sql, args = []) {
+    if (sql.includes('FROM binary_forex_signals') && sql.includes('delivered = 1'))
+      return [[fxLoss(1, 0), fxLoss(2, 5)]];
+    return base.execute(sql, args);
+  } };
+  const s = await binaryPublicStats(pool, { now: () => B * 1000 + 3600000 });
+  assert.equal(s.adaptation.mode, 'protection');
+  assert.equal(s.adaptation.episodeCount, 1);
+  assert.deepEqual(s.adaptation.cooldownCombos, ['GBP/USD|PUT']);
+});

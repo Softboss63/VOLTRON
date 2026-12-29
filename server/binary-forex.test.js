@@ -981,3 +981,25 @@ test('delivered forex losses count in the two-loss chain like crypto', async () 
   assert.deepEqual(state.cooldownCombos.sort(), ['EUR/GBP|PUT', 'GBP/USD|CALL']);
   assert.ok(delivered.every(r => String(r.id).startsWith('fx-')));
 });
+
+test('protection refresh after settlement gates the same boundary', async () => {
+  // Regression 2026-12-29: GBP/USD Standard PUT delivered losses at
+  // 08:15Z and 08:20Z; the 08:20 loss settled inside the 08:25 forex
+  // run, but delivery judged the pre-settlement snapshot (normal), so
+  // a Frequent and a second signal delivered in what should already
+  // have been protection. The refresh must win over the snapshot.
+  const sent = [];
+  const result = await runForexShadow(fakePool(), { sleep: async () => {},
+    deliver: async signal => { sent.push(signal); return { sent: 1, attempted: 1 }; },
+    protection: { mode: 'normal', cooldownCombos: [],
+      alreadyDeliveredThisBoundary: 0 },
+    refreshProtection: async () => ({ mode: 'protection',
+      cooldownCombos: ['GBP/USD|PUT'] }),
+    fetcher: feedFor(series(), series({ base: 156.2, step: 0.00001 })),
+    now: () => B * 1000 + 36000, target: B * 1000, apiKey: 'k' });
+  assert.ok(sent.length <= 1,
+    'at most one delivered once refreshed protection is active');
+  assert.ok(result.stored.filter(s => !s.delivered)
+    .every(s => /two-loss protection|cooled down|one delivered signal/.test(s.deliveryNote)),
+    'blocked signals say protection shadow-logged them');
+});
