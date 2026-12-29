@@ -439,6 +439,27 @@ export async function loadAdaptationState(pool, nowMs = Date.now()) {
   return { state: deriveAdaptationState(delivered, nowMs), delivered };
 }
 
+// The adaptation state every reader sees must be the same combined
+// crypto+forex delivered record the cycle gates on. Deriving it from
+// crypto rows alone hid forex-triggered episodes from stats and the
+// trader page (2026-12-29: two delivered GBP/USD losses, episodeCount
+// unmoved). Fall back to the crypto-only derivation only if the
+// combined load itself fails.
+async function combinedAdaptationView(pool, now, cryptoDelivered, settled) {
+  let state, delivered = cryptoDelivered;
+  try {
+    ({ state, delivered } = await loadAdaptationState(pool, now()));
+  } catch {
+    state = deriveAdaptationState(cryptoDelivered, now());
+  }
+  return {
+    ...adaptationView(state,
+      await readAdaptationLedger(pool).catch(() => [])),
+    learning: learningSummary(settled),
+    replay: replayAdaptation(delivered),
+  };
+}
+
 const adaptationView = (state, ledger = []) => ({
   mode: state.mode,
   consecutiveDeliveredLosses: state.consecutiveDeliveredLosses,
@@ -808,6 +829,13 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
           cooldownCombos: adaptation.cooldownCombos,
           alreadyDeliveredThisBoundary:
             stored.filter(x => x.telegramSent > 0).length } : null,
+        // Forex settles inside its own run, after the snapshot above:
+        // re-derive protection there so a second delivered loss
+        // settling in that run gates the same boundary's delivery.
+        refreshProtection: async () => {
+          const { state } = await loadAdaptationState(pool, now());
+          return { mode: state.mode, cooldownCombos: state.cooldownCombos };
+        },
         // Behind Franklin's existing switch only: binaryRecipients is
         // the same gate crypto uses (enabled + linked chat + Frequent
         // toggle for Tier 3). Off means zero chats and shadow logging.
@@ -953,13 +981,7 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
         volAtOrBelow15Tiers12: tallyRows(settled.filter(r => r.flag_vol_above15 != null && Number(r.flag_vol_above15) === 0 && r.setup !== 'fade-1m-t3')) },
       note: FUNDAMENTALS_NOTE },
     last10: performance(settled, 10),
-    adaptation: {
-      ...adaptationView(
-        deriveAdaptationState(delivered, now()),
-        await readAdaptationLedger(pool).catch(() => [])),
-      learning: learningSummary(settled),
-      replay: replayAdaptation(delivered),
-    },
+    adaptation: await combinedAdaptationView(pool, now, delivered, settled),
     previous5m: tallyRows(previous),
     forex: await readForexState(pool, { now, apiKey: forexApiKey }),
     chart: await readChartState(pool, { now }),
@@ -1036,13 +1058,8 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
           : h.setup };
     }),
     last10: performance(settled, 10),
-    adaptation: {
-      ...adaptationView(
-        deriveAdaptationState(settled.filter(r => !Number(r.shadow)), now()),
-        await readAdaptationLedger(pool).catch(() => [])),
-      learning: learningSummary(settled),
-      replay: replayAdaptation(settled.filter(r => !Number(r.shadow))),
-    },
+    adaptation: await combinedAdaptationView(pool, now,
+      settled.filter(r => !Number(r.shadow)), settled),
     live: { overall: tallyRows(settled), byAsset: group('asset'),
       byDirection: group('direction'),
       byConfirmation: Object.fromEntries(['confirmed','partial','unconfirmed','no-data']

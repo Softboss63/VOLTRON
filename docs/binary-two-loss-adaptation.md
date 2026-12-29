@@ -83,5 +83,16 @@ for a fade), so plain BOS is logged and measured forward, and only
 the narrower opposing-CHoCH veto gates delivery. Strong-only always
 (+68.8u at 14/day) remains a reference, not the design: it would
 end the frequent tiers Franklin asked for. Franklin's on/off switch is never
-touched by this layer; forex stays shadow; sessions stay internal
+touched by this layer; sessions stay internal
 and are never displayed; 1-minute candles/expiry only.
+
+Update 2026-12-29: forex delivery went live at Franklin's order, and
+delivered forex losses count in the same chain. The first live chain
+(GBP/USD Standard PUT losses 08:15Z + 08:20Z) exposed two gaps, both
+fixed the same morning: (1) forex settles inside its own boundary run,
+after the cycle's protection snapshot, so the 08:25Z boundary delivered
+a Frequent plus a second signal in what should have been protection —
+protection is now re-derived after forex settlement, before delivery;
+(2) the stats API and trader page derived adaptation from crypto rows
+alone, hiding forex-triggered episodes — every reader now derives the
+same combined crypto+forex delivered record the cycle gates on.

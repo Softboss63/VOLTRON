@@ -494,7 +494,7 @@ const parseSummary = row => {
 export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
     sleep = ms => new Promise(resolve => setTimeout(resolve, ms)),
     target = null, apiKey = process.env.TWELVEDATA_API_KEY,
-    deliver = null, protection = null } = {}) {
+    deliver = null, protection = null, refreshProtection = null } = {}) {
   const at = target ?? now();
   const clock = forexClock(at);
   const base = { boundaryAt: target == null ? null : new Date(target).toISOString(),
@@ -632,6 +632,23 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
         'UPDATE binary_forex_signals SET result=?, exit_price=? WHERE id=? AND result IS NULL',
         [settled.result, settled.exit, row.id]);
       if (updated?.affectedRows) settledCount++;
+    }
+
+    // Two-loss protection must judge THIS boundary on the record as it
+    // stands after settlement above, not on the snapshot the cycle took
+    // before forex settled: a second delivered forex loss settling in
+    // this very run (2026-12-29 08:20Z) otherwise left the next
+    // boundary (08:25Z) delivering Frequent + a second signal in what
+    // should already have been protection. Refresh after settlement,
+    // before any delivery decision; on refresh failure keep the
+    // snapshot rather than silencing the feed on a read error.
+    if (refreshProtection) {
+      try {
+        const fresh = await refreshProtection();
+        if (fresh) protection = { ...fresh,
+          alreadyDeliveredThisBoundary:
+            protection?.alreadyDeliveredThisBoundary || 0 };
+      } catch { /* snapshot stands; the cycle logs adaptation errors */ }
     }
 
     // Boundaries to verdict in this run: the target, plus any missing
