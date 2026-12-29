@@ -620,9 +620,9 @@ test('a missed-boundary ping still checks forex while crypto stays silent', asyn
     telegram: noTelegram, forexApiKey: 'test-key' });
   assert.equal(result.stored.length, 0, 'crypto does not signal stale');
   assert.match(result.waiting[0].reason, /past the 15s cutoff/);
-  assert.equal(forexCalls, 2, 'forex still polled both pairs for the boundary');
+  assert.equal(forexCalls, 3, 'forex still polled all active pairs for the boundary');
   assert.equal(result.forex.boundaryAt, new Date(boundary * 1000).toISOString());
-  assert.equal(result.forex.assets.length, 2);
+  assert.equal(result.forex.assets.length, 3);
   assert.equal(result.forex.feedHealth.boundariesChecked, 1);
 });
 
@@ -666,8 +666,8 @@ test('an early ping returns after crypto; forex runs in the background', async (
   assert.ok(backgroundWork, 'forex work was handed to the background runner');
   releaseForex();
   const forex = await backgroundWork;
-  assert.equal(forexCalls, 2, 'both pairs still polled in the background');
-  assert.equal(forex.assets.length, 2, 'the verdict still lands');
+  assert.equal(forexCalls, 3, 'all active pairs still polled in the background');
+  assert.equal(forex.assets.length, 3, 'the verdict still lands');
   assert.equal(forex.feedHealth.boundariesChecked, 1);
 });
 

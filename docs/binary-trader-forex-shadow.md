@@ -340,3 +340,36 @@ frequency bought by dilution); no ATR gate at all in liquid hours
 (about 51% pooled); every-minute evaluation (already rejected, and it
 would need a paid feed). Credit budget unchanged: boundary polling
 both pairs, 576 + capped retries < 800.
+
+## Update 2026-12-29: Telegram delivery approved + EUR/GBP frequency
+
+Franklin directed "more frequent forex predictions" and then explicitly
+approved "Send forex predictions to Telegram now", knowing the forward
+record was 45-45 (50%), below the 55.6% break-even. That overrides the
+200-settled promotion bar above by his word; the bar is now measurement,
+not a gate.
+
+What shipped:
+
+- **EUR/GBP in its home-market hours only** (same rule, no tuning):
+  window cells Strong 57.8% (n=187, holdout 61.1%), Standard 57.2%
+  (n=276), Frequent 56.2% (n=457), pooled 56.8% (n=920), about 4.3 more
+  counted predictions a trading day — expected total about 27.8/day.
+  Median 1-minute move only ~0.3 pips: worst OTC quote-flip risk of the
+  three pairs. Credits: 576 + 108 window + 70 retry cap = 754 < 800.
+- **Poll +35s, retry +50s** (was +50/+80). Delayed-entry measurement:
+  entering ~60s late collapses to 50.5-52.5% pooled; ~30-40s roughly
+  holds. **Send-age cap 45s**: older signals shadow-log with the reason,
+  never sent stale. Recovered/gap/rollover verdicts never deliver.
+- **Delivery behind Franklin's existing switch** (same recipients gate
+  as crypto, Frequent toggle included). Short Telegram line: pair,
+  direction, tier colour, RSI, measured rate, below-break-even warning
+  and payout floor where it applies, enter-within-15s-or-skip. Sessions
+  never displayed — session fields also stripped from the stats API.
+- **Two-loss protection covers forex**: delivered forex losses count in
+  the same chain; in protection only Strong delivers, trigger combos
+  cool down, max one delivered per boundary across engines.
+- **Gap-fill cap 6 -> 24**: on 2026-12-29, 25 boundaries were missed and
+  only 21 recovered; the oldest holes were dropped forever by the cap.
+- Delivered vs shadow-only records are counted separately in stats and
+  on the page. Paper/shadow is not Franklin's account result.
