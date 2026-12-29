@@ -177,6 +177,13 @@ export function AdaptationSection({ adaptation, now = Date.now() }) {
         {active ? 'PROTECTION — Strong only' : 'Normal feed'}
       </span>
     </div>
+    {adaptation.markets && <p className="accounting-hint">
+      Crypto: <strong>{adaptation.markets.crypto.mode === 'protection' ? 'protection, Strong only' : 'normal feed'}</strong>.
+      {' '}Forex: <strong>{adaptation.markets.forex.mode === 'protection' ? 'protection, Strong only' : 'normal feed'}</strong>.
+      Each market adapts after its own two delivered losses, so one market cannot starve the other.
+      {adaptation.combinedDelivered && <> Combined delivered record: {adaptation.combinedDelivered.won} won,
+      {' '}{adaptation.combinedDelivered.lost} lost.</>}
+    </p>}
     {active && ep ? <>
       <p role="status"><strong>Protection since {watShort(ep.triggeredAt)} WAT</strong>
         {' '}({fxAge(now - Date.parse(ep.triggeredAt))}) after two consecutive delivered losses
@@ -383,8 +390,9 @@ export function ForexSection({ forex, now = Date.now() }) {
       <p className="accounting-hint">Settled forward per tier: Strong{' '}
         {forex.byTier?.[1]?.promotion?.settled ?? 0}, Standard{' '}
         {forex.byTier?.[2]?.promotion?.settled ?? 0}, Frequent{' '}
-        {forex.byTier?.[3]?.promotion?.settled ?? 0}. Two delivered losses in a row — crypto or
-        forex — trigger the same Strong-only protection.</p>
+        {forex.byTier?.[3]?.promotion?.settled ?? 0}. Two delivered losses in a row in
+        forex trigger Strong only protection in forex. Each market protects itself,
+        so crypto losses no longer silence forex and forex losses no longer silence crypto.</p>
       {forex.rolloverLog?.n > 0 && <p className="accounting-hint">Rollover log, kept separate: {record(forex.rolloverLog)}. {forex.rolloverLog.note}</p>}
     </div>
 

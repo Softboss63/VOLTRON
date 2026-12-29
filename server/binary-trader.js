@@ -416,12 +416,14 @@ export async function loadAdaptationState(pool, nowMs = Date.now()) {
        AND result IS NOT NULL AND shadow = 0
      ORDER BY expires_at ASC, window_start ASC, asset ASC, id ASC`,
     [...FADE_1M_SETUP_IDS]);
-  const delivered = Array.isArray(rows) ? rows : [];
-  // Forex delivered losses count in the same chain (Franklin approved
-  // forex Telegram delivery 2026-12-29; the two-loss core instruction
-  // covers every delivered feed, not crypto alone). Ids are namespaced
-  // so trigger keys can never collide with crypto rows. Tables may not
-  // exist before the first forex cycle — that is an empty record, not
+  const delivered = (Array.isArray(rows) ? rows : [])
+    .map(row => ({ ...row, market: 'crypto' }));
+  // Per market protection (2026-12-29): the two loss core instruction
+  // applies inside each market. Crypto losses protect crypto only and
+  // forex losses protect forex only, so one market cannot starve the
+  // other. The combined delivered record stays visible in stats. Ids
+  // are namespaced so trigger keys can never collide. Tables may not
+  // exist before the first forex cycle. That is an empty record, not
   // an adaptation failure.
   try {
     const [fxRows] = await pool.execute(
@@ -432,11 +434,33 @@ export async function loadAdaptationState(pool, nowMs = Date.now()) {
        WHERE delivered = 1 AND result IS NOT NULL AND rollover = 0
        ORDER BY expires_at ASC, window_start ASC, asset ASC, id ASC`);
     for (const row of Array.isArray(fxRows) ? fxRows : [])
-      delivered.push({ ...row, id: `fx-${row.id}`,
+      delivered.push({ ...row, id: `fx-${row.id}`, market: 'forex',
         tier: row.setup === 'forex-fade-1m-t2' ? 2
           : row.setup === 'forex-fade-1m-t3' ? 3 : 1 });
   } catch { /* forex tables arrive with the first forex cycle */ }
-  return { state: deriveAdaptationState(delivered, nowMs), delivered };
+  const states = {
+    crypto: deriveAdaptationState(
+      delivered.filter(r => r.market === 'crypto'), nowMs),
+    forex: deriveAdaptationState(
+      delivered.filter(r => r.market === 'forex'), nowMs),
+  };
+  // Compatibility view for readers that show one headline. Protection
+  // if either market is protected, episodes summed, cooldowns unioned.
+  const active = [states.crypto, states.forex]
+    .find(st => st.mode === 'protection') || null;
+  const state = {
+    ...(active || states.crypto),
+    mode: active ? 'protection' : 'normal',
+    consecutiveDeliveredLosses: Math.max(
+      states.crypto.consecutiveDeliveredLosses,
+      states.forex.consecutiveDeliveredLosses),
+    episodeCount: states.crypto.episodeCount + states.forex.episodeCount,
+    episodes: [...states.crypto.episodes, ...states.forex.episodes],
+    cooldownCombos: [...new Set([...states.crypto.cooldownCombos,
+      ...states.forex.cooldownCombos])],
+    markets: states,
+  };
+  return { state, states, delivered };
 }
 
 // The adaptation state every reader sees must be the same combined
@@ -446,17 +470,34 @@ export async function loadAdaptationState(pool, nowMs = Date.now()) {
 // unmoved). Fall back to the crypto-only derivation only if the
 // combined load itself fails.
 async function combinedAdaptationView(pool, now, cryptoDelivered, settled) {
-  let state, delivered = cryptoDelivered;
+  let state, states = null, delivered = cryptoDelivered;
   try {
-    ({ state, delivered } = await loadAdaptationState(pool, now()));
+    ({ state, states, delivered } = await loadAdaptationState(pool, now()));
   } catch {
     state = deriveAdaptationState(cryptoDelivered, now());
   }
+  const tallyOf = rows => {
+    const won = rows.filter(r => r.result === 'won').length;
+    const lost = rows.filter(r => r.result === 'lost').length;
+    const draws = rows.filter(r => r.result === 'draw').length;
+    const n = won + lost;
+    return { won, lost, draws, n,
+      winRate: n ? Number((won / n * 100).toFixed(1)) : null,
+      units: Number((won * 0.8 - lost).toFixed(1)) };
+  };
   return {
     ...adaptationView(state,
       await readAdaptationLedger(pool).catch(() => [])),
+    markets: states ? {
+      crypto: adaptationView(states.crypto),
+      forex: adaptationView(states.forex),
+    } : null,
+    combinedDelivered: tallyOf(delivered),
     learning: learningSummary(settled),
+    learningScope: 'crypto',
     replay: replayAdaptation(delivered),
+    replayNote: 'Replay is per market since 2026-12-29. Each market '
+      + 'protects itself after its own two delivered losses.',
   };
 }
 
@@ -545,12 +586,16 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   // protection. Trigger settlements are re-verified against the exact
   // expiry candle and the episode is written to the learning ledger;
   // a ledger failure surfaces in the summary, never silently.
-  let adaptation = null, adaptationError = null;
+  let adaptation = null, adaptationError = null, adaptationStates = null;
   try {
     const loaded = await loadAdaptationState(pool, now());
-    adaptation = loaded.state;
+    adaptationStates = loaded.states;
+    // Crypto gate judges the crypto chain only. Forex judges its own.
+    adaptation = loaded.states.crypto;
     const diagnosticsByKey = {};
-    for (const episode of adaptation.episodes.slice(-3)) {
+    const allEpisodes = [...loaded.states.crypto.episodes,
+      ...loaded.states.forex.episodes];
+    for (const episode of allEpisodes.slice(-6)) {
       const triggerRows = loaded.delivered.filter(r =>
         episode.triggerSignalIds.includes(r.id));
       if (triggerRows.length)
@@ -560,7 +605,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
             expiresAtMs: new Date(row.expires_at).getTime() }));
     }
     await recordAdaptationEpisodes(pool,
-      { ...adaptation, episodes: adaptation.episodes.slice(-3) },
+      { ...adaptation, episodes: allEpisodes.slice(-6) },
       diagnosticsByKey);
     adaptation = { ...adaptation,
       diagnostics: adaptation.activeEpisode
@@ -825,16 +870,19 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   if (forexTarget != null) {
     const forexWork = runForexShadow(pool,
       { fetcher, now, sleep, target: forexTarget, apiKey: forexApiKey,
-        protection: adaptation ? { mode: adaptation.mode,
-          cooldownCombos: adaptation.cooldownCombos,
-          alreadyDeliveredThisBoundary:
-            stored.filter(x => x.telegramSent > 0).length } : null,
+        protection: adaptationStates ? {
+          mode: adaptationStates.forex.mode,
+          cooldownCombos: adaptationStates.forex.cooldownCombos,
+          // Per market cap. Crypto deliveries never consume the
+          // forex protection slot.
+          alreadyDeliveredThisBoundary: 0 } : null,
         // Forex settles inside its own run, after the snapshot above:
         // re-derive protection there so a second delivered loss
         // settling in that run gates the same boundary's delivery.
         refreshProtection: async () => {
-          const { state } = await loadAdaptationState(pool, now());
-          return { mode: state.mode, cooldownCombos: state.cooldownCombos };
+          const { states } = await loadAdaptationState(pool, now());
+          return { mode: states.forex.mode,
+            cooldownCombos: states.forex.cooldownCombos };
         },
         // Behind Franklin's existing switch only: binaryRecipients is
         // the same gate crypto uses (enabled + linked chat + Frequent
@@ -874,7 +922,10 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   const waiting = assets.filter(a => !a.signal)
     .map(a => ({ pair: a.pair, reason: a.reason || 'NO TRADE — waiting.' }));
   const summary = { kind: plan.kind, minuteAt: new Date(plan.claimKey).toISOString(),
-    adaptation: adaptation ? adaptationView(adaptation) : null,
+    adaptation: adaptation ? { ...adaptationView(adaptation),
+      markets: adaptationStates ? {
+        crypto: adaptationView(adaptationStates.crypto),
+        forex: adaptationView(adaptationStates.forex) } : null } : null,
     adaptationError,
     stored, settledCount, waiting, telegramRetries, enabledUsers,
     expiryMinutes: EXPIRY_MINUTES,

@@ -256,7 +256,7 @@ export function chainStats(rows) {
 // have been delivered under the baseline). Chart readings are not in
 // the historical record, so the replay applies tier/cooldown/max-1 and
 // states that limit; the BOS gate is forward-measured from ship day.
-export function replayAdaptation(candidateRows) {
+function replayOneMarket(candidateRows) {
   const rows = sortSettled(candidateRows.filter(r => r.result));
   const baseline = { ...tally(rows), delivered: rows.length, ...chainStats(rows) };
   const delivered = [];
@@ -268,8 +268,8 @@ export function replayAdaptation(candidateRows) {
       mode = 'normal'; episode = null; chain = [];
     }
     if (mode === 'protection') {
-      const tier = row.tier ?? (row.setup === 'fade-1m-t1' ? 1
-        : row.setup === 'fade-1m-t2' ? 2 : 3);
+      const tier = row.tier ?? (String(row.setup || '').endsWith('-t1') ? 1
+        : String(row.setup || '').endsWith('-t2') ? 2 : 3);
       const perBoundary = deliveredThisBoundary.get(windowMs) || 0;
       const blocked = tier !== 1
         || episode.triggerCombos.includes(combo(row))
@@ -403,4 +403,39 @@ export async function readAdaptationLedger(pool, limit = 10) {
     exitedAt: r.exited_at ? iso(ms(r.exited_at)) : null,
     exitReason: r.exit_reason,
   }));
+}
+
+// Per market replay since 2026-12-29. Each market protects itself
+// after its own two delivered losses. Baseline stays the combined
+// delivered record so the total cost stays honest.
+export function replayAdaptation(candidateRows) {
+  const rows = candidateRows.filter(r => r.result);
+  const marketOf = r => r.market
+    || (String(r.setup || '').startsWith('forex') ? 'forex' : 'crypto');
+  const parts = ['crypto', 'forex'].map(m =>
+    replayOneMarket(rows.filter(r => marketOf(r) === m)));
+  const baseline = { ...tally(sortSettled(rows)),
+    delivered: rows.length, ...chainStats(rows) };
+  const adaptedRows = parts.reduce((sum, part) =>
+    sum + part.adapted.delivered, 0);
+  const adapted = {
+    won: parts.reduce((a, p) => a + p.adapted.won, 0),
+    lost: parts.reduce((a, p) => a + p.adapted.lost, 0),
+    draws: parts.reduce((a, p) => a + p.adapted.draws, 0),
+    delivered: adaptedRows,
+    episodes: parts.reduce((a, p) => a + p.adapted.episodes, 0),
+    maxChain: Math.max(0, ...parts.map(p => p.adapted.maxChain || 0)),
+    chains: parts.reduce((a, p) => a + (p.adapted.chains || 0), 0),
+  };
+  adapted.n = adapted.won + adapted.lost;
+  adapted.winRate = adapted.n
+    ? Number((adapted.won / adapted.n * 100).toFixed(1)) : null;
+  adapted.units = Number((adapted.won * 0.8 - adapted.lost).toFixed(1));
+  return { baseline, adapted,
+    frequencyCost: baseline.delivered
+      ? Number(((1 - adapted.delivered / baseline.delivered) * 100)
+        .toFixed(1)) : 0,
+    note: 'Replay is per market. Strong only plus cooldown plus max '
+      + 'one per market per boundary. Historical rows carry no chart '
+      + 'reading, so that gate is measured forward from ship day.' };
 }

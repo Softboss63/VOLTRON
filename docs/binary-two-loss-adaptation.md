@@ -96,3 +96,15 @@ protection is now re-derived after forex settlement, before delivery;
 (2) the stats API and trader page derived adaptation from crypto rows
 alone, hiding forex-triggered episodes — every reader now derives the
 same combined crypto+forex delivered record the cycle gates on.
+
+Update 2026-12-29 evening: protection is now per market. Franklin
+called the system inefficient after only four delivered forex trades
+in a day, and a crypto loss chain had silenced forex weaker tiers for
+hours. The core instruction is preserved inside each market: two
+consecutive delivered losses in crypto protect crypto, and two in
+forex protect forex. One market no longer starves the other. The
+combined delivered record stays visible in stats, replay runs per
+market, and each market keeps its own cooldowns and its own one
+delivered per boundary cap while protected. A win in the other
+market does not exit protection. Exit stays own market delivered win
+or the six hour cap.
