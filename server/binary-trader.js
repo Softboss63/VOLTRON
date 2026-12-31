@@ -46,6 +46,18 @@ import { deriveAdaptationState, protectionGate, settlementDiagnostics,
   readAdaptationLedger } from './binary-adaptation.js';
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
+function forexDailyBreakdown(forexRows, nowMs) {
+  const daily = buildDailyBreakdown({ cryptoRows: [], forexRows, nowMs });
+  const keep = value => Object.fromEntries(
+    ['forexDelivered', 'forexShadow'].map(key => [key, value[key]]));
+  return {
+    ...daily,
+    days: daily.days.map(day => ({ date: day.date, ...keep(day) })),
+    totals: keep(daily.totals),
+    reconciliation: keep(daily.reconciliation),
+  };
+}
+
 export const BINARY_ASSETS = Object.freeze([
   { pair: 'BTC/USD', product: 'BTC-USD', kind: 'crypto' },
   { pair: 'ETH/USD', product: 'ETH-USD', kind: 'crypto' },
@@ -476,7 +488,6 @@ async function combinedAdaptationView(pool, now) {
     liveMarket: BINARY_LIVE_MARKET,
     cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
     markets: states ? { forex: adaptationView(states.forex) } : null,
-    combinedDelivered: tallyOf(delivered),
     forexDelivered: tallyOf(delivered),
     learning: learningSummary(candidates),
     learningScope: 'forex',
@@ -728,10 +739,10 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
     adaptation: await combinedAdaptationView(pool, now),
     previous5m: tallyRows(previous),
     forex,
-    daily: buildDailyBreakdown({ cryptoRows: [], forexRows, nowMs: now() }),
+    daily: forexDailyBreakdown(forexRows, now()),
     chart: null,
     liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
-    note: 'Forex only since 2026-12-31. Crypto history is preserved in storage but is not a live update, report segment or delivery input. Live record of the 1-minute tiers since the rebuild, shadow signals included in the headline tallies and settled against the exact Coinbase candle that closes 60 seconds after entry. Units assume flat 1-unit stakes at 80% payout, so break-even is 55.6%. This measures spot; an OTC platform quote is a different price, and a few dozen trades can look broken or brilliant by chance alone.',
+    note: 'Forex only since 2026-12-31. Crypto history is preserved in storage but is not a live update, report segment or delivery input. Forex reading uses 1 minute candles and 5 minute expiry. Units assume flat 1 unit stakes at 80 percent payout, so break even is 55.6 percent. Broker quote and payout by expiry remain unverified.',
   };
 }
 
@@ -791,7 +802,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
     fundamentals: latest?.summary?.fundamentals || null,
     fundamentalsNote: FUNDAMENTALS_NOTE,
     forex,
-    daily: buildDailyBreakdown({ cryptoRows: [], forexRows, nowMs: now() }),
+    daily: forexDailyBreakdown(forexRows, now()),
     chart: null,
     liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
     platforms: ['Pocket Option', 'Binomo'],

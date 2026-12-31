@@ -256,9 +256,9 @@ export function AdaptationSection({ adaptation, now = Date.now() }) {
     </div>
     {adaptation.markets && <p className="accounting-hint">
       Forex: <strong>{adaptation.markets.forex.mode === 'protection' ? 'protection, Strong only' : 'normal feed'}</strong>.
-      Each market adapts after its own two delivered losses, so one market cannot starve the other.
-      {adaptation.combinedDelivered && <> Combined delivered record: {adaptation.combinedDelivered.won} won,
-      {' '}{adaptation.combinedDelivered.lost} lost.</>}
+      Forex adapts after two delivered losses.
+      {adaptation.forexDelivered && <> Forex delivered record: {adaptation.forexDelivered.won} won,
+      {' '}{adaptation.forexDelivered.lost} lost.</>}
     </p>}
     {active && ep ? <>
       <p role="status"><strong>Protection since {watShort(ep.triggeredAt)} WAT</strong>
