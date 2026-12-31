@@ -37,7 +37,7 @@ import { analyzeFade, snapshotAsset, limitPerWindow, settleExact,
 import { fetchTrades, subminuteReadings, confirmationFor } from './binary-subminute.js';
 import { fundamentals as loadFundamentals, assetFundamentals, newsStateFor, volatilityState } from './binary-fundamentals.js';
 import { runForexShadow, readForexState, loadForexSettledRows, forexClock,
-  FOREX_RECOVERY_AFTER_MS } from './binary-forex.js';
+  FOREX_RECOVERY_AFTER_MS, FOREX_LIVE_PAIR, FOREX_SHADOW_PAIRS } from './binary-forex.js';
 import { runChartShadow, readChartState, analyzeChart } from './binary-chart.js';
 import { buildDailyBreakdown } from './binary-daily.js';
 import { deriveAdaptationState, protectionGate, settlementDiagnostics,
@@ -47,7 +47,7 @@ import { deriveAdaptationState, protectionGate, settlementDiagnostics,
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
 function forexDailyBreakdown(forexRows, nowMs) {
-  const daily = buildDailyBreakdown({ cryptoRows: [], forexRows, nowMs });
+  const daily = buildDailyBreakdown({ cryptoRows: [], forexRows: forexRows.filter(r => r.asset === FOREX_LIVE_PAIR), nowMs });
   const keep = value => Object.fromEntries(
     ['forexDelivered', 'forexShadow'].map(key => [key, value[key]]));
   return {
@@ -442,7 +442,7 @@ export async function loadAdaptationState(pool, nowMs = Date.now()) {
         tier: row.setup === 'forex-fade-1m-t2' ? 2
           : row.setup === 'forex-fade-1m-t3' ? 3 : 1 };
       candidates.push(mapped);
-      if (Number(row.delivered)) delivered.push(mapped);
+      if (Number(row.delivered) && row.asset === FOREX_LIVE_PAIR) delivered.push(mapped);
     }
   } catch { /* forex tables arrive with the first forex cycle */ }
   const forex = deriveAdaptationState(delivered, nowMs);
@@ -485,16 +485,16 @@ async function combinedAdaptationView(pool, now) {
   return {
     ...adaptationView(state,
       await readAdaptationLedger(pool).catch(() => [])),
-    liveMarket: BINARY_LIVE_MARKET,
+    liveMarket: BINARY_LIVE_MARKET, livePair: FOREX_LIVE_PAIR, shadowPairs: [...FOREX_SHADOW_PAIRS],
     cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
     markets: states ? { forex: adaptationView(states.forex) } : null,
     forexDelivered: tallyOf(delivered),
     learning: learningSummary(candidates),
-    learningScope: 'forex',
+    learningScope: 'GBP/USD live; EUR/GBP and USD/JPY shadow only',
+    livePair: FOREX_LIVE_PAIR, shadowPairs: [...FOREX_SHADOW_PAIRS],
     replay: replayAdaptation(delivered),
     techniqueSwitchShadow: replayForexTechniqueSwitch(candidates),
-    replayNote: 'Forex only since 2026-12-31. Crypto history is preserved '
-      + 'but crypto state cannot affect forex delivery or reports.',
+    replayNote: 'GBP/USD only for live delivery, protection and headline reporting since 2026-12-31. EUR/GBP and USD/JPY remain shadow and cannot affect GBP/USD. Crypto history is preserved but crypto state cannot affect forex delivery or reports.',
   };
 }
 
@@ -642,7 +642,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
       regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null,
       subminute: a.subminute ?? null })),
-    liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
+    liveMarket: BINARY_LIVE_MARKET, livePair: FOREX_LIVE_PAIR, shadowPairs: [...FOREX_SHADOW_PAIRS], cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
     setups: ['forex-multitechnique-shadow'], assets, forex, chart };
   try {
     await pool.execute(
@@ -741,8 +741,8 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
     forex,
     daily: forexDailyBreakdown(forexRows, now()),
     chart: null,
-    liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
-    note: 'Forex only since 2026-12-31. Crypto history is preserved in storage but is not a live update, report segment or delivery input. Forex reading uses 1 minute candles and 5 minute expiry. Units assume flat 1 unit stakes at 80 percent payout, so break even is 55.6 percent. Broker quote and payout by expiry remain unverified.',
+    liveMarket: BINARY_LIVE_MARKET, livePair: FOREX_LIVE_PAIR, shadowPairs: [...FOREX_SHADOW_PAIRS], cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
+    note: 'GBP/USD only for live forex delivery and headline reporting since 2026-12-31. EUR/GBP is a shadow specialist and USD/JPY is shadow only. Crypto history is preserved in storage but is not a live update, report segment or delivery input. Forex reading uses 1 minute candles and 5 minute expiry. Units assume flat 1 unit stakes at 80 percent payout, so break even is 55.6 percent. Broker quote and payout by expiry remain unverified.',
   };
 }
 
@@ -804,7 +804,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
     forex,
     daily: forexDailyBreakdown(forexRows, now()),
     chart: null,
-    liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
+    liveMarket: BINARY_LIVE_MARKET, livePair: FOREX_LIVE_PAIR, shadowPairs: [...FOREX_SHADOW_PAIRS], cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
     platforms: ['Pocket Option', 'Binomo'],
     history: (Array.isArray(history) ? history : []).map(h => {
       const tier = tierOf(h.setup);
@@ -855,7 +855,7 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
     nextBoundaryAt: summary?.nextBoundaryAt
       || new Date(Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS).toISOString(),
     expiryMinutes: EXPIRY_MINUTES, cycleSeconds: 60,
-    setups: ['forex-multitechnique-shadow'], liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
+    setups: ['forex-multitechnique-shadow'], liveMarket: BINARY_LIVE_MARKET, livePair: FOREX_LIVE_PAIR, shadowPairs: [...FOREX_SHADOW_PAIRS], cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
     enabledUsers: summary?.enabledUsers ?? null,
     regimes: summary?.regimes || [],
     stored: summary?.stored || [], settledCount: summary?.settledCount || 0,

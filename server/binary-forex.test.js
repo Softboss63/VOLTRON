@@ -208,7 +208,8 @@ test('boundary cycle stores signals (shadow without a delivery channel), dedupes
     now: () => B * 1000 + 9000, target: B * 1000, apiKey: 'k' });
   assert.equal(first.state, 'active');
   assert.equal(first.stored.length, 2);
-  assert.ok(first.stored.every(s => s.shadow && !s.delivered && !s.rollover && /no delivery channel/.test(s.deliveryNote)));
+  assert.ok(first.stored.filter(s => s.pair === 'GBP/USD').every(s => s.shadow && !s.delivered && !s.rollover && /no delivery channel/.test(s.deliveryNote)));
+  assert.ok(first.stored.filter(s => s.pair !== 'GBP/USD').every(s => s.shadow && !s.delivered && /shadow/.test(s.deliveryNote)));
   // The same boundary again stores nothing twice.
   const again = await runForexShadow(pool, { sleep: async () => {},
     fetcher: feed({ 'GBP/USD': gbp, 'USD/JPY': jpy }),
@@ -228,14 +229,16 @@ test('boundary cycle stores signals (shadow without a delivery channel), dedupes
     now: () => (B + 300) * 1000 + 9000, target: (B + 300) * 1000, apiKey: 'k' });
   assert.equal(next.settledCount, 2);
   const page = await readForexState(pool, { now: () => (B + 300) * 1000 + 60000, apiKey: 'k' });
-  assert.deepEqual([page.record.won, page.record.lost, page.record.n], [1, 1, 2]);
-  assert.equal(page.record.winRate, 50);
-  assert.equal(page.promotion.remaining, 198);
+  assert.deepEqual([page.record.won, page.record.lost, page.record.n], [1, 0, 1], 'headline record is GBP/USD only');
+  assert.equal(page.record.winRate, 100);
+  assert.equal(page.promotion.remaining, 199);
+  assert.equal(page.pairs.find(x => x.pair === 'USD/JPY').record.lost, 1, 'shadow history preserved');
   assert.equal(page.bySession, undefined, 'sessions never leave the read model');
   assert.equal(page.session, undefined);
   assert.equal(page.deliveredRecord.n, 0);
-  assert.equal(page.shadowRecord.n, 2);
-  assert.equal(page.history.length >= 2, true);
+  assert.equal(page.shadowRecord.n, 1);
+  assert.equal(page.history.length >= 1, true);
+  assert.ok(page.history.every(h => h.asset === 'GBP/USD'));
 });
 
 test('rollover candidates log separately and never reach the record', async () => {
@@ -313,8 +316,9 @@ test('the trader page renders every forex state without NaN or crypto labels', a
   assert.match(active, /Live — Telegram behind your switch/);
   assert.match(active, /CALL ⬆/);
   assert.match(active, /Shadow-logged, not sent/);
-  assert.match(active, /30 settled forward/);
-  assert.match(active, /18W-12L · 60\.0% of 30 settled/);
+  assert.match(active, /15 settled forward/);
+  assert.match(active, /9W-6L · 60\.0% of 15 settled/);
+  assert.match(active, /SHADOW ONLY/);
   assert.match(active, /0\.8 pips/);
   assert.doesNotMatch(active, /NaN|undefined/);
 });
@@ -377,8 +381,13 @@ test('the read model carries the gates, timing and expected frequency', async ()
   // 6.7 measured per trading day, 6.3 counted after suppressing the
   // GBP/USD New York cell — the original window's 8-9 was the
   // favourable stretch talking.
-  assert.equal(page.expected.perTradingDay, 27.8);
-  assert.match(page.expected.note, /27\.8 counted predictions a trading day/);
+  assert.equal(page.livePair, 'GBP/USD');
+  assert.deepEqual(page.deliveryPairs, ['GBP/USD']);
+  assert.deepEqual(page.shadowPairs, ['EUR/GBP', 'USD/JPY']);
+  assert.equal(page.pairs.find(x => x.pair === 'GBP/USD').executionRole, 'live');
+  assert.equal(page.pairs.find(x => x.pair === 'EUR/GBP').executionRole, 'shadow');
+  assert.equal(page.expected.perTradingDay, 10.1);
+  assert.match(page.expected.note, /10\.1 counted predictions a trading day/);
   assert.match(page.expected.note, /out of 288 five-minute boundaries/);
   // Full-sample labels, below break-even, with the holdout as context.
   assert.ok(page.pairs.filter(x => x.pair !== 'EUR/GBP').every(x => x.belowBreakEven));
@@ -476,7 +485,7 @@ test('the page shows the work: verdict, gates, countdown gap, history and stalen
   assert.match(quiet, /Volatility gate/);
   assert.match(quiet, /fails — ATR14\/ATR60 needs (&gt;|>) 1\.2/);
   assert.match(quiet, /Strong needs 25 or below/, 'gauge draws the three tiers');
-  assert.match(quiet, /27\.8 counted predictions a trading day/);
+  assert.match(quiet, /10\.1 counted predictions a trading day/);
   assert.match(quiet, /Feed health today \(UTC\): 2 boundaries checked/);
   assert.match(quiet, /54\.9%/);
   assert.match(quiet, /54\.6%/);
@@ -909,9 +918,12 @@ test('fresh signals deliver; stale ones shadow-log with the reason', async () =>
   const fresh = await runForexShadow(pool, { sleep: async () => {}, deliver,
     fetcher: feedFor(series(), series({ base: 156.2, step: 0.00001 })),
     now: () => B * 1000 + 36000, target: B * 1000, apiKey: 'k' });
-  assert.ok(sent.length >= 1, 'fresh signal reached the delivery channel');
-  assert.ok(fresh.stored.every(s => s.delivered && s.telegramSent === 1));
-  assert.ok(pool.state.signals.every(r => r.delivered === 1));
+  assert.ok(sent.length >= 1, 'fresh GBP/USD signal reached the delivery channel');
+  assert.ok(sent.every(s => s.pair === 'GBP/USD'), 'only GBP/USD can deliver');
+  assert.ok(fresh.stored.filter(s => s.pair === 'GBP/USD').every(s => s.delivered && s.telegramSent === 1));
+  assert.ok(fresh.stored.filter(s => s.pair !== 'GBP/USD').every(s => s.shadow && /shadow/.test(s.deliveryNote)));
+  assert.ok(pool.state.signals.filter(r => r.asset === 'GBP/USD').every(r => r.delivered === 1));
+  assert.ok(pool.state.signals.filter(r => r.asset !== 'GBP/USD').every(r => r.delivered === 0));
   assert.ok(sent.every(s => s.ageSeconds <= 45));
 
   sent.length = 0;
@@ -920,7 +932,8 @@ test('fresh signals deliver; stale ones shadow-log with the reason', async () =>
     deliver, fetcher: feedFor(series(), series({ base: 156.2, step: 0.00001 })),
     now: () => B * 1000 + 120000, target: B * 1000, apiKey: 'k' });
   assert.equal(sent.length, 0, 'a 120s-old signal is never sent');
-  assert.ok(stale.stored.every(s => s.shadow && /stale at send time/.test(s.deliveryNote)));
+  assert.ok(stale.stored.filter(s => s.pair === 'GBP/USD').every(s => s.shadow && /stale at send time/.test(s.deliveryNote)));
+  assert.ok(stale.stored.filter(s => s.pair !== 'GBP/USD').every(s => s.shadow && /shadow/.test(s.deliveryNote)));
 });
 
 test('switch off means no Telegram; protection means Strong only, one per boundary', async () => {
@@ -928,7 +941,8 @@ test('switch off means no Telegram; protection means Strong only, one per bounda
     deliver: async () => ({ sent: 0, attempted: 0 }),
     fetcher: feedFor(series(), series({ base: 156.2, step: 0.00001 })),
     now: () => B * 1000 + 36000, target: B * 1000, apiKey: 'k' });
-  assert.ok(off.stored.every(s => s.shadow && /switch off/.test(s.deliveryNote)));
+  assert.ok(off.stored.filter(s => s.pair === 'GBP/USD').every(s => s.shadow && /switch off/.test(s.deliveryNote)));
+  assert.ok(off.stored.filter(s => s.pair !== 'GBP/USD').every(s => s.shadow && /shadow/.test(s.deliveryNote)));
 
   const sent = [];
   const guarded = await runForexShadow(fakePool(), { sleep: async () => {},
@@ -940,7 +954,7 @@ test('switch off means no Telegram; protection means Strong only, one per bounda
   assert.equal(sent.length, 1, 'at most one delivered per boundary in protection');
   assert.equal(guarded.stored.filter(s => s.delivered).length, 1);
   assert.ok(guarded.stored.filter(s => !s.delivered)
-    .every(s => /one delivered signal per boundary/.test(s.deliveryNote)));
+    .every(s => /one delivered signal per boundary|shadow/.test(s.deliveryNote)));
 });
 
 test('gap fill recovers more than six dropped boundaries', async () => {
@@ -964,7 +978,7 @@ test('the forex Telegram line is short, labelled and session-free', async () => 
   assert.doesNotMatch(text, /session|london|overlap/i);
 });
 
-test('delivered forex losses count in the two-loss chain like crypto', async () => {
+test('only delivered GBP/USD losses count in the two-loss chain', async () => {
   const { loadAdaptationState } = await import('./binary-trader.js');
   const fxRow = (id, asset, direction, atMin) => ({ id, asset, direction,
     result: 'lost', setup: 'forex-fade-1m-strong', rsi: 20, vol_ratio: 1.5,
@@ -973,12 +987,13 @@ test('delivered forex losses count in the two-loss chain like crypto', async () 
     entry_price: 1.34, exit_price: 1.33, delivered: 1, rollover: 0, entry_delay_seconds: 38 });
   const pool = { async execute(sql) {
     if (sql.includes('binary_forex_signals'))
-      return [[fxRow(1, 'GBP/USD', 'CALL', 0), fxRow(2, 'EUR/GBP', 'PUT', 5)]];
+      return [[fxRow(1, 'GBP/USD', 'CALL', 0), fxRow(2, 'EUR/GBP', 'PUT', 5), fxRow(3, 'USD/JPY', 'PUT', 10), fxRow(4, 'GBP/USD', 'PUT', 15)]];
     return [[]];
   } };
   const { state, delivered } = await loadAdaptationState(pool, B * 1000 + 3600000);
   assert.equal(state.mode, 'protection');
-  assert.deepEqual(state.cooldownCombos.sort(), ['EUR/GBP|PUT', 'GBP/USD|CALL']);
+  assert.deepEqual(state.cooldownCombos.sort(), ['GBP/USD|CALL', 'GBP/USD|PUT']);
+  assert.equal(delivered.length, 2, 'shadow pair history cannot affect GBP/USD protection');
   assert.ok(delivered.every(r => String(r.id).startsWith('fx-')));
 });
 
@@ -1000,7 +1015,7 @@ test('protection refresh after settlement gates the same boundary', async () => 
   assert.ok(sent.length <= 1,
     'at most one delivered once refreshed protection is active');
   assert.ok(result.stored.filter(s => !s.delivered)
-    .every(s => /two-loss protection|cooled down|one delivered signal/.test(s.deliveryNote)),
+    .every(s => /two-loss protection|cooled down|one delivered signal|shadow/.test(s.deliveryNote)),
     'blocked signals say protection shadow-logged them');
 });
 
