@@ -320,6 +320,7 @@ export const FOREX_SIGNAL_COLUMNS = Object.freeze({
   telegram_sent: 'telegram_sent INT NOT NULL DEFAULT 0',
   delivery_age_seconds: 'delivery_age_seconds INT DEFAULT NULL',
   delivery_note: 'delivery_note VARCHAR(255) DEFAULT NULL',
+  telegram_delivered_at: 'telegram_delivered_at DATETIME(3) DEFAULT NULL',
 });
 export async function migrateForexTables(db) {
   const columns = rowsOf(await db.execute(
@@ -370,6 +371,7 @@ export function createForexTables(db) {
         telegram_sent INT NOT NULL DEFAULT 0,
         delivery_age_seconds INT DEFAULT NULL,
         delivery_note VARCHAR(255) DEFAULT NULL,
+        telegram_delivered_at DATETIME(3) DEFAULT NULL,
         rollover BOOLEAN NOT NULL DEFAULT FALSE,
         measured_win_rate DECIMAL(5,1) DEFAULT NULL, measured_n INT DEFAULT NULL,
         UNIQUE KEY uniq_forex_asset_window_setup (asset, window_start, setup),
@@ -800,11 +802,12 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
         await pool.execute(
           `UPDATE binary_forex_signals
            SET delivered=?, telegram_sent=?, delivery_age_seconds=?,
-               delivery_note=?
+               delivery_note=?, telegram_delivered_at=?
            WHERE asset=? AND window_start=? AND setup=?`,
           [delivery.sent > 0 ? 1 : 0, delivery.sent || 0,
            Math.round(ageMs / 1000),
            delivery.note ? String(delivery.note).slice(0, 255) : null,
+           delivery.sent > 0 ? new Date(now()) : null,
            asset.pair, entryAt, asset.signal.setup])
           .catch(() => {});
         stored.push({ pair: asset.pair, executionRole: forexExecutionRole(asset.pair),
@@ -915,19 +918,24 @@ export async function readForexState(pool, { now = Date.now,
   const clock = forexClock(now());
   const state = !apiKey ? 'awaiting-feed' : !clock.open ? 'closed'
     : clock.rollover ? 'rollover' : 'active';
-  let settled = [], history = [], last = null, pending = 0;
+  let settled = [], history = [], telegramHistoryCount = 0, last = null, pending = 0;
   try {
     await createForexTables(pool);
     settled = rowsOf(await pool.execute(
       `SELECT asset, direction, result, session, sessions, session_tier, setup, rollover, delivered, telegram_sent, delivery_age_seconds, delivery_note, expires_at
        FROM binary_forex_signals WHERE result IS NOT NULL ORDER BY expires_at DESC`));
     history = rowsOf(await pool.execute(
-      `SELECT asset, direction, entry_price, exit_price, reasons, window_start,
-              expires_at, result, rsi, vol_ratio, regime, session, setup,
-              sessions, session_tier, rollover, delivered, telegram_sent,
-              delivery_age_seconds, delivery_note,
+      `SELECT asset, direction, entry_price, exit_price, window_start,
+              expires_at, result, rsi, setup, rollover, delivered,
+              telegram_sent, delivery_age_seconds, telegram_delivered_at,
               measured_win_rate, measured_n
-       FROM binary_forex_signals ORDER BY window_start DESC LIMIT 20`));
+       FROM binary_forex_signals
+       WHERE delivered = 1 AND telegram_sent > 0
+       ORDER BY COALESCE(telegram_delivered_at, window_start) DESC
+       LIMIT 50`));
+    telegramHistoryCount = rowsOf(await pool.execute(
+      `SELECT COUNT(*) AS telegram_n FROM binary_forex_signals
+       WHERE delivered = 1 AND telegram_sent > 0`))[0]?.telegram_n || 0;
     pending = rowsOf(await pool.execute(
       'SELECT COUNT(*) AS n FROM binary_forex_signals WHERE result IS NULL'))[0]?.n || 0;
     const row = rowsOf(await pool.execute(
@@ -975,6 +983,43 @@ export async function readForexState(pool, { now = Date.now,
   // (Franklin, 2026-12-22): no session names, labels, splits or tiers
   // leave this read model, in the stats API or anywhere else.
   const deliveredRows = counted.filter(r => Number(r.delivered));
+  // Franklin facing history is Telegram delivered only. Shadow,
+  // suppressed, stale, recovered, rollover and protection blocked rows
+  // never enter this list. Historical delivered forex pairs remain
+  // visible because they actually arrived on Telegram, while new live
+  // delivery remains GBP/USD only.
+  const telegramHistory = history.map(h => {
+    const tier = tierOfSetup(h.setup);
+    const windowStart = iso(h.window_start);
+    const expiresAt = iso(h.expires_at);
+    const deliveredAt = h.telegram_delivered_at
+      ? iso(h.telegram_delivered_at)
+      : new Date(Date.parse(windowStart)
+        + Number(h.delivery_age_seconds || 0) * 1000).toISOString();
+    return {
+      asset: h.asset, pair: h.asset, direction: h.direction,
+      tier, tierName: FOREX_TIERS[tier - 1]?.name || 'Strong',
+      technique: h.setup, setup: h.setup,
+      entryPrice: h.entry_price == null ? null : Number(h.entry_price),
+      exitPrice: h.exit_price == null ? null : Number(h.exit_price),
+      entry_price: h.entry_price, exit_price: h.exit_price,
+      windowStart, window_start: windowStart,
+      expiresAt, expires_at: expiresAt,
+      expiryMinutes: Math.max(0, Math.round(
+        (Date.parse(expiresAt) - Date.parse(windowStart)) / 60000)),
+      deliveredAt, telegramDeliveredAt: deliveredAt,
+      delivered: true, telegramSent: Number(h.telegram_sent) || 0,
+      telegram_sent: Number(h.telegram_sent) || 0,
+      deliveryAgeSeconds: h.delivery_age_seconds == null
+        ? null : Number(h.delivery_age_seconds),
+      result: h.result, rsi: h.rsi,
+      measuredWinRate: h.measured_win_rate == null
+        ? null : Number(h.measured_win_rate),
+      measured_win_rate: h.measured_win_rate,
+      units: h.result === 'won' ? ASSUMED_PAYOUT
+        : h.result === 'lost' ? -1 : h.result === 'draw' ? 0 : null,
+    };
+  });
   return {
     state, reopensAt: clock.reopensAt, shadow: false,
     livePair: FOREX_LIVE_PAIR, deliveryPairs: [FOREX_LIVE_PAIR],
@@ -1032,12 +1077,8 @@ export async function readForexState(pool, { now = Date.now,
         : state === 'rollover'
           ? 'Daily rollover right now (22:00–24:00 UTC). Candidates get logged under the rollover flag, but nothing counts toward the record.'
           : `Telegram delivery approved by Franklin on 2026-12-29, behind his on/off switch. Twelve Data publishes a closed forex candle late (first seen 17-40 seconds after the close), so the engine polls 35 seconds past each 5-minute boundary and retries once at +50 seconds only for a pair whose candle is still unpublished (capped at ${FOREX_RETRY_DAILY_CAP} retry credits a day, inside the free budget while shadow pairs continue to be measured). A signal older than ${FOREX_SEND_MAX_AGE_MS / 1000} seconds at send time is shadow-logged, never sent stale — entering a minute late measured 50.5-52.5% pooled.`, 
-    history: history.filter(h => h.asset === FOREX_LIVE_PAIR).map(h => { const { session, sessions, session_tier,
-        ...rest } = h;
-      return { ...rest,
-        reasons: typeof h.reasons === 'string' ? JSON.parse(h.reasons) : h.reasons,
-        rollover: Boolean(Number(h.rollover)),
-        delivered: Boolean(Number(h.delivered)),
-        window_start: iso(h.window_start), expires_at: iso(h.expires_at) }; }),
+    telegramHistoryCount: Number(telegramHistoryCount) || 0,
+    telegramHistory,
+    history: telegramHistory,
   };
 }

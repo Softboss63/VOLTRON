@@ -73,11 +73,12 @@ function fakePool() {
         return [{ affectedRows: 1 }];
       }
       if (sql.includes('SET delivered=?')) {
-        const row = state.signals.find(r => r.asset === args[4]
-          && +r.window_start === +args[5] && r.setup === args[6]);
+        const row = state.signals.find(r => r.asset === args[5]
+          && +r.window_start === +args[6] && r.setup === args[7]);
         if (!row) return [{ affectedRows: 0 }];
         row.delivered = args[0]; row.telegram_sent = args[1];
         row.delivery_age_seconds = args[2]; row.delivery_note = args[3];
+        row.telegram_delivered_at = args[4];
         return [{ affectedRows: 1 }];
       }
       if (sql.startsWith('UPDATE binary_forex_signals SET result')) {
@@ -91,12 +92,18 @@ function fakePool() {
       }
       if (sql.includes('FROM binary_forex_state'))
         return [state.summary ? [{ summary: state.summary }] : []];
+      if (sql.includes('COUNT(*) AS telegram_n FROM binary_forex_signals'))
+        return [[{ telegram_n: state.signals.filter(r => Number(r.delivered) && Number(r.telegram_sent) > 0).length }]];
       if (sql.includes('COUNT(*) AS n FROM binary_forex_signals'))
         return [[{ n: state.signals.filter(r => !r.result).length }]];
       if (sql.includes('WHERE result IS NULL AND expires_at'))
         return [state.signals.filter(r => !r.result)];
       if (sql.includes('WHERE result IS NOT NULL'))
         return [state.signals.filter(r => r.result)];
+      if (sql.includes('WHERE delivered = 1 AND telegram_sent > 0'))
+        return [state.signals.filter(r => Number(r.delivered) && Number(r.telegram_sent) > 0)
+          .sort((a, b) => Date.parse(b.telegram_delivered_at || b.window_start)
+            - Date.parse(a.telegram_delivered_at || a.window_start))];
       if (sql.includes('FROM binary_forex_signals ORDER BY window_start'))
         return [[...state.signals].reverse()];
       return [{ affectedRows: 1 }];
@@ -237,8 +244,8 @@ test('boundary cycle stores signals (shadow without a delivery channel), dedupes
   assert.equal(page.session, undefined);
   assert.equal(page.deliveredRecord.n, 0);
   assert.equal(page.shadowRecord.n, 1);
-  assert.equal(page.history.length >= 1, true);
-  assert.ok(page.history.every(h => h.asset === 'GBP/USD'));
+  assert.equal(page.history.length, 0, 'shadow rows never enter Telegram history');
+  assert.equal(page.telegramHistoryCount, 0);
 });
 
 test('rollover candidates log separately and never reach the record', async () => {
@@ -764,8 +771,8 @@ test('suppressed signals are never stored or counted; tier records split', async
   const split = await readForexState(settled, { now: () => B * 1000, apiKey: 'k' });
   assert.equal(split.bySessionTier, undefined, 'session tiers never displayed');
   assert.equal(split.bySession, undefined);
-  assert.equal(split.history[0].session, undefined);
-  assert.equal(split.history[0].sessions, undefined);
+  assert.deepEqual(split.history, [], 'non delivered rows stay out of Telegram history');
+  assert.equal(split.telegramHistoryCount, 0);
 });
 
 test('migration adds columns and the setup unique key once, idempotently', async () => {
@@ -1037,4 +1044,83 @@ test('protection is per market so crypto losses never silence forex', async () =
   assert.equal(states.forex.mode, 'normal',
     'crypto protection must not silence forex weaker tiers');
   assert.equal(states.forex.consecutiveDeliveredLosses, 1);
+});
+
+
+test('Telegram history contains only trades actually sent to Telegram', async () => {
+  const pool = fakePool();
+  const base = { direction: 'CALL', entry_price: '1.27000', exit_price: '1.27100',
+    rsi: 24, setup: 'forex-fade-1m-t1', rollover: 0,
+    measured_win_rate: '54.9', measured_n: 579 };
+  pool.state.signals.push(
+    { ...base, asset: 'GBP/USD', window_start: new Date('2026-12-31T08:05:00Z'),
+      expires_at: new Date('2026-12-31T08:10:00Z'), result: 'lost',
+      delivered: 1, telegram_sent: 1, delivery_age_seconds: 36,
+      telegram_delivered_at: new Date('2026-12-31T08:05:36Z') },
+    { ...base, asset: 'USD/JPY', direction: 'PUT', setup: 'forex-fade-1m-t2',
+      window_start: new Date('2026-12-29T08:20:00Z'),
+      expires_at: new Date('2026-12-29T08:21:00Z'), result: 'won',
+      delivered: 1, telegram_sent: 1, delivery_age_seconds: 37,
+      telegram_delivered_at: null },
+    { ...base, asset: 'GBP/USD', window_start: new Date('2026-12-31T08:25:00Z'),
+      expires_at: new Date('2026-12-31T08:30:00Z'), result: 'won',
+      delivered: 0, telegram_sent: 0, delivery_age_seconds: 36,
+      delivery_note: 'shadow-logged during two-loss protection' },
+    { ...base, asset: 'EUR/GBP', window_start: new Date('2026-12-31T08:30:00Z'),
+      expires_at: new Date('2026-12-31T08:35:00Z'), result: 'won',
+      delivered: 0, telegram_sent: 0, delivery_age_seconds: 36,
+      delivery_note: 'shadow specialist' },
+    { ...base, asset: 'GBP/USD', window_start: new Date('2026-12-31T08:35:00Z'),
+      expires_at: new Date('2026-12-31T08:40:00Z'), result: null,
+      delivered: 1, telegram_sent: 0, delivery_age_seconds: 36 },
+  );
+  const page = await readForexState(pool, {
+    now: () => Date.parse('2026-12-31T09:00:00Z'), apiKey: 'k' });
+  assert.equal(page.telegramHistoryCount, 2);
+  assert.equal(page.telegramHistory.length, 2);
+  assert.deepEqual(page.history, page.telegramHistory);
+  assert.deepEqual(page.telegramHistory.map(h => h.pair), ['GBP/USD', 'USD/JPY']);
+  assert.ok(page.telegramHistory.every(h => h.delivered && h.telegramSent > 0));
+  assert.equal(page.telegramHistory[0].deliveredAt, '2026-12-31T08:05:36.000Z');
+  assert.equal(page.telegramHistory[0].expiryMinutes, 5);
+  assert.equal(page.telegramHistory[0].units, -1);
+  assert.equal(page.telegramHistory[1].deliveredAt, '2026-12-29T08:20:37.000Z');
+  assert.equal(page.telegramHistory[1].units, 0.8);
+});
+
+test('Telegram delivered history renders delivered trades only', async t => {
+  const { createElement } = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { createServer } = await import('vite');
+  const vite = await createServer({ server: { middlewareMode: true, hmr: false, ws: false, watch: null } });
+  t.after(() => vite.close());
+  const { ForexSection } = await vite.ssrLoadModule('/src/BinaryTrader.jsx');
+  const pool = fakePool();
+  pool.state.signals.push(
+    { asset: 'GBP/USD', direction: 'CALL', entry_price: '1.27000', exit_price: '1.26900',
+      window_start: new Date('2026-12-31T08:05:00Z'),
+      expires_at: new Date('2026-12-31T08:10:00Z'), result: 'lost', rsi: 16,
+      setup: 'forex-fade-1m-t1', rollover: 0, delivered: 1, telegram_sent: 1,
+      delivery_age_seconds: 36,
+      telegram_delivered_at: new Date('2026-12-31T08:05:36Z'),
+      measured_win_rate: '54.9', measured_n: 579 },
+    { asset: 'GBP/USD', direction: 'PUT', entry_price: '1.26907', exit_price: '1.26900',
+      window_start: new Date('2026-12-31T08:25:00Z'),
+      expires_at: new Date('2026-12-31T08:30:00Z'), result: 'won', rsi: 70,
+      setup: 'forex-fade-1m-t2', rollover: 0, delivered: 0, telegram_sent: 0,
+      delivery_age_seconds: 36, delivery_note: 'protection blocked',
+      measured_win_rate: '51.7', measured_n: 632 },
+  );
+  const forex = await readForexState(pool, {
+    now: () => Date.parse('2026-12-31T09:00:00Z'), apiKey: 'k' });
+  const html = renderToStaticMarkup(createElement(ForexSection, {
+    forex, now: Date.parse('2026-12-31T09:00:00Z') }));
+  assert.match(html, /Telegram delivered history/);
+  assert.match(html, /1 trades arrived on Telegram/);
+  assert.match(html, /Delivered 31 Dec, 09:05 WAT/);
+  assert.match(html, /entry 1\.27/);
+  assert.match(html, /expiry 31 Dec, 09:10 WAT \(5 min\)/);
+  assert.match(html, /sent to Telegram/);
+  assert.doesNotMatch(html, /Recent forex signals|Recent shadow signals/);
+  assert.equal((html.match(/telegram-history/g) || []).length, 1);
 });
