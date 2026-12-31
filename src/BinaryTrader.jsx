@@ -473,22 +473,21 @@ export function ForexSection({ forex, now = Date.now() }) {
 
     <p className="accounting-warning">{forex.otcNote}</p>
 
-    {forex.history?.length > 0 && <>
-      <div className="binary-line"><strong>Recent forex signals</strong>
-        <span className="binary-waiting">settled on the exact expiry candle</span></div>
-      <ul className="binary-history forex-history">
-        {forex.history.slice(0, 10).map((h, i) => <li key={i}>
-          <span className="hist-asset"><strong>{h.asset}</strong> {h.direction}</span>
-          <span className="hist-tier"><span className="tier-tag">{{ 'forex-fade-1m-t2': 'Standard', 'forex-fade-1m-t3': 'Frequent' }[h.setup] || 'Strong'} · {h.measured_win_rate}% full sample</span>
-            <span className="binary-shadow">{h.delivered ? 'sent to Telegram' : 'shadow'}</span>{h.rollover ? <span className="binary-shadow">rollover</span> : ''}</span>
-          <span className="hist-meta">RSI {h.rsi ?? '—'}</span>
-          <span className="hist-time">{watShort(h.window_start)} WAT</span>
-          <span className={h.result ? `hist-result binary-result ${h.result}` : 'hist-result binary-waiting'}>
-            {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result ? 'DRAW' : 'pending'}
-          </span>
-        </li>)}
-      </ul>
-    </>}
+    <div className="binary-line"><strong>Telegram delivered history</strong>
+      <span className="binary-waiting">{forex.telegramHistoryCount ?? forex.telegramHistory?.length ?? 0} trades arrived on Telegram · newest first</span></div>
+    <p className="accounting-hint">Only trades actually sent to Telegram appear here. Shadow, suppressed, stale, recovered, rollover and protection blocked records are excluded.</p>
+    {forex.telegramHistory?.length > 0 ? <ul className="binary-history forex-history telegram-history">
+      {forex.telegramHistory.map((h, i) => <li key={`${h.deliveredAt}-${h.pair}-${i}`}>
+        <span className="hist-asset"><strong>{h.pair || h.asset}</strong> {h.direction}</span>
+        <span className="hist-tier"><span className="tier-tag">{h.tierName || 'Strong'} · {h.technique || h.setup}</span>
+          <span className="binary-shadow">sent to Telegram</span></span>
+        <span className="hist-meta">Delivered {watShort(h.deliveredAt)} WAT · entry {h.entryPrice ?? h.entry_price ?? '—'} · expiry {watShort(h.expiresAt || h.expires_at)} WAT{h.expiryMinutes ? ` (${h.expiryMinutes} min)` : ''} · RSI {h.rsi ?? '—'}{h.units != null ? ` · ${units(h.units)} units` : ''}</span>
+        <span className="hist-time">{watShort(h.windowStart || h.window_start)} WAT</span>
+        <span className={h.result ? `hist-result binary-result ${h.result}` : 'hist-result binary-waiting'}>
+          {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result ? 'DRAW' : 'pending'}
+        </span>
+      </li>)}
+    </ul> : <p className="accounting-hint">No Telegram delivered trades yet.</p>}
 
     <details className="how-it-works"><summary>What didn't earn a place, and why</summary>
       <ul className="binary-reasons">
@@ -599,22 +598,6 @@ export function ChartSection({ chart, now = Date.now() }) {
       </div>
     </div>
     <p className="accounting-warning">{chart.note}</p>
-    {chart.history?.length > 0 && <>
-      <div className="binary-line"><strong>Recent shadow signals</strong>
-        <span className="binary-waiting">settled on the exact expiry candle</span></div>
-      <ul className="binary-history forex-history">
-        {chart.history.map((h, i) => <li key={i}>
-          <span className="hist-asset"><strong>{h.asset}</strong> {h.direction}</span>
-          <span className="hist-tier"><span className="tier-tag">level fade</span>
-            <span className="binary-shadow">shadow</span></span>
-          <span className="hist-meta">RSI {h.rsi ?? '—'}</span>
-          <span className="hist-time">{watShort(h.window_start)} WAT</span>
-          <span className={h.result ? `hist-result binary-result ${h.result}` : 'hist-result binary-waiting'}>
-            {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result ? 'DRAW' : 'pending'}
-          </span>
-        </li>)}
-      </ul>
-    </>}
   </section>;
 }
 

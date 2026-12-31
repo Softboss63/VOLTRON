@@ -587,7 +587,9 @@ test('public stats aggregate tiers without account data', async () => {
   assert.equal(s.livePair,'GBP/USD');
   assert.deepEqual(s.shadowPairs,['EUR/GBP','USD/JPY']);
   assert.equal(s.forex.livePair,'GBP/USD');
-  assert.equal(JSON.stringify(s).includes('telegram'),false);
+  assert.equal(s.forex.telegramHistoryCount,0);
+  assert.deepEqual(s.forex.telegramHistory,[]);
+  assert.equal(/botToken|chatId|telegramToken/i.test(JSON.stringify(s)),false);
   const app=express(); app.use('/api/binary',binaryCycleRouter({pool}));
   const res=await request(app).get('/api/binary/stats');
   assert.equal(res.status,200); assert.equal(res.body.overall.winRate,60);

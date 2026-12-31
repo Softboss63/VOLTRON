@@ -193,3 +193,4 @@
 .daily-table-wrap { overflow-x: auto; margin-top: 14px; }
 .daily-table { min-width: 760px; }
 .daily-table tfoot th, .daily-table tfoot td { font-weight: 800; border-top: 2px solid var(--line, #dfe6e8); }
+.telegram-history .hist-meta, .telegram-history .hist-tier { overflow-wrap:anywhere; }

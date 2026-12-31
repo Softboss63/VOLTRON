@@ -36,3 +36,16 @@ but payout and quote flip risk are unverified. USD/JPY remains shadow
 only. Neither shadow pair can deliver to Telegram, trigger two loss
 protection, or affect GBP/USD headline reporting. Historical rows for
 all pairs remain preserved.
+
+## Telegram delivered history, 2026-12-31
+
+Franklin asked to see only history of trades that arrived on Telegram.
+The trader page history and `forex.history` API field now contain only
+rows with `delivered = 1` and `telegram_sent > 0`. Shadow, suppressed,
+stale, recovered, rollover and protection blocked rows are excluded.
+`forex.telegramHistory` carries the same list with delivered timestamp,
+pair, direction, tier, technique, entry, expiry, result and units.
+`forex.telegramHistoryCount` is the exact delivered count. Historical
+delivered forex pairs remain visible because they actually arrived on
+Telegram. New live delivery remains GBP/USD only, EUR/GBP and USD/JPY
+remain shadow, and crypto updates remain off.
