@@ -49,6 +49,8 @@
 // the forward record and the promotion count.
 import { analyzeFade, settleExact, BREAK_EVEN, ASSUMED_PAYOUT,
   STRONG_RSI_CALL, STRONG_RSI_PUT, VOL_RATIO_MIN } from './binary-analysis.js';
+import { confirmationReading } from './binary-confirmation.js';
+import { atr } from './binary-analysis.js';
 import { forexSessions, sessionTierFor, isSuppressedCell,
   FOREX_PRIME_LABEL } from './forex-sessions.js';
 
@@ -118,6 +120,9 @@ export const FOREX_PAIRS = Object.freeze([
     measured: tierMeasured(57.8, 187, 54.6, 61.1, 0.86) }),
 ]);
 export const FOREX_SETUP = 'forex-fade-1m-t1'; // legacy rows; tiers carry their own setup ids
+export const FOREX_CANDLE_MINUTES = 1;
+export const FOREX_EXPIRY_MINUTES = 5;
+export const FOREX_EVALUATION_CADENCE_MINUTES = 1;
 export const FOREX_PROMOTION_SETTLED = 200;
 export const FOREX_FEED_TIMEOUT_MS = 6000;
 // The gates the page draws, sourced from the rule itself. The JSX used to
@@ -153,8 +158,8 @@ export const FOREX_REJECTED = Object.freeze([
   { pair: 'AUD/USD', reason: 'Strong won 50.9% over 593 trades, 51.9% in holdout. There was never an edge here, and only about one signal a day to gain.' },
   { pair: 'XAU/USD', reason: 'Gold won 50.6% at Strong and 45.5% in holdout on the original August–November window, and it wasn\'t retested — it doesn\'t ship at any tier.' },
   { pair: 'Relaxed volatility gate', reason: 'Dropping the ATR gate to 1.0 in London/overlap hours for Standard and Frequent was tested on the full sample: 36.3 signals a day at 52.2% against 23.5 a day at 52.9% with the gate kept. Frequency bought by dilution, so the gate stays at 1.2 for every tier.' },
-  { pair: 'Book candlestick/chart patterns', reason: 'Fourteen families from Franklin\'s two trading books (engulfing, pin bar, doji, stars, harami, tweezers, inside-bar forms, range/compression breakouts and more) were pre-registered and tested at 1-minute expiry. All fourteen rejected: the best, doji reversal, won 51.5% in holdout (n=14,545) against the 55.6% break-even. Both books warn against exactly this timeframe, and no book setup ships.' },
-  { pair: 'Every-minute evaluation', reason: 'Measured 2026-12-22: about 5x frequency (GBP/USD 53.8/day, USD/JPY 68.3/day) at 51.7-52.6% pooled — dilution toward a coin flip, consecutive signals highly correlated, and 2,880 Twelve Data credits a day against the 800 free cap. Frequency comes from more pairs, not weaker rules.' },
+  { pair: 'Book candlestick/chart patterns', reason: 'Fourteen families from Franklin\'s two trading books (engulfing, pin bar, doji, stars, harami, tweezers, inside-bar forms, range/compression breakouts and more) were pre-registered and tested at 1-minute expiry. All fourteen rejected: the best, doji reversal, won 51.5% in holdout (n=14,545) against the 55.6% break-even. Both books warn against exactly this timeframe, and no book setup ships as a standalone 1 minute expiry signal. Franklin primary configuration from 2026-12-31 is 1 minute candlestick and shape reading with 5 minute expiry; book patterns are confluence features in shadow, not live triggers.' },
+  { pair: 'Every-minute RSI evaluation', reason: 'Measured 2026-12-22: about 5x frequency (GBP/USD 53.8/day, USD/JPY 68.3/day) at 51.7-52.6% pooled — dilution toward a coin flip, consecutive signals highly correlated, and 2,880 Twelve Data credits a day against the 800 free cap. Frequency comes from more pairs, not weaker rules.' },
   { pair: 'Late entry / next-minute framing', reason: 'Measured 2026-12-29: entering 60 seconds after the boundary close collapses the snapback (GBP/USD 50.5%, EUR/GBP 51.1% pooled; USD/JPY 52.5%). At about 30-40 seconds late the rates roughly hold, so delivery is capped at a 45-second signal age and anything older is shadow-logged, never sent.' },
   { pair: 'Eight new setups', reason: 'Trend pullbacks, Asian range fades, Bollinger fades, hour sweeps and breakouts, momentum bursts, EMA-distance fades, liquid-hour EUR/AUD and every-minute Strong were pre-registered and tested on January–November. All ten primary cells failed holdout, most with four-figure samples. Frequency was easy — some print over a hundred signals a day — they just lose.' },
 ]);
@@ -682,6 +687,9 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
               reason: isRecovery && recoveryCapSpent && boundaryMs === target
                 ? 'NO TRADE — this boundary\'s original check was dropped and the daily recovery budget is spent, so it is recorded as missed rather than fetched. The next boundary tries again.'
                 : `NO TRADE — this window was skipped because ${error}. Crypto already finished its boundary; forex never delays it, and the next boundary tries again.` };
+        asset.confirmation = candles ? confirmationReading(candles.filter(c => c.time < boundaryMs / 1000), atr(candles.filter(c => c.time < boundaryMs / 1000), 14)) : null;
+        asset.expiryMinutes = FOREX_EXPIRY_MINUTES;
+        asset.candleMinutes = FOREX_CANDLE_MINUTES;
         asset.attempts = entry.attempts;
         asset.latePoll = entry.latePoll;
         asset.pollDelaySeconds = Math.round((now() - boundaryMs) / 1000);
@@ -706,7 +714,7 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
 
     const stored = [];
     for (const run of boundaryRuns) {
-      const entryAt = new Date(run.at), expiresAt = new Date(run.at + 60000);
+      const entryAt = new Date(run.at), expiresAt = new Date(run.at + FOREX_EXPIRY_MINUTES * 60000);
       for (const asset of run.assets) {
         if (!asset.signal) continue;
         const [insert] = await pool.execute(

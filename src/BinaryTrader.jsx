@@ -167,9 +167,6 @@ function ForexClock({ forex, now }) {
 // instruction having been dropped again.
 
 const dailySegments = [
-  ['combinedDelivered', 'Combined delivered'],
-  ['cryptoDelivered', 'Crypto delivered'],
-  ['cryptoShadow', 'Crypto shadow'],
   ['forexDelivered', 'Forex delivered'],
   ['forexShadow', 'Forex shadow'],
 ];
@@ -187,7 +184,7 @@ const dailyFactor = t => t.profitFactor == null
   : t.profitFactor.toFixed(3);
 
 export function DailySection({ daily }) {
-  const [segment, setSegment] = useState('combinedDelivered');
+  const [segment, setSegment] = useState('forexDelivered');
   if (!daily?.days?.length) return null;
   const total = daily.totals?.[segment];
   const label = dailySegments.find(([key]) => key === segment)?.[1] || segment;
@@ -258,8 +255,7 @@ export function AdaptationSection({ adaptation, now = Date.now() }) {
       </span>
     </div>
     {adaptation.markets && <p className="accounting-hint">
-      Crypto: <strong>{adaptation.markets.crypto.mode === 'protection' ? 'protection, Strong only' : 'normal feed'}</strong>.
-      {' '}Forex: <strong>{adaptation.markets.forex.mode === 'protection' ? 'protection, Strong only' : 'normal feed'}</strong>.
+      Forex: <strong>{adaptation.markets.forex.mode === 'protection' ? 'protection, Strong only' : 'normal feed'}</strong>.
       Each market adapts after its own two delivered losses, so one market cannot starve the other.
       {adaptation.combinedDelivered && <> Combined delivered record: {adaptation.combinedDelivered.won} won,
       {' '}{adaptation.combinedDelivered.lost} lost.</>}
@@ -310,7 +306,7 @@ export function ForexSection({ forex, now = Date.now() }) {
     </div>
     <p className="accounting-hint">
       GBP/USD and USD/JPY run all day and EUR/GBP in its home-market hours — the same three tiers
-      as crypto, Strong, Standard and Frequent, colour-coded, each with its own measured label.
+      Strong, Standard and Frequent, colour-coded, each with its own measured label. RSI is now a feature and baseline, not the engine identity; the multi technique shadow lane below must earn promotion before it can gate delivery.
       GBP/USD and USD/JPY tiers sit <strong>below the 55.6% break-even</strong> on the full
       January–November sample and say so on their cards; EUR/GBP's window cells sit above it.
       You approved Telegram delivery on 29 December knowing the forward record was below
@@ -472,7 +468,7 @@ export function ForexSection({ forex, now = Date.now() }) {
         {forex.byTier?.[2]?.promotion?.settled ?? 0}, Frequent{' '}
         {forex.byTier?.[3]?.promotion?.settled ?? 0}. Two delivered losses in a row in
         forex trigger Strong only protection in forex. Each market protects itself,
-        so crypto losses no longer silence forex and forex losses no longer silence crypto.</p>
+        Crypto updates are off and crypto state cannot affect forex.</p>
       {forex.rolloverLog?.n > 0 && <p className="accounting-hint">Rollover log, kept separate: {record(forex.rolloverLog)}. {forex.rolloverLog.note}</p>}
     </div>
 
@@ -678,7 +674,7 @@ export default function BinaryTrader() {
     <header className="match-header">
       <div>
         <h1>Binary Expert Trader</h1>
-        <p>1-minute signals in three measured tiers, fired only at 5-minute boundaries.</p>
+        <p>Forex only. 1 minute candlestick and shape reading, 5 minute expiry, confirmation zones, regime first technique selection and measured shadow promotion.</p>
       </div>
       <div className="match-header-status">
         <span role="status">{data
@@ -689,47 +685,21 @@ export default function BinaryTrader() {
     </header>
     {error && <p role="alert">{error}</p>}
     {data && <>
-      {(() => { const liveSignals = data.assets.filter(a => a.signal && (!a.signal.expiresAt || new Date(a.signal.expiresAt) > now));
-        return liveSignals.length ? <section className="signal-banner" aria-label="Live signals" aria-live="polite">
-          {liveSignals.map(a => <div key={a.pair} className={`signal-banner-row ${a.signal.direction.toLowerCase()}`}
-            style={a.signal.indicator ? { boxShadow: `inset 6px 0 0 ${a.signal.indicator.fill}` } : undefined}>
-            <span className="signal-asset">{a.pair}</span>
-            <strong className="signal-direction">{a.signal.direction} {a.signal.direction === 'CALL' ? '⬆' : '⬇'}</strong>
-            <TierBadge tier={a.signal.tier} tierName={a.signal.tierName} indicator={a.signal.indicator} confidencePercent={a.signal.confidencePercent}/>
-            {a.signal.belowBreakEven && <span className="binary-below">below break-even at 80%</span>}
-            <span className="signal-clock">{a.signal.expiresAt
-              ? <><b>{countdown(new Date(a.signal.expiresAt) - now)}</b> left · expires {wat(a.signal.expiresAt)} WAT</>
-              : '1-minute expiry'}</span>
-          </div>)}
-          <p className="signal-banner-note">You place the trade yourself — nothing is traded for you.</p>
-        </section> : null; })()}
-
       <section aria-label="Trader switch" className={`binary-switch ${settings.enabled ? 'is-on' : 'is-off'}`}>
         <div className="binary-switch-main">
           <div>
             <strong className="binary-switch-state">Trader is {settings.enabled ? 'ON' : 'OFF'}</strong>
             <p className="switch-line">{settings.enabled
-              ? 'Signals go to your Telegram the moment a boundary produces one. You have seconds, not minutes.'
-              : 'No Telegram until you turn it on. The engine still shadow-logs what it would have signalled.'}</p>
-            <div className="binary-tier-legend" aria-label="Tier colour indicators">
-              {tiers.map(t => <TierBadge key={t.id} tier={t.tier} tierName={t.name} indicator={t.indicator} confidencePercent={t.confidencePercent} />)}
-            </div>
+              ? 'Forex signals go to your Telegram behind this switch. Crypto updates are off.'
+              : 'No Telegram until you turn it on. Forex still shadow logs evidence. Crypto updates are off.'}</p>
           </div>
           <button type="button" className="binary-power" aria-pressed={settings.enabled}
             disabled={saving} onClick={() => save({ enabled: !settings.enabled })}>
             {saving ? 'Saving…' : settings.enabled ? 'Turn OFF' : 'Turn ON'}
           </button>
         </div>
-        {!settings.enabled && <p className="accounting-hint switch-warning">
-          Read this before switching on: Tier 1 measured 57.6% on spot, and the tiers that add frequency measured 54.8% and 54.4% — both <strong>below the 55.6% break-even at an 80% payout</strong>. At that payout the extra signals lose slowly. They need roughly 85%+ payout, or the 2-minute expiry, to be worth taking.
-        </p>}
         <div className="binary-switch-row">
-          <div>
-            <strong>Frequent tier (Tier 3)</strong>
-            <p className="accounting-hint">
-              {frequent ? `RSI 31–35 / 65–69, measured ${pct(frequent.measured.winRate)} over ${frequent.measured.n.toLocaleString('en-US')} trades — below break-even at 80% payout. It takes the total from about ${tiers[1]?.cappedCumulativePerDay} to ${frequent.cappedCumulativePerDay} signals a day.` : ''}
-            </p>
-          </div>
+          <div><strong>Frequent tier</strong><p className="accounting-hint">Frequency remains available, labelled below break even where measured that way. The multi technique rebuild is proving itself in shadow before it replaces live delivery.</p></div>
           <button type="button" className="binary-toggle" aria-pressed={settings.frequentTier}
             disabled={saving} onClick={() => save({ frequentTier: !settings.frequentTier })}>
             {settings.frequentTier ? 'Frequent: ON' : 'Frequent: OFF'}
@@ -737,200 +707,19 @@ export default function BinaryTrader() {
         </div>
         {saveError && <p role="alert" className="accounting-warning">{saveError}</p>}
       </section>
-      <p className="status-line" role="status">{data.assets.some(a => a.signal)
-        ? 'Signals fire only at 5-minute boundaries; the banner above counts down what’s live.'
-        : `No trade right now. Signals fire only at 5-minute boundaries — the next one is ${wat(boundary)} WAT, in ${countdown(boundary - now)}.`}</p>
-
-      <div className="binary-grid">
-        {data.assets.map(asset => <article key={asset.pair}
-          className={`binary-card ${asset.signal ? `${asset.signal.direction.toLowerCase()} tier-card-${asset.signal.tier}` : ''}`} style={asset.signal?.indicator ? { borderColor: asset.signal.indicator.border, boxShadow: `inset 0 6px 0 ${asset.signal.indicator.fill}` } : undefined}>
-          <div className="binary-line">
-            <strong>{asset.pair}</strong>
-            {asset.signal
-              ? <span className="binary-direction">{asset.signal.direction} {asset.signal.direction === 'CALL' ? '⬆' : '⬇'}</span>
-              : <span className="binary-waiting">NO TRADE</span>}
-          </div>
-          {asset.signal && <p className="binary-signal-tier"><TierBadge tier={asset.signal.tier} tierName={asset.signal.tierName} indicator={asset.signal.indicator} confidencePercent={asset.signal.confidencePercent} /></p>}
-          <p className="binary-regime">
-            {asset.regime
-              ? <><span className={`binary-regime-badge ${asset.regime.kind}`}>{regimeArrow(asset.regime)} {asset.regime.label}</span>
-                  <span className="binary-waiting">direction {asset.regime.direction}</span></>
-              : <span className="binary-waiting">Regime unknown — no clean closed candles</span>}
-          </p>
-          <p className="binary-price">{num(asset.price)}</p>
-          <div className="rsi-block">
-            <p className="rsi-line"><span>RSI</span><strong>{asset.rsi ?? '—'}</strong>
-              <small>{asset.rsi == null ? '' : asset.rsi <= 25 || asset.rsi >= 75 ? 'Tier 1 territory'
-                : asset.rsi <= 30 || asset.rsi >= 70 ? 'Tier 2 territory'
-                : asset.rsi <= 35 || asset.rsi >= 65 ? 'Tier 3 territory' : 'not stretched'}</small></p>
-            <RsiGauge rsi={asset.rsi}/>
-            <p className="rsi-scale"><span>0</span><span>25</span><span>50</span><span>75</span><span>100</span></p>
-          </div>
-          {asset.signal?.confirmation && <p className={`binary-confirmation ${asset.signal.confirmation.state}`}>{asset.signal.confirmation.label}</p>}
-          <details className="asset-details"><summary>Readings behind this</summary>
-            <p>Volatility ratio {asset.volRatio ?? '—'}{asset.regime ? ` · efficiency ${asset.regime.er60} · EMA separation ${asset.regime.emaSeparation}` : ''}{asset.candleCloseAt ? ` · candle closed ${wat(asset.candleCloseAt)} WAT` : ''}</p>
-            {asset.subminute && <div className="binary-subminute">
-              <span className="binary-waiting">Sub-minute candles from real Coinbase trades, logged for A/B — they don’t gate signals.</span>
-              <span>{subCandle(asset.subminute.s15, '15s')}</span>
-              <span>{subCandle(asset.subminute.s30, '30s')}</span>
-            </div>}
-          </details>
-          {asset.signal ? <>
-            <p className="accounting-hint">
-              <strong>{asset.signal.setupName}</strong>
-              {asset.signal.shadow ? ' · shadow — nobody had the trader on for this tier, so it went nowhere' : ''}
-              {asset.signal.belowBreakEven ? ' · this tier is below break-even at 80% payout' : ''}
-            </p>
-            <ul className="binary-reasons">{asset.signal.reasons.map(r => <li key={r}>{r}</li>)}</ul>
-            <p className="accounting-hint">
-              {asset.signal.entryAt ? `Entry ${wat(asset.signal.entryAt)} WAT · ` : ''}
-              expiry {asset.signal.expiresAt
-                ? `${wat(asset.signal.expiresAt)} WAT (${new Date(asset.signal.expiresAt) > now ? `${countdown(new Date(asset.signal.expiresAt) - now)} left` : 'expired, settlement lands on the next minute cycle'})`
-                : '1 minute'}.
-            </p>
-          </> : asset.reason && !/mid-minute/i.test(asset.reason) ? <p className="accounting-hint">{plainCopy(asset.reason)}</p> : null}
-        </article>)}
-      </div>
-
-
       <AdaptationSection adaptation={data.adaptation} now={now}/>
 
       <DailySection daily={data.daily}/>
 
       <ForexSection forex={data.forex} now={now}/>
 
-      <ChartSection chart={data.chart} now={now}/>
-
-      <section aria-label="Fundamental analysis" className="binary-card binary-fundamentals">
-        <div className="binary-line">
-          <h2>Market context</h2>
-          <span className="binary-waiting">{data.fundamentals ? `updated ${watShort(data.fundamentals.fetchedAt)} WAT` : 'first quiet minute fills this in'}</span>
-        </div>
-        {data.fundamentals ? <>
-          <div className="binary-fng">
-            {data.fundamentals.fearGreed ? <>
-              <div>
-                <span className={`binary-fng-value band-${data.fundamentals.fearGreed.band}`}>{data.fundamentals.fearGreed.value}</span>
-                <strong> {data.fundamentals.fearGreed.label}</strong>
-                <p className="accounting-hint">Crypto Fear &amp; Greed (alternative.me) · yesterday {data.fundamentals.fearGreed.yesterday ?? '—'} · 7-day average {data.fundamentals.fearGreed.avg7d} · 30-day {data.fundamentals.fearGreed.avg30d} · trend {data.fundamentals.fearGreed.trend}</p>
-                <div className="binary-fng-gauge" role="img" aria-label={`Fear and Greed ${data.fundamentals.fearGreed.value} of 100, ${data.fundamentals.fearGreed.label}`}>
-                  <span className="binary-fng-marker" style={{ left: `${data.fundamentals.fearGreed.value}%` }} />
-                </div>
-                <p className="binary-fng-scale"><span>0 extreme fear</span><span>50 neutral</span><span>100 extreme greed</span></p>
-              </div>
-            </> : <p className="accounting-hint">Fear &amp; Greed unavailable right now; the last good value returns on the next refresh.</p>}
-            <div>
-              <strong>Market: {data.fundamentals.market?.volatility.label}</strong>
-              <p className="accounting-hint">News flow {data.fundamentals.market?.news.intensity}, {data.fundamentals.market?.news.sentiment} · {data.fundamentals.market?.news.headlinesLastHour} {data.fundamentals.market?.news.headlinesLastHour === 1 ? 'headline' : 'headlines'} in the last hour · {data.fundamentals.market?.news.highImpactLast2h} high-impact in the last 2 hours{data.fundamentals.market?.volatility.reasons.length ? ` · ${data.fundamentals.market.volatility.reasons.join(' · ')}` : ''}</p>
-              <p className="accounting-hint">Per asset: {data.assets.map(a => a.fundamentals ? `${a.pair.split('/')[0]} ${a.fundamentals.volatility.state} (news ${a.fundamentals.news.intensity}, ${a.fundamentals.news.sentiment})` : `${a.pair.split('/')[0]} —`).join(' · ')}</p>
-            </div>
-          </div>
-          {data.fundamentals.market?.news.highImpact.length > 0 && <p className="accounting-warning">⚠ High-impact right now: {data.fundamentals.market.news.highImpact.map(h => `${h.title} (${h.source}, ${watShort(h.publishedAt)} WAT)`).join(' · ')}</p>}
-          <ul className="binary-news">
-            {data.fundamentals.headlines.slice(0, 5).map((h, i) => <li key={i}>
-              <span className={`binary-news-impact ${h.impact}`}>{h.impact}</span>
-              <span>{h.link ? <a href={h.link} target="_blank" rel="noreferrer">{h.title}</a> : h.title}
-                <small> {h.source} · {watShort(h.publishedAt)} WAT · {h.category} · {h.sentiment}{h.assets.length ? ` · ${h.assets.join(' ')}` : ''}{h.macro ? ' · macro' : ''}</small></span>
-            </li>)}
-          </ul>
-          <details className="how-it-works"><summary>Why context doesn’t gate signals</summary>
-            <p>{plainCopy(data.fundamentalsNote)} Sources: {data.fundamentals.sources?.map(x => `${x.name} ${x.ok ? '✓' : '✗'}`).join(' · ')} — free public feeds, refreshed on quiet minutes so news can never delay a boundary signal.</p>
-            <div className="record-grid">
-              <RecordTable title="By volatility (shadow)" entries={data.live?.byVolState}/>
-              <RecordTable title="By Fear & Greed (shadow)" entries={data.live?.byFearGreed}/>
-              <RecordTable title="By news flow (shadow)" entries={data.live?.byNewsIntensity}/>
-            </div>
-          </details>
-        </> : <p className="accounting-hint">No fundamentals cache yet. Quiet minutes refresh Fear &amp; Greed and the news feeds; boundary cycles never fetch news, because a slow headline mustn't cost you the 15-second signal window.</p>}
+      <section aria-label="Multi technique forex shadow" className="binary-card">
+        <div className="binary-line"><h2>Multi technique forex rebuild</h2><span className="forex-state state-active">Shadow canary</span></div>
+        <p className="accounting-hint">Regime first, confirmation zones from swing structure, dominant trend pullback resumption, break and retest reversal, range mean reversion, liquidity sweep, volatility expansion, support and resistance reaction, book pattern confluence and internal session context. RSI is one feature only. Similarity scoring allows imperfect swings and wicks through zones, with invalidation distance and false positive bands measured before promotion.</p>
+        <p className="accounting-hint">Timeframe matrix, same walk forward folds: RSI Strong at 5 minute expiry measured 58.57% over 1,178, plus 64.0 units, profit factor 1.131, maximum chain 10 and drawdown minus 22.8 units. At 1 minute expiry it measured 56.14% over 1,197, plus 12.6 units. Multi technique model at 5 minute expiry measured 54.28% over 5,116, minus 117.4 units. Frequency and accuracy still conflict, and no cell measured 80%.</p>
+        <p className="accounting-hint">Confirmation pullback and reversal entries measured 47.75% at 1 minute expiry and 47.98% at 5 minute expiry over about 5,500 when traded naively after confirmation, so confirmation is context and invalidation logic in shadow, not a live trigger until forward evidence earns it. Similarity bands did not separate winners: 50 to 64 measured 50.20%, 65 to 79 measured 47.19%, 80 plus measured 47.64%. Book patterns as features did not beat the no book model on AUC.</p>
+        {data.adaptation?.techniqueSwitchShadow && <p className="accounting-hint">Technique switch shadow replay: {data.adaptation.techniqueSwitchShadow.adapted.sample} adapted signals, {data.adaptation.techniqueSwitchShadow.adapted.winRate ?? '—'}% win rate, {data.adaptation.techniqueSwitchShadow.adapted.units} units, maximum chain {data.adaptation.techniqueSwitchShadow.adapted.maxChain}. It does not gate Telegram.</p>}
       </section>
-
-      <section aria-label="Signal tiers" className="binary-card">
-        <div className="binary-line">
-          <h2>The tiers, and what each one costs</h2>
-          <span className="binary-waiting">break-even {data.breakEven}% at {Math.round(data.assumedPayout * 100)}% payout</span>
-        </div>
-        <p className="accounting-hint">Each row shows the signals that tier <em>adds</em>, because a blended rate would hide the decision you're actually making. Daily totals are after the two-per-window correlation cap, best tier first; signals cluster in volatile stretches, so quiet evenings and sudden bursts are both normal.</p>
-        <div className="binary-tiers">
-          {tiers.map(tier => <article key={tier.id} className={`binary-tier tier-card-${tier.tier}`} style={{ borderColor: tier.indicator?.border, boxShadow: `inset 0 6px 0 ${tier.indicator?.fill}` }}>
-            <div className="binary-line">
-              <TierBadge tier={tier.tier} tierName={tier.name} indicator={tier.indicator} confidencePercent={tier.confidencePercent} />
-              <span className={tier.belowBreakEven ? 'binary-below' : 'binary-above'}>
-                {tier.belowBreakEven ? 'below break-even' : 'above break-even'}
-              </span>
-            </div>
-            <p className="binary-tier-rate">{pct(tier.measured.winRate)}<small>measured over {tier.measured.n.toLocaleString('en-US')} trades</small></p>
-            <dl className="tier-facts">
-              <div><dt>Fires when</dt><dd>{tier.rsiLabel}, with expanding volatility</dd></div>
-              <div><dt>Adds</dt><dd>about {tier.addedPerDay} a day (~{tier.cappedCumulativePerDay} a day in total, after the cap)</dd></div>
-              <div><dt>2-minute expiry</dt><dd>{pct(tier.twoMinuteWinRate)}</dd></div>
-              <div><dt>Evidence</dt><dd>train {pct(tier.measured.train)} · holdout {pct(tier.measured.holdout)} · 95% interval {tier.measured.ci}</dd></div>
-            </dl>
-            <p className="accounting-hint"><strong>Live so far:</strong> {record(tier.live)}</p>
-          </article>)}
-        </div>
-      </section>
-
-      <section aria-label="Real record" className="binary-card">
-        <div className="binary-line">
-          <h2>Real record — 1-minute tiers, live</h2>
-          <span className="binary-direction">{record(data.live?.overall)}</span>
-        </div>
-        <div className="record-grid">
-          <RecordTable title="By asset" entries={data.live?.byAsset}/>
-          <RecordTable title="By direction" entries={data.live?.byDirection}/>
-          <RecordTable title="15s/30s confirmation (shadow A/B)" entries={data.live?.byConfirmation}/>
-        </div>
-        <details className="how-it-works"><summary>How this record is counted</summary>
-          <p>{data.live?.note}</p>
-          {data.live?.confirmationNote && <p>{plainCopy(data.live.confirmationNote)}</p>}
-          {data.live?.previous5m?.n > 0 && <p>Previous 5-minute fade, kept separate so its stronger rule can’t flatter this record: {record(data.live.previous5m)}.</p>}
-        </details>
-        <div className="binary-line">
-          <strong>Last 10 settled</strong>
-          <span className="binary-waiting">display only — it doesn't steer the engine</span>
-        </div>
-        {data.last10?.sequence?.length > 0
-          ? <p className="binary-sequence" aria-label="Last 10 results, oldest first">
-              {(data.last10.entries || data.last10.sequence.map(result => ({ result }))).map((e, i) =>
-                <span key={i} className={`binary-chip tier-chip ${e.result === 'W' ? 'won' : e.result === 'L' ? 'lost' : 'draw'}`} style={e.indicator ? { boxShadow: `0 0 0 2px ${e.indicator.border}` } : undefined} title={e.tier ? `${e.asset} ${e.direction} · Tier ${e.tier} ${e.tierName} · ${e.confidencePercent}% confidence` : e.result}>{e.result}{e.tier ? <small>{e.tier}</small> : null}</span>)}
-            </p>
-          : <p className="accounting-hint">Nothing settled under the 1-minute tiers yet. At a true 57%, ten trades will often show 30% or 90% by chance, so no gate tightens or relaxes on this panel.</p>}
-      </section>
-
-      <details className="how-it-works binary-evidence" aria-label="Backtest evidence">
-        <summary>Why the tiers look like this</summary>
-        <p>1-minute signals in three honest tiers, taken only at 5-minute candle boundaries — that’s where the backtest found the edge, and evaluating every minute dilutes it below break-even. Each asset shows its live regime, but the regime never decides the trade.</p>
-        <ul className="binary-reasons">
-          <li><strong>Trend pullbacks:</strong> {data.honesty?.trendPullback}</li>
-          <li><strong>Range swings:</strong> {data.honesty?.rangeSwing}</li>
-          <li><strong>The combination:</strong> {data.honesty?.combined}</li>
-          <li><strong>Why boundaries only:</strong> {data.honesty?.boundary}</li>
-          <li><strong>What these signals mostly are:</strong> {data.honesty?.trendExtension}</li>
-          <li><strong>Frequency, honestly:</strong> {data.honesty?.frequency}</li>
-          <li><strong>The OTC warning:</strong> {data.honesty?.otc}</li>
-          <li><strong>Two minutes is better:</strong> {data.honesty?.twoMinute}</li>
-          <li><strong>About the 80/20 target:</strong> {data.honesty?.target8020}</li>
-          <li>{data.honesty?.oldEngine}</li>
-        </ul>
-        <p className="accounting-hint">
-          The regime label is the backtest's combined classifier: trend needs a 60-minute efficiency ratio of at least 0.25 with EMA21 separated from EMA50 by 0.3·ATR60 in the same direction, swing/range needs efficiency at most 0.15 with the EMAs close together, and everything else is transitional. Forex runs separately above, in shadow, because its old Yahoo feed was degenerate and its evidence is thinner. {data.droppedAssets?.map(d => `${d.pair}: ${d.reason}`).join(' ')}
-        </p>
-      </details>
-
-      <h2 className="history-heading">Signal history</h2>
-      {data.history.length ? <ul className="binary-history">
-        {data.history.map((h, i) => <li key={i}>
-          <span className="hist-asset"><strong>{h.asset}</strong> {h.direction}</span>
-          <span className="hist-tier">{h.tier
-            ? <span className="tier-tag" style={h.indicator ? { boxShadow: `inset 4px 0 0 ${h.indicator.fill}` } : undefined}>T{h.tier} {h.tierName} · {h.confidencePercent}%</span>
-            : h.setupLabel}{h.shadow ? <span className="binary-shadow">shadow</span> : ''}</span>
-          <span className="hist-meta">RSI {h.rsi ?? '—'}{h.regime ? ` · ${h.regime}${h.regime_direction ? ` (${h.regime_direction})` : ''}` : ''}{h.confirmation ? ` · ${h.confirmation}` : ''}</span>
-          <span className="hist-time">{watShort(h.window_start)} WAT{h.entry_delay_seconds != null ? ` (+${h.entry_delay_seconds}s)` : ''}</span>
-          <span className={h.result ? `hist-result binary-result ${h.result}` : 'hist-result binary-waiting'}>
-            {h.result === 'won' ? 'WIN' : h.result === 'lost' ? 'LOSE' : h.result ? 'DRAW' : `expires ${wat(h.expires_at)} WAT`}
-          </span>
-        </li>)}</ul>
-        : <p className="accounting-hint">No signals yet. The engine only fires at a 5-minute boundary when RSI is genuinely stretched with expanding volatility, so some hours will be silent. Shadow signals land here too, labelled, whether or not anyone has the trader on.</p>}
       <p className="accounting-warning">{data.disclaimer}</p>
     </>}
   </section>;

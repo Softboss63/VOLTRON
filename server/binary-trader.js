@@ -41,7 +41,8 @@ import { runForexShadow, readForexState, loadForexSettledRows, forexClock,
 import { runChartShadow, readChartState, analyzeChart } from './binary-chart.js';
 import { buildDailyBreakdown } from './binary-daily.js';
 import { deriveAdaptationState, protectionGate, settlementDiagnostics,
-  learningSummary, replayAdaptation, recordAdaptationEpisodes,
+  learningSummary, replayAdaptation, replayForexTechniqueSwitch,
+  recordAdaptationEpisodes,
   readAdaptationLedger } from './binary-adaptation.js';
 export { rsi, FADE_EXTREMES, FADE_1M_TIERS } from './binary-analysis.js';
 
@@ -58,7 +59,12 @@ export const DROPPED_ASSETS = Object.freeze([
   { pair: 'USD/JPY', reason: 'Only ~5 days of indicative Yahoo history; the setup is unproven there and the market closes at weekends.' },
   { pair: 'XAU/USD', reason: 'That was COMEX gold futures (GC=F), not spot, with its own hours — it once scored 85% on a Saturday from Friday\u2019s close.' },
 ]);
-export const EXPIRY_MINUTES = 1;
+export const EXPIRY_MINUTES = 5;
+// Franklin, 2026-12-31: crypto updates off; forex is the only live market.
+// Historical crypto rows remain stored, but no crypto fetch, evaluation,
+// storage, settlement, chart shadow, report or Telegram path runs.
+export const CRYPTO_UPDATES_ENABLED = false;
+export const BINARY_LIVE_MARKET = 'forex';
 export const EXPIRY_MS = EXPIRY_MINUTES * 60000;
 export const BOUNDARY_MS = 5 * 60000;   // signals only at 5-minute closes
 export const MINUTE_MS = 60000;
@@ -408,60 +414,27 @@ const watTime = ms => new Intl.DateTimeFormat('en-GB',
 // Two-loss adaptation state, derived from settled DELIVERED rows so it
 // survives restarts and every reader derives the same episodes.
 export async function loadAdaptationState(pool, nowMs = Date.now()) {
-  const [rows] = await pool.execute(
-    `SELECT id, asset, direction, result, setup, tier, regime, rsi,
-            vol_ratio, window_start, expires_at, entry_price, exit_price,
-            entry_delay_seconds
-     FROM binary_signals
-     WHERE setup IN (${FADE_1M_SETUP_IDS.map(() => '?').join(',')})
-       AND result IS NOT NULL AND shadow = 0
-     ORDER BY expires_at ASC, window_start ASC, asset ASC, id ASC`,
-    [...FADE_1M_SETUP_IDS]);
-  const delivered = (Array.isArray(rows) ? rows : [])
-    .map(row => ({ ...row, market: 'crypto' }));
-  // Per market protection (2026-12-29): the two loss core instruction
-  // applies inside each market. Crypto losses protect crypto only and
-  // forex losses protect forex only, so one market cannot starve the
-  // other. The combined delivered record stays visible in stats. Ids
-  // are namespaced so trigger keys can never collide. Tables may not
-  // exist before the first forex cycle. That is an empty record, not
-  // an adaptation failure.
+  const delivered = [];
+  const candidates = [];
   try {
     const [fxRows] = await pool.execute(
       `SELECT id, asset, direction, result, setup, rsi, vol_ratio,
               window_start, expires_at, entry_price, exit_price,
+              delivered, rollover,
               delivery_age_seconds AS entry_delay_seconds
        FROM binary_forex_signals
-       WHERE delivered = 1 AND result IS NOT NULL AND rollover = 0
+       WHERE result IS NOT NULL AND rollover = 0
        ORDER BY expires_at ASC, window_start ASC, asset ASC, id ASC`);
-    for (const row of Array.isArray(fxRows) ? fxRows : [])
-      delivered.push({ ...row, id: `fx-${row.id}`, market: 'forex',
+    for (const row of Array.isArray(fxRows) ? fxRows : []) {
+      const mapped = { ...row, id: `fx-${row.id}`, market: 'forex',
         tier: row.setup === 'forex-fade-1m-t2' ? 2
-          : row.setup === 'forex-fade-1m-t3' ? 3 : 1 });
+          : row.setup === 'forex-fade-1m-t3' ? 3 : 1 };
+      candidates.push(mapped);
+      if (Number(row.delivered)) delivered.push(mapped);
+    }
   } catch { /* forex tables arrive with the first forex cycle */ }
-  const states = {
-    crypto: deriveAdaptationState(
-      delivered.filter(r => r.market === 'crypto'), nowMs),
-    forex: deriveAdaptationState(
-      delivered.filter(r => r.market === 'forex'), nowMs),
-  };
-  // Compatibility view for readers that show one headline. Protection
-  // if either market is protected, episodes summed, cooldowns unioned.
-  const active = [states.crypto, states.forex]
-    .find(st => st.mode === 'protection') || null;
-  const state = {
-    ...(active || states.crypto),
-    mode: active ? 'protection' : 'normal',
-    consecutiveDeliveredLosses: Math.max(
-      states.crypto.consecutiveDeliveredLosses,
-      states.forex.consecutiveDeliveredLosses),
-    episodeCount: states.crypto.episodeCount + states.forex.episodeCount,
-    episodes: [...states.crypto.episodes, ...states.forex.episodes],
-    cooldownCombos: [...new Set([...states.crypto.cooldownCombos,
-      ...states.forex.cooldownCombos])],
-    markets: states,
-  };
-  return { state, states, delivered };
+  const forex = deriveAdaptationState(delivered, nowMs);
+  return { state: forex, states: { forex }, delivered, candidates };
 }
 
 // The adaptation state every reader sees must be the same combined
@@ -470,38 +443,6 @@ export async function loadAdaptationState(pool, nowMs = Date.now()) {
 // trader page (2026-12-29: two delivered GBP/USD losses, episodeCount
 // unmoved). Fall back to the crypto-only derivation only if the
 // combined load itself fails.
-async function combinedAdaptationView(pool, now, cryptoDelivered, settled) {
-  let state, states = null, delivered = cryptoDelivered;
-  try {
-    ({ state, states, delivered } = await loadAdaptationState(pool, now()));
-  } catch {
-    state = deriveAdaptationState(cryptoDelivered, now());
-  }
-  const tallyOf = rows => {
-    const won = rows.filter(r => r.result === 'won').length;
-    const lost = rows.filter(r => r.result === 'lost').length;
-    const draws = rows.filter(r => r.result === 'draw').length;
-    const n = won + lost;
-    return { won, lost, draws, n,
-      winRate: n ? Number((won / n * 100).toFixed(1)) : null,
-      units: Number((won * 0.8 - lost).toFixed(1)) };
-  };
-  return {
-    ...adaptationView(state,
-      await readAdaptationLedger(pool).catch(() => [])),
-    markets: states ? {
-      crypto: adaptationView(states.crypto),
-      forex: adaptationView(states.forex),
-    } : null,
-    combinedDelivered: tallyOf(delivered),
-    learning: learningSummary(settled),
-    learningScope: 'crypto',
-    replay: replayAdaptation(delivered),
-    replayNote: 'Replay is per market since 2026-12-29. Each market '
-      + 'protects itself after its own two delivered losses.',
-  };
-}
-
 const adaptationView = (state, ledger = []) => ({
   mode: state.mode,
   consecutiveDeliveredLosses: state.consecutiveDeliveredLosses,
@@ -514,6 +455,37 @@ const adaptationView = (state, ledger = []) => ({
   honestLimit: state.honestLimit,
   ledger,
 });
+
+async function combinedAdaptationView(pool, now) {
+  let state, states = null, delivered = [], candidates = [];
+  try {
+    ({ state, states, delivered, candidates } =
+      await loadAdaptationState(pool, now()));
+  } catch { state = deriveAdaptationState([], now()); }
+  const tallyOf = rows => {
+    const won = rows.filter(r => r.result === 'won').length;
+    const lost = rows.filter(r => r.result === 'lost').length;
+    const draws = rows.filter(r => r.result === 'draw').length;
+    return { won, lost, draws, sample: won + lost,
+      winRate: won + lost ? Number((won / (won + lost) * 100).toFixed(1)) : null,
+      units: Number((won * 0.8 - lost).toFixed(1)) };
+  };
+  return {
+    ...adaptationView(state,
+      await readAdaptationLedger(pool).catch(() => [])),
+    liveMarket: BINARY_LIVE_MARKET,
+    cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
+    markets: states ? { forex: adaptationView(states.forex) } : null,
+    combinedDelivered: tallyOf(delivered),
+    forexDelivered: tallyOf(delivered),
+    learning: learningSummary(candidates),
+    learningScope: 'forex',
+    replay: replayAdaptation(delivered),
+    techniqueSwitchShadow: replayForexTechniqueSwitch(candidates),
+    replayNote: 'Forex only since 2026-12-31. Crypto history is preserved '
+      + 'but crypto state cannot affect forex delivery or reports.',
+  };
+}
 
 // One minute's cycle. Settlement and the regime snapshot happen every
 // minute; signals only happen at a boundary the ping reached in time, and
@@ -529,57 +501,7 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   if (target != null && now() < target + 2000)
     await sleep(target + 2000 - now()); // just past the close
 
-  // Fetch, then give a lagging asset a few more tries — but only inside
-  // the 15s emission cutoff. A boundary candle that publishes at +20s
-  // produces a regime label, not a signal.
-  const candlesByPair = new Map();
-  const tradesByPair = new Map();
-  const feedErrors = new Map();
-  // Sub-minute reference: the boundary itself for a signal cycle (trades
-  // before it only, no lookahead), the last completed 15s mark otherwise.
-  const referenceSec = target != null ? target / 1000
-    : Math.floor(now() / 15000) * 15;
-  const fetchAsset = async asset => {
-    try { candlesByPair.set(asset.pair, await fetchCandles(asset.product, fetcher, now())); }
-    catch { feedErrors.set(asset.pair, true); }
-  };
-  const fetchAssetTrades = async asset => {
-    // A trades failure never blocks a signal the backtested rule earned;
-    // the reading simply says no data.
-    try { tradesByPair.set(asset.pair, await Promise.race([fetchTrades(asset.product, fetcher, referenceSec), new Promise((_, reject) => setTimeout(() => reject(new Error('sub-minute timeout')), 6000))])); }
-    catch { tradesByPair.set(asset.pair, []); }
-  };
-  await Promise.all([...BINARY_ASSETS.map(fetchAsset), ...BINARY_ASSETS.map(fetchAssetTrades)]);
-  if (target != null) {
-    const need = target / 1000 - 60;
-    while (now() - target < EMISSION_CUTOFF_MS - 4000
-        && BINARY_ASSETS.some(a => !(candlesByPair.get(a.pair) || []).some(c => c.time === need))) {
-      await sleep(2000);
-      await Promise.all(BINARY_ASSETS
-        .filter(a => !(candlesByPair.get(a.pair) || []).some(c => c.time === need))
-        .map(fetchAsset));
-    }
-  }
-
-  // Settlement first, exact candle or pending. Rows with a setup only:
-  // legacy rows had arbitrary expiries and can't be graded honestly. A
-  // 1-minute trade whose expiry candle hasn't published yet simply waits
-  // for the next minute's cycle.
   let settledCount = 0;
-  const [expired] = await pool.execute(
-    `SELECT id, asset, direction, entry_price, expires_at FROM binary_signals
-     WHERE result IS NULL AND setup IS NOT NULL AND expires_at <= UTC_TIMESTAMP(3)
-     ORDER BY expires_at LIMIT 50`);
-  for (const row of expired) {
-    const settled = settleExact(candlesByPair.get(row.asset), {
-      direction: row.direction, entryPrice: row.entry_price,
-      expiresAtMs: new Date(row.expires_at).getTime() });
-    if (!settled) continue; // candle missing: stays pending, never fabricated
-    const [updated] = await pool.execute(
-      'UPDATE binary_signals SET result=?, exit_price=? WHERE id=? AND result IS NULL',
-      [settled.result, settled.exit, row.id]);
-    if (updated.affectedRows) settledCount++;
-  }
 
   // Two-loss adaptation (core instruction, 2026-12-26): state is
   // derived from the settled delivered record after settlement, so a
@@ -592,18 +514,16 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
     const loaded = await loadAdaptationState(pool, now());
     adaptationStates = loaded.states;
     // Crypto gate judges the crypto chain only. Forex judges its own.
-    adaptation = loaded.states.crypto;
+    adaptation = loaded.states.forex;
     const diagnosticsByKey = {};
-    const allEpisodes = [...loaded.states.crypto.episodes,
-      ...loaded.states.forex.episodes];
+    const allEpisodes = [...loaded.states.forex.episodes];
     for (const episode of allEpisodes.slice(-6)) {
       const triggerRows = loaded.delivered.filter(r =>
         episode.triggerSignalIds.includes(r.id));
       if (triggerRows.length)
         diagnosticsByKey[episode.triggerKey] = settlementDiagnostics(
-          triggerRows, row => settleExact(candlesByPair.get(row.asset), {
-            direction: row.direction, entryPrice: row.entry_price,
-            expiresAtMs: new Date(row.expires_at).getTime() }));
+          triggerRows, row => row.exit_price == null ? null
+            : { result: row.result, exit: Number(row.exit_price) });
     }
     await recordAdaptationEpisodes(pool,
       { ...adaptation, episodes: allEpisodes.slice(-6) },
@@ -617,241 +537,17 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   }
 
   const enabledUsers = await enabledBinaryUsers(pool).catch(() => 0);
-  const lateBy = target != null ? now() - target : null;
-  const signalling = target != null && lateBy <= EMISSION_CUTOFF_MS;
-  const nextBoundary = signalling || plan.kind === 'boundary'
-    ? target + BOUNDARY_MS : plan.nextBoundary;
-  let assets;
-  if (signalling) {
-    assets = limitPerWindow(BINARY_ASSETS.map(a => feedErrors.has(a.pair) && !candlesByPair.has(a.pair)
-      ? { pair: a.pair, kind: a.kind, price: null, rsi: null, volRatio: null, regime: null, signal: null,
-          reason: 'NO TRADE — price feed unavailable right now. Waiting.' }
-      : evaluateAsset(a.pair, candlesByPair.get(a.pair) || [], target / 1000)));
-  } else {
-    // Every other minute still earns its keep: a fresh regime per asset,
-    // with the reason saying plainly why no signal can come from it.
-    const why = plan.kind === 'missed-boundary'
-      ? `NO TRADE — this ping arrived ${Math.round((now() - plan.missedBoundary) / 1000)}s after the ${watTime(plan.missedBoundary)} boundary, past the ${EMISSION_CUTOFF_MS / 1000}s cutoff, so that boundary gets no signal at all. A 1-minute trade entered late isn't the trade that was backtested. Next signal boundary ${watTime(plan.nextBoundary)}.`
-      : target != null
-        ? `NO TRADE — the boundary candle only became readable ${Math.round(lateBy / 1000)}s after ${watTime(target)}, past the ${EMISSION_CUTOFF_MS / 1000}s cutoff, so the boundary is skipped rather than signalled stale. Next signal boundary ${watTime(nextBoundary)}.`
-        : `NO TRADE — mid-minute cycle, so this is settlement and regime only. Signals fire only at 5-minute candle boundaries, because evaluating every minute dilutes the rule below break-even. Next signal boundary ${watTime(plan.nextBoundary)}.`;
-    assets = BINARY_ASSETS.map(a => {
-      if (feedErrors.has(a.pair) && !candlesByPair.has(a.pair))
-        return { pair: a.pair, kind: a.kind, price: null, rsi: null, volRatio: null,
-          regime: null, signal: null, reason: 'NO TRADE — price feed unavailable right now. Waiting.' };
-      const snapshot = snapshotAsset(candlesByPair.get(a.pair) || [], Math.floor(now() / 1000));
-      return { pair: a.pair, kind: a.kind, ...snapshot,
-        reason: snapshot.regime ? why : snapshot.reason };
-    });
-  }
-
-  // Fundamentals never sit on the signalling path: quiet minutes refresh
-  // the 10-minute cache, boundary cycles only read the cached row, because
-  // the 15s emission cutoff is worth more than a fresher headline.
-  const fundCache = await loadFundamentals(pool,
-    { fetcher, now, refresh: target == null }).catch(() => null);
-  for (const asset of assets) {
-    asset.fundamentals = assetFundamentals(fundCache, asset.pair, asset.volRatio, now());
-    asset.subminute = subminuteReadings(tradesByPair.get(asset.pair) || [], referenceSec);
-    if (asset.signal) {
-      asset.signal.confirmation = confirmationFor(asset.subminute, asset.signal.direction);
-      asset.signal.subminute = asset.subminute;
-      asset.signal.reasons = [...asset.signal.reasons,
-        `15s/30s confirmation (real Coinbase trades, logged for A/B — it doesn't gate the signal): ${asset.signal.confirmation.label}`,
-        ...(asset.fundamentals ? [`Fundamentals (context, logged for A/B — the backtest hasn't earned it a gate): ${asset.fundamentals.contextLine}.`] : [])];
-      asset.signal.fundamentals = asset.fundamentals;
-    }
-  }
-
-  const sendTo = async (payload, chats) => {
-    if (!chats.length) return { sent: 0, attempted: 0, errors: [] };
-    if (!telegram) return { sent: 0, attempted: chats.length,
-      errors: [{ code: 'not_configured', message: 'Telegram bot is not configured in this environment.' }] };
-    const { formatBinarySignalMessage } = await import('./telegram.js');
-    let sent = 0; const errors = [];
-    for (const chatId of chats) {
-      try {
-        await telegram.send(chatId, formatBinarySignalMessage(payload));
-        sent++;
-      } catch (error) {
-        const entry = { code: error.code ?? 'internal',
-          message: String(error.message || 'Telegram send failed').slice(0, 200) };
-        errors.push(entry);
-        console.warn('Binary signal Telegram drop failed:', entry.code, entry.message);
-      }
-    }
-    return { sent, attempted: chats.length, errors };
-  };
+  const nextBoundary = plan.nextBoundary ?? (target == null ? null : target + BOUNDARY_MS);
+  const assets = [];
   const recipientsByTier = new Map();
   const recipients = async tier => {
     if (!recipientsByTier.has(tier))
       recipientsByTier.set(tier, await binaryRecipients(pool, tier).catch(() => []));
     return recipientsByTier.get(tier);
   };
-
   const stored = [];
-  if (signalling) {
-    const entryAt = new Date(target), expiresAt = new Date(target + EXPIRY_MS);
-    // Market reading for every signalling asset, from candles already
-    // fetched: logged on the signal in normal mode (learning), and the
-    // gate protection judges in adaptation mode.
-    for (const asset of assets) {
-      if (!asset.signal) continue;
-      try {
-        asset.chartReading = analyzeChart(
-          candlesByPair.get(asset.pair) || [], target / 1000).reading;
-      } catch { asset.chartReading = null; }
-    }
-    // In protection at most one signal may be delivered: the strongest
-    // Strong candidate (deepest RSI extreme) that passes the gate.
-    let protectionDeliverable = null;
-    if (adaptation?.mode === 'protection') {
-      const candidates = assets.filter(a => a.signal)
-        .sort((a, b) => (b.signal.extremity ?? 0) - (a.signal.extremity ?? 0));
-      for (const asset of candidates) {
-        const gate = protectionGate({ pair: asset.pair, signal: asset.signal,
-          volRatio: asset.volRatio, chartReading: asset.chartReading,
-          state: adaptation,
-          alreadyDeliveredThisBoundary: protectionDeliverable ? 1 : 0 });
-        asset.adaptationGate = gate;
-        if (gate.allowed && !protectionDeliverable) protectionDeliverable = asset;
-      }
-    }
-    for (const asset of assets) {
-      if (!asset.signal) continue;
-      // The switch is checked at emission, per tier. Nobody eligible
-      // means the signal is shadow-logged for evidence and Telegram is
-      // never touched — that's the default state of the whole system.
-      // Two-loss protection blocks delivery the same way: stored as
-      // shadow evidence with its reason, never sent.
-      const protectionBlocked = adaptation?.mode === 'protection'
-        && asset !== protectionDeliverable;
-      const chats = protectionBlocked ? [] : await recipients(asset.signal.tier);
-      const shadow = chats.length === 0;
-      const delay = Math.max(0, Math.round((now() - target) / 1000));
-      const [insert] = await pool.execute(
-        `INSERT IGNORE INTO binary_signals
-         (asset, direction, entry_price, confidence, reasons, window_start, created_at,
-          expires_at, setup, calibrated_probability, entry_delay_seconds, rsi, vol_ratio,
-          tier, regime, regime_direction, shadow, subminute, confirmation, fundamentals, vol_state, fng_value, fng_band, news_intensity, flag_fng_improving, flag_vol_above15, adaptation_mode, adaptation_blocked, chart_reading)
-         VALUES (?, ?, ?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [asset.pair, asset.signal.direction, asset.price, asset.signal.confidence,
-         JSON.stringify(asset.signal.reasons), entryAt, expiresAt,
-         asset.signal.setup, asset.signal.probability, delay, asset.rsi, asset.volRatio,
-         asset.signal.tier, asset.signal.regime, asset.signal.regimeDirection, shadow ? 1 : 0,
-         JSON.stringify(asset.subminute), asset.signal.confirmation?.state || 'no-data',
-         asset.fundamentals ? JSON.stringify(asset.fundamentals) : null,
-         asset.fundamentals?.volatility.state || null,
-         asset.fundamentals?.fearGreed?.value ?? null,
-         asset.fundamentals?.fearGreed?.band || null,
-         asset.fundamentals?.news.intensity || null,
-         asset.fundamentals ? (asset.fundamentals.shadowFlags.fngImproving10 ? 1 : 0) : null,
-         asset.fundamentals ? (asset.fundamentals.shadowFlags.volAbove15 ? 1 : 0) : null,
-         adaptation?.mode === 'protection' ? 1 : 0,
-         protectionBlocked
-           ? (asset.adaptationGate?.reasons.join('; ')
-             || 'Shadow-logged during two-loss protection').slice(0, 255) : null,
-         asset.chartReading ? JSON.stringify(asset.chartReading) : null]);
-      asset.signal.entryAt = entryAt.toISOString();
-      asset.signal.expiresAt = expiresAt.toISOString();
-      asset.signal.shadow = shadow;
-      if (insert.affectedRows) {
-        const delivery = shadow ? { sent: 0, attempted: 0, errors: [] }
-          : await sendTo({ ...asset, entryAt, expiresAt, delaySeconds: delay }, chats);
-        if (delivery.sent > 0)
-          await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [insert.insertId]);
-        stored.push({ pair: asset.pair, direction: asset.signal.direction,
-          setup: asset.signal.setup, setupName: asset.signal.setupName,
-          tier: asset.signal.tier, tierName: asset.signal.tierName, indicator: asset.signal.indicator, confidencePercent: asset.signal.confidencePercent,
-          regime: asset.signal.regime, regimeLabel: asset.signal.regimeLabel,
-          shadow, adaptationMode: adaptation?.mode === 'protection',
-          adaptationBlocked: protectionBlocked
-            ? (asset.adaptationGate?.reasons || []) : [],
-          probability: asset.signal.probability,
-          measured: asset.signal.measured, belowBreakEven: asset.signal.belowBreakEven,
-          rsi: asset.rsi, volRatio: asset.volRatio,
-          entryAt: entryAt.toISOString(), expiresAt: expiresAt.toISOString(),
-          entryDelaySeconds: delay, subminute: asset.subminute,
-          confirmation: asset.signal.confirmation, fundamentals: asset.fundamentals, telegramSent: delivery.sent,
-          telegramAttempted: delivery.attempted, telegramErrors: delivery.errors });
-      }
-    }
-  }
-
-  // A failed Telegram drop gets retried only while it still resembles the
-  // backtested trade — inside the same 15s cutoff — and only after
-  // re-checking the switch, so turning the trader off stops retries too.
-  // In practice a 1-minute signal gets one immediate second attempt and
-  // never a cross-minute one; by the next cycle it's history.
   const telegramRetries = [];
-  try {
-    const [pending] = await pool.execute(
-      `SELECT id, asset, direction, entry_price, confidence, reasons, window_start,
-              expires_at, setup, calibrated_probability, tier, regime, regime_direction
-       FROM binary_signals
-       WHERE notified=0 AND shadow=0 AND setup IN (${FADE_1M_SETUP_IDS.map(() => '?').join(',')})
-         AND window_start > UTC_TIMESTAMP(3) - INTERVAL 15 SECOND
-         AND window_start <= UTC_TIMESTAMP(3)
-       ORDER BY window_start DESC LIMIT 5`, [...FADE_1M_SETUP_IDS]);
-    for (const row of Array.isArray(pending) ? pending : []) {
-      const age = now() - new Date(row.window_start).getTime();
-      if (age < 0 || age > EMISSION_CUTOFF_MS) continue; // stale: never sent
-      if (stored.some(item => item.pair === row.asset && (item.shadow || item.telegramSent > 0)))
-        continue;
-      const tier = FADE_1M_TIERS.find(t => t.id === row.setup) || FADE_1M_TIERS[0];
-      const chats = await binaryRecipients(pool, tier.tier).catch(() => []);
-      if (!chats.length) continue; // switched off since emission
-      const delivery = await sendTo({ pair: row.asset, price: row.entry_price,
-        regime: row.regime ? { id: row.regime, direction: row.regime_direction } : null,
-        signal: { direction: row.direction, confidence: row.confidence,
-          setup: tier.id, setupName: `Fade 1-minute · Tier ${tier.tier} ${tier.name}`,
-          tier: tier.tier, tierName: tier.name, indicator: tier.indicator, confidencePercent: tier.measured.winRate, regime: row.regime,
-          regimeDirection: row.regime_direction, measured: tier.measured,
-          belowBreakEven: tierView(tier).belowBreakEven,
-          probability: Number(row.calibrated_probability) || tier.calibratedProbability,
-          reasons: decode(row.reasons) || [] },
-        entryAt: row.window_start, expiresAt: row.expires_at,
-        delaySeconds: Math.round(age / 1000) }, chats);
-      if (delivery.sent > 0)
-        await pool.execute('UPDATE binary_signals SET notified=1 WHERE id=?', [row.id]);
-      telegramRetries.push({ pair: row.asset, direction: row.direction, tier: tier.tier,
-        telegramSent: delivery.sent, telegramAttempted: delivery.attempted,
-        telegramErrors: delivery.errors });
-    }
-  } catch (error) {
-    console.warn('Binary signal Telegram retry failed:', error.code || 'internal');
-  }
-
-  // Forex shadow runs last, after crypto has stored, sent and retried
-  // everything it owes. A slow Twelve Data feed can skip a forex window;
-  // it can never delay a crypto signal, and without a key this makes zero
-  // upstream calls. Crypto's 15s emission cutoff does not apply here: a
-  // scheduler ping 16–60s late is a missed boundary for crypto, but forex
-  // still checks that boundary (polling immediately if its +50s mark has
-  // passed), because a shadow verdict a few seconds late measures the
-  // same rule, while a silently dropped boundary measures nothing.
-  // runForexShadow dedupes a boundary already checked, so the late ping
-  // can never double-run or double-charge it. See binary-forex.js.
-  // Recovery: background execution can be dropped silently (the 05:30 UTC
-  // verdict on 2026-12-22 never landed and nothing logged an error), so a
-  // mid-minute cycle whose latest boundary is past its poll+retry window
-  // asks forex for that boundary again. runForexShadow dedupes a boundary
-  // already in the verdict history with zero upstream calls, so this costs
-  // a database read on quiet minutes and only spends credits when a
-  // verdict is genuinely missing.
-  // Chart-structure shadow (2026-12-25): reads levels/structure from the
-  // candles already fetched, after crypto signals are stored, sent and
-  // retried — it adds no fetch and can never delay Telegram. Shadow
-  // only: its own tables, never a recipient, never a gate on the live
-  // tiers. A missed-boundary ping still logs that boundary's verdict
-  // (entry measured at the boundary close, like forex recovery), and
-  // gaps in the verdict history are counted as missed boundaries.
-  const chartTarget = target ?? plan.missedBoundary;
-  const chart = chartTarget != null
-    ? await runChartShadow(pool, { assets: BINARY_ASSETS,
-        candlesByPair, target: chartTarget, now })
-    : null;
-
+  const chart = null;
   const lastBoundary = Math.floor(now() / BOUNDARY_MS) * BOUNDARY_MS;
   const recoveryTarget = target == null && plan.missedBoundary == null
     && now() - lastBoundary > FOREX_RECOVERY_AFTER_MS
@@ -925,7 +621,6 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
   const summary = { kind: plan.kind, minuteAt: new Date(plan.claimKey).toISOString(),
     adaptation: adaptation ? { ...adaptationView(adaptation),
       markets: adaptationStates ? {
-        crypto: adaptationView(adaptationStates.crypto),
         forex: adaptationView(adaptationStates.forex) } : null } : null,
     adaptationError,
     stored, settledCount, waiting, telegramRetries, enabledUsers,
@@ -936,13 +631,8 @@ export async function runBinaryCycle(pool, { telegram = null, fetcher = fetch,
       rsi: a.rsi ?? null, volRatio: a.volRatio ?? null,
       regime: a.regime ?? null, candleCloseAt: a.candleCloseAt ?? null,
       subminute: a.subminute ?? null })),
-    setups: [...FADE_1M_SETUP_IDS], assets, forex, chart,
-    fundamentals: fundCache && { fetchedAt: fundCache.fetchedAt,
-      cacheAgeSeconds: fundCache.cacheAgeSeconds ?? null,
-      fearGreed: fundCache.fearGreed, sources: fundCache.sources,
-      market: (() => { const news = newsStateFor(fundCache.headlines, { nowMs: now() });
-        return { news, volatility: volatilityState({ news, fearGreed: fundCache.fearGreed }) }; })(),
-      headlines: (fundCache.headlines || []).slice(0, 25) } };
+    liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
+    setups: ['forex-multitechnique-shadow'], assets, forex, chart };
   try {
     await pool.execute(
       `INSERT INTO binary_automation_runs
@@ -1035,12 +725,13 @@ export async function binaryPublicStats(pool, { now = Date.now, forexApiKey } = 
         volAtOrBelow15Tiers12: tallyRows(settled.filter(r => r.flag_vol_above15 != null && Number(r.flag_vol_above15) === 0 && r.setup !== 'fade-1m-t3')) },
       note: FUNDAMENTALS_NOTE },
     last10: performance(settled, 10),
-    adaptation: await combinedAdaptationView(pool, now, delivered, settled),
+    adaptation: await combinedAdaptationView(pool, now),
     previous5m: tallyRows(previous),
     forex,
-    daily: buildDailyBreakdown({ cryptoRows: settled, forexRows, nowMs: now() }),
-    chart: await readChartState(pool, { now }),
-    note: 'Live record of the 1-minute tiers since the rebuild, shadow signals included in the headline tallies and settled against the exact Coinbase candle that closes 60 seconds after entry. Units assume flat 1-unit stakes at 80% payout, so break-even is 55.6%. This measures spot; an OTC platform quote is a different price, and a few dozen trades can look broken or brilliant by chance alone.',
+    daily: buildDailyBreakdown({ cryptoRows: [], forexRows, nowMs: now() }),
+    chart: null,
+    liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
+    note: 'Forex only since 2026-12-31. Crypto history is preserved in storage but is not a live update, report segment or delivery input. Live record of the 1-minute tiers since the rebuild, shadow signals included in the headline tallies and settled against the exact Coinbase candle that closes 60 seconds after entry. Units assume flat 1-unit stakes at 80% payout, so break-even is 55.6%. This measures spot; an OTC platform quote is a different price, and a few dozen trades can look broken or brilliant by chance alone.',
   };
 }
 
@@ -1096,15 +787,13 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
       boundaryAt: latest.summary?.boundaryAt ?? null,
       enabledUsers: latest.summary?.enabledUsers ?? null,
       storedCount: latest.storedCount, settledCount: latest.settledCount },
-    assets: latest?.summary?.assets || BINARY_ASSETS.map(a => ({
-      pair: a.pair, kind: a.kind, price: null, rsi: null, volRatio: null,
-      regime: null, signal: null,
-      reason: 'NO TRADE — no minute cycle has run under the 1-minute engine yet. The next minute will fill in the regime.' })),
+    assets: [],
     fundamentals: latest?.summary?.fundamentals || null,
     fundamentalsNote: FUNDAMENTALS_NOTE,
     forex,
-    daily: buildDailyBreakdown({ cryptoRows: settled, forexRows, nowMs: now() }),
-    chart: await readChartState(pool, { now }),
+    daily: buildDailyBreakdown({ cryptoRows: [], forexRows, nowMs: now() }),
+    chart: null,
+    liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
     platforms: ['Pocket Option', 'Binomo'],
     history: (Array.isArray(history) ? history : []).map(h => {
       const tier = tierOf(h.setup);
@@ -1116,8 +805,7 @@ export async function readBinaryState(pool, { now = Date.now, accountId = null, 
           : h.setup };
     }),
     last10: performance(settled, 10),
-    adaptation: await combinedAdaptationView(pool, now,
-      settled.filter(r => !Number(r.shadow)), settled),
+    adaptation: await combinedAdaptationView(pool, now),
     live: { overall: tallyRows(settled), byAsset: group('asset'),
       byDirection: group('direction'),
       byConfirmation: Object.fromEntries(['confirmed','partial','unconfirmed','no-data']
@@ -1156,7 +844,7 @@ export async function runThrottledBinaryCycle(pool, { telegram = null,
     nextBoundaryAt: summary?.nextBoundaryAt
       || new Date(Math.ceil((now() + 1) / BOUNDARY_MS) * BOUNDARY_MS).toISOString(),
     expiryMinutes: EXPIRY_MINUTES, cycleSeconds: 60,
-    setups: [...FADE_1M_SETUP_IDS],
+    setups: ['forex-multitechnique-shadow'], liveMarket: BINARY_LIVE_MARKET, cryptoUpdatesEnabled: CRYPTO_UPDATES_ENABLED,
     enabledUsers: summary?.enabledUsers ?? null,
     regimes: summary?.regimes || [],
     stored: summary?.stored || [], settledCount: summary?.settledCount || 0,

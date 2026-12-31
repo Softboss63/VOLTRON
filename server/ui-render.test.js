@@ -125,9 +125,9 @@ test('polish regressions: a loss is never tier green, and the stake caption name
   // a Tier 1 loss rendered deep green beside the wins. Result owns the
   // fill now; the tier only rings it.
   assert.doesNotMatch(trader, /binary-chip[^>]*style=\{tierStyle/);
-  assert.match(trader, /boxShadow: `0 0 0 2px \$\{e\.indicator\.border\}`/);
+  assert.match(trader, /Multi technique forex rebuild/);
   assert.match(polish, /\.binary-chip\.lost \{ background: var\(--red\)/);
-  assert.match(trader, /signal-banner/); // live signal pinned above the switch
+  assert.match(trader, /Crypto updates are off/);
   assert.doesNotMatch(trader, /you asked for frequency|decisive/);
 
   const { suggestedUnitDetail, suggestedUnit } = await import('../src/stake.js');
@@ -194,12 +194,12 @@ test('daily profit and loss section renders segments without dashes in its copy'
         grossProfitUnits: 0, grossLossUnits: 0, profitFactor: null, netUnits: 0, units: 0 } } };
   const daily = { definition: 'Profit factor means gross profit units divided by gross loss units.',
     period: { from: '2026-12-22', to: '2026-12-29', days: 8 },
-    days: [{ date: '2026-12-29', combinedDelivered: tally }],
-    totals: { combinedDelivered: tally } };
+    days: [{ date: '2026-12-29', forexDelivered: tally }],
+    totals: { forexDelivered: tally } };
   const html = renderToStaticMarkup(createElement(DailySection, { daily }));
   assert.match(html, /Daily profit and loss/);
-  assert.match(html, /Combined delivered/);
-  assert.match(html, /Crypto delivered/);
+  assert.match(html, /Forex delivered/);
+  assert.doesNotMatch(html, /Crypto delivered/);
   assert.match(html, /Forex shadow/);
   assert.match(html, /Profit factor/);
   assert.match(html, /plus 0\.60/);
