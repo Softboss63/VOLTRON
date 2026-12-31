@@ -198,9 +198,9 @@ test('daily profit and loss section renders segments without dashes in its copy'
     totals: { forexDelivered: tally } };
   const html = renderToStaticMarkup(createElement(DailySection, { daily }));
   assert.match(html, /Daily profit and loss/);
-  assert.match(html, /Forex delivered/);
+  assert.match(html, /GBP\/USD delivered/);
   assert.doesNotMatch(html, /Crypto delivered/);
-  assert.match(html, /Forex shadow/);
+  assert.match(html, /GBP\/USD shadow/);
   assert.match(html, /Profit factor/);
   assert.match(html, /plus 0\.60/);
   assert.match(html, /minus 1\.00/);

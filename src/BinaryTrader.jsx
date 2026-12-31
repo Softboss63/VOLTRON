@@ -167,8 +167,8 @@ function ForexClock({ forex, now }) {
 // instruction having been dropped again.
 
 const dailySegments = [
-  ['forexDelivered', 'Forex delivered'],
-  ['forexShadow', 'Forex shadow'],
+  ['forexDelivered', 'GBP/USD delivered'],
+  ['forexShadow', 'GBP/USD shadow'],
 ];
 const dailyDate = value => new Intl.DateTimeFormat('en-GB',
   { timeZone: 'UTC', weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
@@ -237,8 +237,8 @@ export function DailySection({ daily }) {
           .map(([key, text]) => row(key, total.tiers[key], text))}</tbody>
       </table>
     </div>}
-    <p className="accounting-hint">Forex delivered starts on 29 Dec 2026. Earlier forex
-      signals remain in forex shadow. Rollover signals stay out of every daily total.</p>
+    <p className="accounting-hint">GBP/USD delivered reporting starts on 29 Dec 2026. Earlier GBP/USD
+      signals remain in GBP/USD shadow. EUR/GBP and USD/JPY history is preserved in shadow records and does not affect GBP/USD reporting. Rollover signals stay out of every daily total.</p>
   </section>;
 }
 
@@ -255,9 +255,9 @@ export function AdaptationSection({ adaptation, now = Date.now() }) {
       </span>
     </div>
     {adaptation.markets && <p className="accounting-hint">
-      Forex: <strong>{adaptation.markets.forex.mode === 'protection' ? 'protection, Strong only' : 'normal feed'}</strong>.
-      Forex adapts after two delivered losses.
-      {adaptation.forexDelivered && <> Forex delivered record: {adaptation.forexDelivered.won} won,
+      GBP/USD: <strong>{adaptation.markets.forex.mode === 'protection' ? 'protection, Strong only' : 'normal feed'}</strong>.
+      GBP/USD adapts after two delivered GBP/USD losses. EUR/GBP and USD/JPY are shadow only and cannot trigger protection.
+      {adaptation.forexDelivered && <> GBP/USD delivered record: {adaptation.forexDelivered.won} won,
       {' '}{adaptation.forexDelivered.lost} lost.</>}
     </p>}
     {active && ep ? <>
@@ -301,14 +301,13 @@ export function ForexSection({ forex, now = Date.now() }) {
     || now - lastAt >= (forex.staleAfterMinutes ?? 15) * 60000);
   return <section aria-label="Forex signals" className="binary-card forex-shadow">
     <div className="binary-line">
-      <h2>Forex — live to Telegram, behind your switch</h2>
+      <h2>GBP/USD only — live to Telegram, behind your switch</h2>
       <span className={`forex-state state-${forex.state}`}>{stateLabel}</span>
     </div>
     <p className="accounting-hint">
-      GBP/USD and USD/JPY run all day and EUR/GBP in its home-market hours — the same three tiers
-      Strong, Standard and Frequent, colour-coded, each with its own measured label. RSI is now a feature and baseline, not the engine identity; the multi technique shadow lane below must earn promotion before it can gate delivery.
-      GBP/USD and USD/JPY tiers sit <strong>below the 55.6% break-even</strong> on the full
-      January–November sample and say so on their cards; EUR/GBP's window cells sit above it.
+      GBP/USD is the only live execution and headline reporting pair. EUR/GBP remains a shadow specialist and USD/JPY remains shadow only; neither delivers to Telegram or affects GBP/USD protection or reporting. RSI is a feature and baseline, not the engine identity; the multi technique shadow lane must earn promotion before it can gate delivery.
+      GBP/USD tiers sit <strong>below the 55.6% break-even</strong> on the full
+      January–November sample and say so plainly.
       You approved Telegram delivery on 29 December knowing the forward record was below
       break-even: fresh signals go to Telegram while your switch is on, anything stale,
       recovered or protection-blocked is shadow-logged with its reason, never sent late.
@@ -347,7 +346,7 @@ export function ForexSection({ forex, now = Date.now() }) {
         className={`forex-pair ${pair.signal ? pair.signal.direction.toLowerCase() : ''}`}
         style={pair.signal?.indicator ? { borderColor: pair.signal.indicator.border, boxShadow: `inset 0 6px 0 ${pair.signal.indicator.fill}` } : undefined}>
         <div className="binary-line">
-          <strong>{pair.pair}</strong>
+          <strong>{pair.pair}</strong> <span className="binary-waiting">{pair.executionRole === 'live' ? 'LIVE' : pair.pair === 'EUR/GBP' ? 'SHADOW SPECIALIST' : 'SHADOW ONLY'}</span>
           {pair.signal && live
             ? <span className="binary-direction">{pair.signal.direction} {pair.signal.direction === 'CALL' ? '⬆' : '⬇'}</span>
             : <span className="binary-waiting">{forex.state === 'closed' ? 'MARKET CLOSED'

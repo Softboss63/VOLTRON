@@ -120,6 +120,13 @@ export const FOREX_PAIRS = Object.freeze([
     measured: tierMeasured(57.8, 187, 54.6, 61.1, 0.86) }),
 ]);
 export const FOREX_SETUP = 'forex-fade-1m-t1'; // legacy rows; tiers carry their own setup ids
+// Franklin, 2026-12-31: pick one market. GBP/USD is the only live
+// execution and headline reporting pair. EUR/GBP remains a shadow
+// specialist and USD/JPY remains shadow only; neither can deliver,
+// trigger protection, or affect GBP/USD reporting.
+export const FOREX_LIVE_PAIR = 'GBP/USD';
+export const FOREX_SHADOW_PAIRS = Object.freeze(['EUR/GBP', 'USD/JPY']);
+export const forexExecutionRole = pair => pair === FOREX_LIVE_PAIR ? 'live' : 'shadow';
 export const FOREX_CANDLE_MINUTES = 1;
 export const FOREX_EXPIRY_MINUTES = 5;
 export const FOREX_EVALUATION_CADENCE_MINUTES = 1;
@@ -141,15 +148,15 @@ export const FOREX_VERDICT_HISTORY = 12;
 // with its age beats an empty card every time.
 export const FOREX_STALE_AFTER_MINUTES = 15;
 // The sample behind every label on the page, in one place.
-export const FOREX_SAMPLE_NOTE = 'January to 13 November 2026, about 323,000 1-minute candles a pair over 226 trading days, the exact shipped tiered rule, no threshold tuning, rollover excluded, GBP/USD New York-only suppressed at every tier (that cell won 36.4% at Strong, 50.0% at Standard, 44.5% at Frequent). GBP/USD+USD/JPY pooled by tier: Strong 54.7% (n=1,359; holdout 58.0%), Standard 51.7% (n=1,496; holdout 50.7%), Frequent 52.6% (n=2,255; holdout 51.6%) — every tier below the 55.6% break-even on the full sample. EUR/GBP, polled only in its home-market hours since 2026-12-29, measured 56.8% pooled in that window (n=920; train 57.3%, holdout 56.2%). Franklin approved Telegram delivery on 2026-12-29 knowing the forward record was 45-45 (50%), below break-even; delivery is behind his on/off switch, stale signals are never sent, and the forward record keeps deciding what any tier is worth.';
+export const FOREX_SAMPLE_NOTE = 'January to 13 November 2026, about 323,000 1-minute candles a pair over 226 trading days, the exact shipped tiered rule, no threshold tuning, rollover excluded, GBP/USD New York-only suppressed at every tier (that cell won 36.4% at Strong, 50.0% at Standard, 44.5% at Frequent). GBP/USD+USD/JPY pooled by tier: Strong 54.7% (n=1,359; holdout 58.0%), Standard 51.7% (n=1,496; holdout 50.7%), Frequent 52.6% (n=2,255; holdout 51.6%) — every tier below the 55.6% break-even on the full sample. EUR/GBP, polled only in its home-market hours since 2026-12-29, measured 56.8% pooled in that window (n=920; train 57.3%, holdout 56.2%). Franklin approved Telegram delivery on 2026-12-29 knowing the forward record was 45-45 (50%), below break-even; delivery is behind his on/off switch, stale signals are never sent, and the forward record keeps deciding what any tier is worth. From 2026-12-31 GBP/USD is the only live execution and headline reporting pair; EUR/GBP is a shadow specialist and USD/JPY is shadow only.';
 // Expected frequency, summed from the measured per-trading-day constants
 // above rather than restated by hand.
 export const FOREX_EXPECTED = Object.freeze((() => {
-  const perTradingDay = Number(FOREX_PAIRS
-    .reduce((sum, p) => sum + p.tiers.reduce((a, t) => a + t.perDay, 0), 0)
-    .toFixed(1));
+  const livePair = FOREX_PAIRS.find(p => p.pair === FOREX_LIVE_PAIR);
+  const perTradingDay = Number(livePair.tiers
+    .reduce((sum, t) => sum + t.perDay, 0).toFixed(1));
   return { perTradingDay, boundariesPerTradingDay: 288,
-    note: `Built like the crypto tiers: Strong, Standard and Frequent, colour-coded, every tier labelled with its own measured rate. Over the full January-November sample the three tiers together averaged about ${perTradingDay} counted predictions a trading day across GBP/USD and USD/JPY all day plus EUR/GBP in its home-market hours, out of 288 five-minute boundaries. GBP/USD and USD/JPY tiers sit below the 55.6% break-even on the full sample and say so on their cards; EUR/GBP window cells sit above it. Delivered to Telegram only while Franklin's switch is on and only when still fresh enough to enter - stale or recovered signals are shadow-logged, never sent. Frequency with honest labels, not frequency dressed as quality.` };
+    note: `GBP/USD only for live execution and headline reporting. Over the full January-November sample its three tiers together averaged about ${perTradingDay} counted predictions a trading day, out of 288 five-minute boundaries. GBP/USD tiers sit below the 55.6% break-even on the full sample and say so plainly. EUR/GBP remains a shadow specialist and USD/JPY remains shadow only; neither delivers to Telegram or affects GBP/USD protection or reporting. GBP/USD is delivered only while Franklin's switch is on and only when still fresh enough to enter. Frequency with honest labels, not frequency dressed as quality.` };
 })());
 // What didn't earn a place, kept beside the engine so the page shows the
 // exact measured numbers instead of a paraphrase.
@@ -234,7 +241,7 @@ export function evaluateForex(pair, candles, boundarySec) {
   const clock = forexClock(boundarySec * 1000);
   const sessions = forexSessions(boundarySec * 1000);
   const latest = (candles || []).reduce((max, c) => Math.max(max, c.time), 0);
-  const common = { pair: pair.pair, kind: 'forex', digits: pair.digits,
+  const common = { pair: pair.pair, kind: 'forex', executionRole: forexExecutionRole(pair.pair), digits: pair.digits,
     measured: pair.measured, session: clock.rollover ? 'rollover'
       : sessions.primary ?? 'none',
     sessionLabel: clock.sessionLabel, rollover: clock.rollover,
@@ -270,7 +277,7 @@ export function evaluateForex(pair, candles, boundarySec) {
     direction: signal.direction, setup: tierDef.setup,
     setupName: `Forex fade 1-minute · Tier ${tierDef.tier} ${tierDef.name}`,
     tier: tierDef.tier, tierName: tierDef.name, indicator: tierDef.indicator,
-    confidencePercent: m.winRate, measured: m, shadow: false,
+    confidencePercent: m.winRate, measured: m, shadow: pair.pair !== FOREX_LIVE_PAIR, executionRole: forexExecutionRole(pair.pair),
     belowBreakEven: below,
     rollover: clock.rollover, session: common.session,
     sessionLabel: clock.sessionLabel, sessions: sessions.active,
@@ -743,7 +750,11 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
         // cooled down, max one delivered per boundary across engines.
         const ageMs = now() - run.at;
         let delivery = { sent: 0, attempted: 0, note: null };
-        if (run.at !== target || asset.recovered)
+        if (asset.pair !== FOREX_LIVE_PAIR)
+          delivery.note = asset.pair === 'EUR/GBP'
+            ? 'EUR/GBP shadow specialist — shadow-logged, never delivered; GBP/USD is the only live pair'
+            : 'USD/JPY shadow only — shadow-logged, never delivered; GBP/USD is the only live pair';
+        else if (run.at !== target || asset.recovered)
           delivery.note = 'recovered verdict — shadow-logged, never sent stale';
         else if (asset.rollover)
           delivery.note = 'rollover candidate — logged separately, never sent';
@@ -796,7 +807,7 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
            delivery.note ? String(delivery.note).slice(0, 255) : null,
            asset.pair, entryAt, asset.signal.setup])
           .catch(() => {});
-        stored.push({ pair: asset.pair,
+        stored.push({ pair: asset.pair, executionRole: forexExecutionRole(asset.pair),
           direction: asset.signal.direction, rollover: asset.rollover,
           tier: asset.signal.tier, tierName: asset.signal.tierName,
           rsi: asset.rsi, recovered: Boolean(asset.recovered),
@@ -924,8 +935,9 @@ export async function readForexState(pool, { now = Date.now,
     last = row ? (typeof row.summary === 'string' ? JSON.parse(row.summary) : row.summary) : null;
   } catch { /* tables arrive with the first cycle; the page still renders */ }
 
-  const counted = settled.filter(r => !Number(r.rollover));
-  const rolloverRows = settled.filter(r => Number(r.rollover));
+  const countedAll = settled.filter(r => !Number(r.rollover));
+  const counted = countedAll.filter(r => r.asset === FOREX_LIVE_PAIR);
+  const rolloverRows = settled.filter(r => Number(r.rollover) && r.asset === FOREX_LIVE_PAIR);
   const record = forexTally(counted);
   // Last boundary's readings always survive, labelled with their age. This
   // used to blank everything past 15 minutes so a Friday snapshot couldn't
@@ -938,16 +950,16 @@ export async function readForexState(pool, { now = Date.now,
     : readingsAgeMs >= FOREX_STALE_AFTER_MINUTES * 60000 || !clock.open;
   const pairView = pair => {
     const seen = last ? (last.assets || []).find(a => a.pair === pair.pair) : null;
-    return { pair: pair.pair, digits: pair.digits, measured: pair.measured,
+    return { pair: pair.pair, executionRole: forexExecutionRole(pair.pair), digits: pair.digits, measured: pair.measured,
       tiers: pair.tiers.map((m, i) => ({ tier: i + 1,
         name: FOREX_TIERS[i].name, indicator: FOREX_TIERS[i].indicator,
         rsiLabel: FOREX_TIERS[i].rsiLabel, measured: m,
         belowBreakEven: m.winRate < BREAK_EVEN * 100,
-        record: forexTally(counted.filter(r => r.asset === pair.pair
+        record: forexTally(countedAll.filter(r => r.asset === pair.pair
           && tierOfSetup(r.setup) === i + 1)) })),
       belowBreakEven: pair.measured.winRate < BREAK_EVEN * 100,
       typicalMovePips: pair.typicalMovePips,
-      record: forexTally(counted.filter(r => r.asset === pair.pair)),
+      record: forexTally(countedAll.filter(r => r.asset === pair.pair)),
       price: seen?.price ?? null, rsi: seen?.rsi ?? null,
       volRatio: seen?.volRatio ?? null, regime: seen?.regime ?? null,
       candleCloseAt: seen?.candleCloseAt ?? null,
@@ -965,6 +977,9 @@ export async function readForexState(pool, { now = Date.now,
   const deliveredRows = counted.filter(r => Number(r.delivered));
   return {
     state, reopensAt: clock.reopensAt, shadow: false,
+    livePair: FOREX_LIVE_PAIR, deliveryPairs: [FOREX_LIVE_PAIR],
+    shadowPairs: [...FOREX_SHADOW_PAIRS],
+    executionFocus: 'GBP/USD only for live delivery, protection and headline reporting. EUR/GBP is a shadow specialist. USD/JPY is shadow only.',
     deliveryApprovedAt: '2026-12-29',
     sendMaxAgeSeconds: FOREX_SEND_MAX_AGE_MS / 1000,
     deliveredRecord: forexTally(deliveredRows),
@@ -1016,8 +1031,8 @@ export async function readForexState(pool, { now = Date.now,
         ? 'The forex market is closed for the weekend (Friday 22:00 to Sunday 22:00 UTC). No stale signals, no Saturday confidence.'
         : state === 'rollover'
           ? 'Daily rollover right now (22:00–24:00 UTC). Candidates get logged under the rollover flag, but nothing counts toward the record.'
-          : `Telegram delivery approved by Franklin on 2026-12-29, behind his on/off switch. Twelve Data publishes a closed forex candle late (first seen 17-40 seconds after the close), so the engine polls 35 seconds past each 5-minute boundary and retries once at +50 seconds only for a pair whose candle is still unpublished (capped at ${FOREX_RETRY_DAILY_CAP} retry credits a day, inside the free budget with EUR/GBP windowed). A signal older than ${FOREX_SEND_MAX_AGE_MS / 1000} seconds at send time is shadow-logged, never sent stale — entering a minute late measured 50.5-52.5% pooled.`, 
-    history: history.map(h => { const { session, sessions, session_tier,
+          : `Telegram delivery approved by Franklin on 2026-12-29, behind his on/off switch. Twelve Data publishes a closed forex candle late (first seen 17-40 seconds after the close), so the engine polls 35 seconds past each 5-minute boundary and retries once at +50 seconds only for a pair whose candle is still unpublished (capped at ${FOREX_RETRY_DAILY_CAP} retry credits a day, inside the free budget while shadow pairs continue to be measured). A signal older than ${FOREX_SEND_MAX_AGE_MS / 1000} seconds at send time is shadow-logged, never sent stale — entering a minute late measured 50.5-52.5% pooled.`, 
+    history: history.filter(h => h.asset === FOREX_LIVE_PAIR).map(h => { const { session, sessions, session_tier,
         ...rest } = h;
       return { ...rest,
         reasons: typeof h.reasons === 'string' ? JSON.parse(h.reasons) : h.reasons,

@@ -21,3 +21,18 @@ and broker quote are checked, and Franklin decides.
 Feed blocker: every minute live polling exceeds Twelve Data free
 quota. Boundary evaluation remains live until a legitimate feed route
 is approved and verified.
+
+## One market decision, 2026-12-31
+
+Franklin said pick one market. Muse picked GBP/USD only for live
+execution and headline reporting. Rationale: strongest movement and
+liquidity, clear London and overlap behaviour, better payout
+practicality than EUR/GBP tiny moves, more frequency than EUR/GBP,
+and cleaner chart reading than USD/JPY intervention and carry driven
+jumps.
+
+EUR/GBP remains a shadow specialist because measured cells are strong
+but payout and quote flip risk are unverified. USD/JPY remains shadow
+only. Neither shadow pair can deliver to Telegram, trigger two loss
+protection, or affect GBP/USD headline reporting. Historical rows for
+all pairs remain preserved.
