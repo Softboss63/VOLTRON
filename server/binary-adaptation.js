@@ -439,3 +439,96 @@ export function replayAdaptation(candidateRows) {
       + 'one per market per boundary. Historical rows carry no chart '
       + 'reading, so that gate is measured forward from ship day.' };
 }
+
+// Forex technique-switch shadow lane (2026-12-31). Franklin ordered
+// forex only and rejected safety that merely silences the system. The
+// live rule still protects with Strong only. This lane measures a
+// different response on the same settled forex candidate stream:
+// normal delivery stays frequent; after two delivered losses the
+// technique switches to the measured pair and tier cells (EUR/GBP all
+// tiers, GBP/USD Strong and Frequent, USD/JPY Strong), one per
+// boundary, trigger combinations cooled down. Exit on a delivered win
+// or when blocked shadow candidates recover with four wins in five.
+// It never gates Telegram until forward evidence and Franklin decide.
+export const FOREX_TECHNIQUE_SWITCH = Object.freeze({
+  allowed: Object.freeze({
+    'EUR/GBP': Object.freeze([1, 2, 3]),
+    'GBP/USD': Object.freeze([1, 3]),
+    'USD/JPY': Object.freeze([1]),
+  }),
+  recoveryWins: 4,
+  recoveryWindow: 5,
+  promotionSettled: 200,
+  rule: 'Shadow only: after two delivered forex losses, switch technique to EUR/GBP all tiers, GBP/USD Strong and Frequent, and USD/JPY Strong, one per boundary with trigger combinations cooled down. Exit on a delivered win or four shadow wins in five.',
+});
+
+const replayMetrics = rows => {
+  const t = tally(rows);
+  return { ...t, sample: t.n, delivered: rows.length,
+    profitFactor: t.lost ? Number((t.won * 0.8 / t.lost).toFixed(3)) : null,
+    ...chainStats(rows) };
+};
+
+export function replayForexTechniqueSwitch(candidateRows) {
+  const rows = sortSettled(candidateRows.filter(r => r.result
+    && !Number(r.rollover)));
+  const batches = [];
+  for (const row of rows) {
+    const key = ms(row.window_start);
+    if (batches.at(-1)?.key === key) batches.at(-1).rows.push(row);
+    else batches.push({ key, rows: [row] });
+  }
+  const tierOf = row => row.tier
+    ?? (String(row.setup || '').endsWith('-t2') ? 2
+      : String(row.setup || '').endsWith('-t3') ? 3 : 1);
+  const allowed = row => (FOREX_TECHNIQUE_SWITCH.allowed[row.asset] || [])
+    .includes(tierOf(row));
+  const delivered = [];
+  let mode = 'normal', chain = [], triggerCombos = [], shadow = [];
+  let episodes = 0;
+  for (const batch of batches) {
+    if (mode === 'adapted' && shadow.length >= FOREX_TECHNIQUE_SWITCH.recoveryWindow
+        && shadow.slice(-FOREX_TECHNIQUE_SWITCH.recoveryWindow)
+          .filter(r => r.result === 'won').length
+          >= FOREX_TECHNIQUE_SWITCH.recoveryWins) {
+      mode = 'normal'; chain = []; shadow = []; triggerCombos = [];
+    }
+    let selected = batch.rows;
+    if (mode === 'adapted') {
+      const pool = batch.rows.filter(r => allowed(r)
+        && !triggerCombos.includes(combo(r)))
+        .sort((a, b) => tierOf(a) - tierOf(b)
+          || String(a.asset).localeCompare(String(b.asset)));
+      selected = pool.slice(0, 1);
+      shadow.push(...batch.rows.filter(r => !selected.includes(r)));
+    }
+    delivered.push(...selected);
+    const losses = selected.filter(r => r.result === 'lost');
+    const wins = selected.filter(r => r.result === 'won');
+    if (mode === 'adapted') {
+      if (wins.length) {
+        mode = 'normal'; chain = []; shadow = []; triggerCombos = [];
+      } else if (losses.length) {
+        triggerCombos = [...new Set(losses.map(combo))];
+      }
+    } else {
+      chain = wins.length || selected.some(r => r.result === 'draw')
+        ? losses : [...chain, ...losses];
+      if (chain.length >= ADAPTATION.triggerLosses) {
+        mode = 'adapted'; episodes++;
+        triggerCombos = [...new Set(chain.slice(-2).map(combo))];
+        chain = []; shadow = [];
+      }
+    }
+  }
+  return {
+    state: 'shadow',
+    rule: FOREX_TECHNIQUE_SWITCH.rule,
+    promotionSettled: FOREX_TECHNIQUE_SWITCH.promotionSettled,
+    candidate: replayMetrics(rows),
+    adapted: { ...replayMetrics(delivered), episodes },
+    frequencyCost: rows.length
+      ? Number(((1 - delivered.length / rows.length) * 100).toFixed(1)) : 0,
+    note: 'Forward shadow replay on settled forex candidates. It does not gate Telegram and does not prove a live rate.',
+  };
+}

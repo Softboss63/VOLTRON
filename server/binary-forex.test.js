@@ -520,10 +520,10 @@ test('the page shows the work: verdict, gates, countdown gap, history and stalen
   assert.match(live, /CALL ⬆ — RSI 3/);
   // Sessions are internal intelligence only (Franklin): never displayed.
   assert.doesNotMatch(live, /prime session tier|standard session tier|By session/);
-  assert.match(live, /0:20 left/);
+  assert.match(live, /4:20 left/);
   assert.match(live, /in Strong CALL territory/);
   assert.match(live, /passes — ATR14\/ATR60/);
-  const expired = render(await read(firing, B * 1000 + 180000), B * 1000 + 180000);
+  const expired = render(await read(firing, B * 1000 + 360000), B * 1000 + 360000);
   assert.match(expired, /CALL · expired/);
   assert.match(expired, /not a trade still open/);
 
@@ -958,7 +958,7 @@ test('the forex Telegram line is short, labelled and session-free', async () => 
     tier: 3, tierName: 'Frequent', rsi: 33, price: 1.3399, ageSeconds: 38,
     measured: { winRate: 54.4, n: 975, holdout: 54.0 }, belowBreakEven: true });
   assert.match(text, /GBP\/USD CALL/);
-  assert.match(text, /Tier 3 Frequent · RSI 33/);
+  assert.match(text, /Tier 3 Frequent · RSI feature 33 · 1 minute reading · 5 minute expiry/);
   assert.match(text, /below the 55\.6% break-even/);
   assert.match(text, /Enter within ~15 seconds or skip it/);
   assert.doesNotMatch(text, /session|london|overlap/i);
@@ -970,7 +970,7 @@ test('delivered forex losses count in the two-loss chain like crypto', async () 
     result: 'lost', setup: 'forex-fade-1m-strong', rsi: 20, vol_ratio: 1.5,
     window_start: new Date(B * 1000 + atMin * 60000),
     expires_at: new Date(B * 1000 + (atMin + 1) * 60000),
-    entry_price: 1.34, exit_price: 1.33, entry_delay_seconds: 38 });
+    entry_price: 1.34, exit_price: 1.33, delivered: 1, rollover: 0, entry_delay_seconds: 38 });
   const pool = { async execute(sql) {
     if (sql.includes('binary_forex_signals'))
       return [[fxRow(1, 'GBP/USD', 'CALL', 0), fxRow(2, 'EUR/GBP', 'PUT', 5)]];
@@ -1010,7 +1010,7 @@ test('protection is per market so crypto losses never silence forex', async () =
     result: 'lost', setup, tier: 2, rsi: 28, vol_ratio: 1.5,
     window_start: new Date(B * 1000 + atMin * 60000),
     expires_at: new Date(B * 1000 + (atMin + 1) * 60000),
-    entry_price: 100, exit_price: 99, entry_delay_seconds: 8 });
+    entry_price: 100, exit_price: 99, delivered: 1, rollover: 0, entry_delay_seconds: 8 });
   const pool = { async execute(sql) {
     if (sql.includes('binary_forex_signals'))
       return [[row(9, 'GBP/USD', 'forex-fade-1m-t2', 10)]];
@@ -1018,8 +1018,7 @@ test('protection is per market so crypto losses never silence forex', async () =
       row(2, 'ETH/USD', 'fade-1m-t2', 5)]];
   } };
   const { states } = await loadAdaptationState(pool, B * 1000 + 3600000);
-  assert.equal(states.crypto.mode, 'protection',
-    'two crypto losses protect crypto');
+  assert.equal(states.crypto, undefined, 'crypto state is not read');
   assert.equal(states.forex.mode, 'normal',
     'crypto protection must not silence forex weaker tiers');
   assert.equal(states.forex.consecutiveDeliveredLosses, 1);

@@ -189,19 +189,19 @@ export function formatBinarySignalMessage({ pair, price, signal, regime, fundame
   const clock = value => new Date(value).toLocaleTimeString('en-GB',
     { timeZone: 'Africa/Lagos', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
   return [
-    `${tierEmoji} <b>Voltron Binary Expert Trader · 1 minute</b>`,
+    `${tierEmoji} <b>Voltron Binary Expert Trader · 1 minute reading · 5 minute expiry</b>`,
     '',
     `<b>${escapeTelegramHtml(pair)}</b> · <b>${escapeTelegramHtml(signal.direction)}</b> ${call ? '⬆️' : '⬇️'} · ${tierEmoji} <b>Tier ${escapeTelegramHtml(signal.tier ?? '—')} ${escapeTelegramHtml(signal.tierName || '')}${colorName ? ` (${escapeTelegramHtml(colorName)})` : ''} · ${pct}% confidence</b>`,
     regimeLabel ? `Regime: <b>${escapeTelegramHtml(regimeLabel)}</b>${signal.regimeDirection ? ` (${escapeTelegramHtml(signal.regimeDirection)})` : ''} — context only, it doesn't gate the signal` : null,
     `Confidence (measured tier win rate): <b>${pct}%</b>${measured ? ` (this tier measured ${measured.winRate}% over ${Number(measured.n).toLocaleString('en-US')} backtested trades on Coinbase spot)` : ''}. Break-even at an 80% payout is 55.6%${signal.belowBreakEven ? ' — <b>this tier is below break-even at that payout</b>, so it needs roughly 85%+ payout or the 2-minute expiry to be worth taking' : ''}.`,
     (fundamentals || signal.fundamentals)?.contextLine ? `🌐 Fundamentals: <b>${escapeTelegramHtml((fundamentals || signal.fundamentals).contextLine)}</b> — context logged for A/B, it doesn't gate the signal` : null,
     `Entry reference: <b>${escapeTelegramHtml(price)}</b> (Coinbase spot close at the 5-minute boundary)`,
-    entryAt ? `Entry: <b>${clock(entryAt)} WAT</b> · Expiry: <b>${clock(expiresAt)} WAT</b> (1 minute)` : `Expiry: <b>1 minute</b> (${clock(expiresAt)} WAT)`,
+    entryAt ? `Entry: <b>${clock(entryAt)} WAT</b> · Expiry: <b>${clock(expiresAt)} WAT</b> (5 minute expiry)` : `Expiry: <b>5 minutes</b> (${clock(expiresAt)} WAT)`,
     delaySeconds != null ? `Act now if you're taking it — this went out ${delaySeconds}s after the boundary, and a 1-minute signal acted on a minute late measured 53.9% instead of 57.6%.` : null,
     '',
     ...(signal.reasons || []).filter(r => !r.startsWith('Fundamentals (')).map(r => `• ${escapeTelegramHtml(r)}`),
     '',
-    'Pocket Option / Binomo: open the pair, set 1-minute expiry (2 minutes measured better for every tier, if your payout there is similar), and decide for yourself. OTC quotes can differ enough from spot to erase a 1-minute edge, binary trades can lose the full stake, and no trade is placed for you.',
+    'Pocket Option / Binomo: open the pair, set 5-minute expiry, and decide for yourself. OTC quotes can differ enough from spot to erase a 1-minute edge, binary trades can lose the full stake, and no trade is placed for you.',
   ].filter(Boolean).join('\n');
 }
 
@@ -218,9 +218,9 @@ export function formatForexSignalMessage({ pair, direction, tier, tierName,
   const breakEvenPayout = measured?.winRate
     ? Math.ceil((100 / measured.winRate - 1) * 100) : null;
   return [
-    `${emoji} <b>${escapeTelegramHtml(pair)} ${escapeTelegramHtml(direction)}</b> ${call ? '\u2B06\uFE0F' : '\u2B07\uFE0F'} \u00B7 Tier ${tier} ${escapeTelegramHtml(tierName)} \u00B7 RSI ${rsi} \u00B7 1 min`,
+    `${emoji} <b>${escapeTelegramHtml(pair)} ${escapeTelegramHtml(direction)}</b> ${call ? '\u2B06\uFE0F' : '\u2B07\uFE0F'} \u00B7 Tier ${tier} ${escapeTelegramHtml(tierName)} \u00B7 RSI feature ${rsi} \u00B7 1 minute reading \u00B7 5 minute expiry`,
     `Measured: <b>${measured.winRate}%</b> over ${Number(measured.n).toLocaleString('en-US')} backtested trades (holdout ${measured.holdout}%)${belowBreakEven ? ` \u2014 <b>below the 55.6% break-even at 80% payout</b>; needs about ${breakEvenPayout}%+ payout on this pair to break even` : ' \u2014 above the 55.6% break-even at 80% payout'}.`,
     price != null ? `Reference ${escapeTelegramHtml(price)} at the boundary close. ` : '',
-    `<b>Enter within ~15 seconds or skip it</b> \u2014 this signal is ${ageSeconds}s old; a minute-late entry measured 50.5-52.5%. Set 1-minute expiry. Spot quote: a Pocket Option OTC price can differ enough to flip this. No trade is placed for you.`,
+    `<b>Enter within ~15 seconds or skip it</b> \u2014 this signal is ${ageSeconds}s old; late entry can erase the edge. Set 5-minute expiry. Spot quote: a Pocket Option OTC price can differ enough to flip this. No trade is placed for you.`,
   ].filter(Boolean).join('\n');
 }

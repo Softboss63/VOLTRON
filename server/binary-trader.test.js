@@ -280,19 +280,17 @@ test('default off: the boundary shadow-logs tiered 1-minute signals and sends no
     telegram: noTelegram, source: 'trigger' });
   assert.ok(slept[0] >= 49000 && slept[0] <= 55000, 'waited for the boundary, inside the budget');
   assert.equal(result.enabledUsers, 0);
-  assert.equal(result.settledCount, 1, 'the missing SOL expiry candle stays pending');
-  assert.deepEqual(result.stored.map(s => [s.pair, s.tier, s.shadow, s.telegramSent]),
-    [['BTC/USD', 1, true, 0], ['ETH/USD', 3, true, 0]]);
+  assert.equal(result.settledCount, 0, 'crypto settlement is off');
+  assert.deepEqual(result.stored, [], 'crypto signals are off at source');
   for (const s of result.stored) {
     assert.equal(s.entryAt, new Date(B * 1000).toISOString());
     assert.equal(s.expiresAt, new Date((B + 60) * 1000).toISOString(), '1-minute expiry');
     assert.ok(s.regime && s.regimeLabel);
     assert.equal(s.telegramAttempted, 0);
   }
-  assert.deepEqual(pool.state.signals.map(r => [r[7], r[12], r[15]]),
-    [['fade-1m-t1', 1, 1], ['fade-1m-t3', 3, 1]], 'setup, tier and shadow stored');
-  assert.equal(result.regimes.length, 4);
-  assert.ok(result.regimes.every(r => r.regime?.label), 'every asset carries a regime');
+  assert.deepEqual(pool.state.signals, []);
+  assert.equal(result.regimes.length, 0);
+  assert.equal(result.automation.cryptoUpdatesEnabled, false);
 });
 
 test('on sends only to enabled linked chats, and the Frequent toggle gates Tier 3', async () => {
@@ -309,17 +307,12 @@ test('on sends only to enabled linked chats, and the Frequent toggle gates Tier 
   // u1 on without Frequent, u2 off but linked, u3 on but never linked.
   const careful = await run({ u1: { enabled: 1, frequent_tier: 0 },
     u2: { enabled: 0, frequent_tier: 1 }, u3: { enabled: 1, frequent_tier: 1 } });
-  assert.deepEqual(careful.sent.map(s => s[0]), [42], 'only the enabled linked chat');
-  assert.match(careful.sent[0][1], /Tier 1 Strong/);
-  assert.match(careful.sent[0][1], /1 minute/);
-  assert.equal(careful.result.stored[1].shadow, true,
-    'Tier 3 with no eligible recipient is shadow, not sent and not dropped');
+  assert.deepEqual(careful.sent, [], 'crypto Telegram is off');
+  assert.deepEqual(careful.result.stored, []);
 
   const frequent = await run({ u1: { enabled: 1, frequent_tier: 1 } });
-  assert.equal(frequent.sent.length, 2);
-  assert.match(frequent.sent[1][1], /Tier 3 Frequent/);
-  assert.match(frequent.sent[1][1], /below break-even at that payout/);
-  assert.ok(frequent.result.stored.every(s => !s.shadow));
+  assert.equal(frequent.sent.length, 0);
+  assert.deepEqual(frequent.result.stored, []);
 });
 
 test('a ping past the cutoff gets regimes and settlement, never a stale signal', async () => {
@@ -330,16 +323,14 @@ test('a ping past the cutoff gets regimes and settlement, never a stale signal',
   const missed = await runBinaryCycle(pool, { fetcher: coinbase({ 'BTC-USD': candles }),
     now: () => B * 1000 + 30000, sleep: async () => {}, telegram: noTelegram });
   assert.equal(missed.stored.length, 0);
-  assert.match(missed.waiting[0].reason, /past the 15s cutoff/);
-  assert.match(missed.waiting[0].reason, /Next signal boundary/);
-  assert.ok(missed.regimes[0].regime?.label, 'the regime still refreshes');
+  assert.deepEqual(missed.waiting, []);
+  assert.deepEqual(missed.regimes, []);
 
   const mid = await runBinaryCycle(pool, { fetcher: coinbase({ 'BTC-USD': candles }),
     now: () => B * 1000 + 130000, sleep: async () => {}, telegram: noTelegram });
   assert.equal(mid.stored.length, 0);
-  assert.equal(mid.settledCount, 1, 'the mid-minute cycle settles the 1-minute trade exactly');
-  assert.match(mid.waiting[0].reason, /mid-minute cycle/);
-  assert.match(mid.waiting[0].reason, /dilutes the rule below break-even/);
+  assert.equal(mid.settledCount, 0);
+  assert.deepEqual(mid.waiting, []);
 });
 
 test('one claim per minute, and the boundary minute cannot run twice', async () => {
@@ -351,7 +342,7 @@ test('one claim per minute, and the boundary minute cannot run twice', async () 
   clock = B * 1000 + 150000;
   const same = await runThrottledBinaryCycle(pool, opts);
   assert.equal(same.deduped, true);
-  assert.equal(same.regimes.length, 4, 'a deduped minute returns the summary that ran');
+  assert.equal(same.regimes.length, 0);
   clock = B * 1000 + 180000;
   assert.equal((await runThrottledBinaryCycle(pool, opts)).ran, true, 'the next minute runs');
 
@@ -362,7 +353,7 @@ test('one claim per minute, and the boundary minute cannot run twice', async () 
     telegram: noTelegram };
   const first = await runThrottledBinaryCycle(boundaryPool, boundaryOpts);
   assert.equal(first.kind, 'boundary');
-  assert.equal(first.stored.length, 1);
+  assert.equal(first.stored.length, 0);
   assert.equal(first.enabledUsers, 0);
   boundaryClock = B * 1000 + 30000;
   const second = await runThrottledBinaryCycle(boundaryPool, boundaryOpts);
@@ -371,8 +362,9 @@ test('one claim per minute, and the boundary minute cannot run twice', async () 
   const app = express();
   app.use('/api/binary', binaryCycleRouter({ pool: boundaryPool, ...boundaryOpts }));
   const res = await request(app).get('/api/binary/cycle').expect(200);
-  assert.deepEqual(res.body.setups, ['fade-1m-t1', 'fade-1m-t2', 'fade-1m-t3']);
-  assert.equal(res.body.expiryMinutes, 1);
+  assert.deepEqual(res.body.setups, ['forex-multitechnique-shadow']);
+  assert.equal(res.body.expiryMinutes, 5);
+  assert.equal(res.body.cryptoUpdatesEnabled, false);
   assert.ok(!('history' in res.body) && !JSON.stringify(res.body).includes('telegram_chat'),
     'summary only, no user data');
 });
@@ -389,7 +381,7 @@ test('a failed drop retries only inside 15s and only while still switched on', a
       sleep: async () => {}, telegram: { send: async id => sent.push(id) } });
     return sent;
   };
-  assert.deepEqual(await run({ u1: { enabled: 1, frequent_tier: 1 } }, B * 1000 + 10000), [42]);
+  assert.deepEqual(await run({ u1: { enabled: 1, frequent_tier: 1 } }, B * 1000 + 10000), [], 'crypto retries are off');
   assert.deepEqual(await run({ u1: { enabled: 0, frequent_tier: 1 } }, B * 1000 + 10000), [],
     'turning the trader off stops retries too');
   assert.deepEqual(await run({ u1: { enabled: 1, frequent_tier: 1 } }, B * 1000 + 30000), [],
@@ -441,7 +433,7 @@ test('page polls read only; live stats are 1-minute tiers, 5-minute fade separat
   app.use(binaryRouter({ pool, now: () => B * 1000 + 60000 }));
   for (let i = 0; i < 3; i++) {
     const res = await request(app).get('/signals').expect(200);
-    assert.equal(res.body.expiryMinutes, 1);
+    assert.equal(res.body.expiryMinutes, 5);
     assert.deepEqual(res.body.settings, { enabled: false, frequentTier: true });
     assert.equal(res.body.live.overall.n, 2, 'the 5-minute win must not flatter the 1-minute record');
     assert.equal(res.body.live.previous5m.n, 1);
@@ -455,7 +447,7 @@ test('page polls read only; live stats are 1-minute tiers, 5-minute fade separat
     assert.match(res.body.honesty.rangeSwing, /49\.7%/);
     assert.match(res.body.honesty.combined, /592 signals a day/);
     assert.match(res.body.honesty.otc, /0\.1 ATR haircut takes Tier 1 from 57\.6% to 54\.8%/);
-    assert.equal(res.body.assets[0].regime.label, 'Swing / range');
+    assert.deepEqual(res.body.assets, []);
     assert.equal(res.body.adaptation.mode, 'normal',
       'two-loss adaptation state is visible, never silent');
     assert.match(res.body.adaptation.rule, /two consecutive settled delivered losses/i);
@@ -475,10 +467,10 @@ test('telegram message carries tier, regime and 1-minute expiry, with dynamic te
   assert.match(text, /&gt;/);
   assert.match(text, /Tier 3 Frequent/);
   assert.match(text, /Regime: <b>Trend up<\/b> \(up\)/);
-  assert.match(text, /\(1 minute\)/);
+  assert.match(text, /5 minute expiry/);
   assert.match(text, /below break-even/);
   assert.match(text, /54\.4% over 3,110/);
-  assert.doesNotMatch(text, /5 minutes|5-minute expiry/);
+  assert.doesNotMatch(text, /1-minute expiry/);
 });
 
 test('last-10 performance is display maths only', () => {
@@ -588,9 +580,8 @@ test('public stats aggregate tiers without account data', async () => {
   assert.equal(s.byConfirmation['no-data'].n,1);
   assert.equal(s.previous5m.n,1); assert.equal(s.last10.trades,6);
   assert.equal(s.daily.days.length,8);
-  assert.equal(s.daily.totals.cryptoDelivered.won,2);
-  assert.equal(s.daily.totals.cryptoDelivered.profitFactor,1.6);
-  assert.equal(s.daily.reconciliation.cryptoDelivered.allTime.won,s.delivered.won);
+  assert.equal(s.daily.totals.cryptoDelivered.won,0);
+  assert.equal(s.cryptoUpdatesEnabled,false);
   assert.equal(JSON.stringify(s).includes('telegram'),false);
   const app=express(); app.use('/api/binary',binaryCycleRouter({pool}));
   const res=await request(app).get('/api/binary/stats');
@@ -623,7 +614,7 @@ test('a missed-boundary ping still checks forex while crypto stays silent', asyn
     now: () => boundary * 1000 + 30000, sleep: async () => {},
     telegram: noTelegram, forexApiKey: 'test-key' });
   assert.equal(result.stored.length, 0, 'crypto does not signal stale');
-  assert.match(result.waiting[0].reason, /past the 15s cutoff/);
+  assert.deepEqual(result.waiting, []);
   assert.equal(forexCalls, 3, 'forex still polled all active pairs for the boundary');
   assert.equal(result.forex.boundaryAt, new Date(boundary * 1000).toISOString());
   assert.equal(result.forex.assets.length, 3);
@@ -692,17 +683,9 @@ test('two delivered losses put the next boundary into protection: weaker tiers s
     now: () => clock, sleep: async ms => { clock += ms; },
     telegram: { send: async (id, text) => sent.push([id, text]) },
     source: 'trigger' });
-  assert.equal(result.adaptation.mode, 'protection');
-  assert.deepEqual(result.adaptation.cooldownCombos.sort(),
-    ['ETH/USD|PUT', 'SOL/USD|PUT']);
-  const frequent = result.stored.find(x => x.tier === 3);
-  assert.ok(frequent, 'Frequent signal is stored, not dropped');
-  assert.equal(frequent.shadow, true, 'Frequent is not delivered in protection');
-  assert.equal(frequent.telegramSent, 0);
-  assert.ok(frequent.adaptationBlocked.length > 0, 'block reason is recorded');
-  assert.ok(sent.length <= 1, 'at most one delivered signal in protection');
-  assert.ok(pool.state.writes.some(w => w.includes('binary_adaptation_events')),
-    'episode written to the learning ledger');
+  assert.equal(result.adaptation.mode, 'normal', 'crypto losses cannot affect forex');
+  assert.deepEqual(result.stored, []);
+  assert.deepEqual(sent, []);
 });
 
 test('public stats adaptation counts delivered forex losses, not crypto alone', async () => {
@@ -715,9 +698,9 @@ test('public stats adaptation counts delivered forex losses, not crypto alone', 
     result: 'lost', setup: 'forex-fade-1m-t2', rsi: 70, vol_ratio: 1.5,
     window_start: new Date(B * 1000 + atMin * 60000),
     expires_at: new Date(B * 1000 + (atMin + 1) * 60000),
-    entry_price: 1.34, exit_price: 1.341, entry_delay_seconds: 36 });
+    entry_price: 1.34, exit_price: 1.341, delivered: 1, rollover: 0, entry_delay_seconds: 36 });
   const pool = { ...base, async execute(sql, args = []) {
-    if (sql.includes('FROM binary_forex_signals') && sql.includes('delivered = 1'))
+    if (sql.includes('FROM binary_forex_signals'))
       return [[fxLoss(1, 0), fxLoss(2, 5)]];
     return base.execute(sql, args);
   } };
