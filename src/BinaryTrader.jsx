@@ -489,6 +489,11 @@ export function ForexSection({ forex, now = Date.now() }) {
       </li>)}
     </ul> : <p className="accounting-hint">No Telegram delivered trades yet.</p>}
 
+
+    <div className="binary-line"><strong>GBP/USD confirmation shadow lane</strong>
+      <span className="binary-waiting">shadow only, never Telegram</span></div>
+    {forex.confirmationShadow && <p className="accounting-hint">GBP/USD confirmation shadow lane, forward record beside the live system: {forex.confirmationShadow.record.won} won, {forex.confirmationShadow.record.lost} lost{forex.confirmationShadow.record.winRate != null ? `, ${forex.confirmationShadow.record.winRate}% win rate` : ''}, profit factor {forex.confirmationShadow.profitFactor ?? '—'}, {forex.confirmationShadow.netUnits} units, longest loss chain {forex.confirmationShadow.maxLossChain}, {forex.confirmationShadow.pending} pending, {forex.confirmationShadow.frequencyPerDay ?? '—'} signals a day. Dominant direction, confirmation zones, pullback entry and invalidation decide it. RSI is one feature only. Shadow only, never Telegram, promotion needs {forex.confirmationShadow.promotion.needed} settled forward trades above break even and Franklin decision. Target remains 80%.</p>}
+
     <details className="how-it-works"><summary>What didn't earn a place, and why</summary>
       <ul className="binary-reasons">
         {forex.rejected.map(r => <li key={r.pair}><strong>{r.pair}:</strong> {r.reason}</li>)}

@@ -49,3 +49,51 @@ pair, direction, tier, technique, entry, expiry, result and units.
 delivered forex pairs remain visible because they actually arrived on
 Telegram. New live delivery remains GBP/USD only, EUR/GBP and USD/JPY
 remain shadow, and crypto updates remain off.
+
+## Weekend repair, 2027-01-02
+
+Franklin approved the weekend plan on 2027-01-02. Three changes shipped
+together. GBP/USD only live, EUR/GBP and USD/JPY shadow, crypto updates
+off, 1 minute reading, 5 minute expiry, sessions internal only and
+Telegram history delivered only all remain unchanged. Franklin switch
+was not touched and delivery was not paused.
+
+Cycle driver: the old design held a 65 minute loop as a child of a
+scheduled worker. Workers were terminated mid window with SIGTERM and
+some hourly occurrences arrived late or not at all, so boundaries were
+missed live, recovered as shadow, and one boundary on 2027-01-01 20:15
+UTC was dropped unrecovered. The driver is now a detached supervisor
+process pinging the cycle endpoint every minute, with a single instance
+lock, heartbeat log and state file. Two short watchdog schedules check
+the heartbeat and restart the supervisor if it is dead or stale. No
+long loop lives inside a scheduled worker any more. Residual risk: a VM
+restart kills the supervisor until the next watchdog run, at most 30
+minutes by schedule.
+
+Holiday market clock: spot forex has no central exchange and most bank
+holidays only thin liquidity, so they stay open. Full closures are
+Christmas Day, New Year's Day and Good Friday for GBP/USD, each from
+22:00 UTC the evening before to 22:00 UTC on the holiday, merging with
+the weekend when they touch. That recognises the Thursday night New
+Year close of 2026-12-31 22:00 UTC reopening Sunday 2027-01-03 22:00
+UTC. Observed weekday shifts apply when Christmas or New Year falls on
+a weekend. Stats expose holiday and closedReason. Pocket Option own
+holiday schedule remains unverified.
+
+GBP/USD confirmation shadow lane: dominant direction, confirmation
+zones, pullback continuation or break and retest reversal, invalidation
+and market imperfection tolerance from binary-confirmation.js now write
+their own forward record in binary_forex_confirmation_shadow when score
+is at least 50, on the live boundary only, never recovered and never
+rollover. RSI is stored as one feature and decides nothing in the lane.
+Settlement uses the same GBP/USD series at 5 minute expiry with no extra
+feed credits. Stats expose forex.confirmationShadow with record, profit
+factor, net units, loss chains, frequency, kind and similarity band
+splits and the promotion bar. The trader page shows the lane beside
+Telegram delivered history, clearly shadow only. It never sends
+Telegram, never gates delivery, never triggers protection and never
+enters Telegram history, delivered record, shadow record or daily
+breakdown. Naive confirmation entries measured 47.98% at 5 minute
+expiry over about 5,500 in walk forward work. Promotion needs at least
+200 settled forward trades above 55.6% break even and Franklin
+decision. Target remains 80% and no measured cell reaches it.
