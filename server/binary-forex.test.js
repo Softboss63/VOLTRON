@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { forexClock, evaluateForex, fetchForexCandles, runForexShadow,
   readForexState, promotionState, forexTally, FOREX_PAIRS,
   migrateForexTables, mergeFeedHealth, emptyFeedHealth,
-  FOREX_RETRY_DAILY_CAP } from './binary-forex.js';
+  FOREX_RETRY_DAILY_CAP, confirmationShadowRecord,
+  CONFIRMATION_SHADOW_SETUP } from './binary-forex.js';
 import { forexSessions, sessionTierFor, isSuppressedCell } from './forex-sessions.js';
 
 // Monday 2026-12-21 13:00 UTC — a real 5-minute boundary in the overlap.
@@ -41,7 +42,7 @@ const tdPayload = (candles, symbol) => ({
 const ok = body => ({ ok: true, status: 200, json: async () => body });
 
 function fakePool() {
-  const state = { signals: [], summary: null, writes: [] };
+  const state = { signals: [], confirmationShadow: [], summary: null, writes: [] };
   return { state,
     async query() { return [[]]; },
     async execute(sql, args = []) {
@@ -72,6 +73,28 @@ function fakePool() {
           result: null, exit_price: null });
         return [{ affectedRows: 1 }];
       }
+      if (sql.includes('INSERT IGNORE INTO binary_forex_confirmation_shadow')) {
+        if (state.confirmationShadow.some(r => +r.window_start === +args[3]))
+          return [{ affectedRows: 0 }];
+        state.confirmationShadow.push({ id: state.confirmationShadow.length + 1,
+          asset: args[0], direction: args[1], entry_price: args[2],
+          window_start: args[3], expires_at: args[4], kind: args[5],
+          dominant: args[6], score: args[7], similarity_band: args[8],
+          invalidation: args[9], rsi: args[10], reasons: args[11],
+          result: null, exit_price: null });
+        return [{ affectedRows: 1 }];
+      }
+      if (sql.startsWith('UPDATE binary_forex_confirmation_shadow SET result')) {
+        const row = state.confirmationShadow.find(r => r.id === args[2] && !r.result);
+        if (!row) return [{ affectedRows: 0 }];
+        row.result = args[0]; row.exit_price = args[1];
+        return [{ affectedRows: 1 }];
+      }
+      if (sql.includes('FROM binary_forex_confirmation_shadow WHERE result IS NULL'))
+        return [state.confirmationShadow.filter(r => !r.result)];
+      if (sql.includes('FROM binary_forex_confirmation_shadow'))
+        return [[...state.confirmationShadow].sort((a, b) =>
+          Date.parse(b.window_start) - Date.parse(a.window_start))];
       if (sql.includes('SET delivered=?')) {
         const row = state.signals.find(r => r.asset === args[5]
           && +r.window_start === +args[6] && r.setup === args[7]);
@@ -305,7 +328,8 @@ test('the trader page renders every forex state without NaN or crypto labels', a
   const saturday = Date.parse('2026-12-19T12:00:00Z');
   const closed = render(await readForexState(fakePool(), { now: () => saturday, apiKey: 'k' }));
   assert.match(closed, /Market closed/);
-  assert.match(closed, /no Saturday confidence/i);
+  assert.match(closed, /no closed market confidence/i);
+  assert.match(closed, /Christmas, New Year and Good Friday holiday closures/i);
   assert.doesNotMatch(closed, /NO TRADE|NaN/);
 
   // Active shadow with a live signal and a forward record.
@@ -1123,4 +1147,77 @@ test('Telegram delivered history renders delivered trades only', async t => {
   assert.match(html, /sent to Telegram/);
   assert.doesNotMatch(html, /Recent forex signals|Recent shadow signals/);
   assert.equal((html.match(/telegram-history/g) || []).length, 1);
+  assert.match(html, /GBP\/USD confirmation shadow lane/);
+  assert.match(html, /shadow only, never Telegram/);
+  assert.match(html, /RSI is one feature only/);
+  assert.doesNotMatch(html, /NaN|undefined/);
+});
+
+test('holiday clock: New Year and Christmas close from the evening before', () => {
+  const at = s => forexClock(Date.parse(s));
+  // New Year 2027: Thursday evening close, Friday holiday, weekend merge.
+  assert.equal(at('2026-12-31T21:55:00Z').open, true);
+  const newYear = at('2026-12-31T22:00:00Z');
+  assert.equal(newYear.open, false);
+  assert.equal(newYear.holiday, "New Year's Day");
+  assert.equal(newYear.reopensAt, '2027-01-03T22:00:00.000Z');
+  assert.equal(at('2027-01-01T12:00:00Z').open, false);
+  assert.equal(at('2027-01-03T21:55:00Z').open, false);
+  assert.equal(at('2027-01-03T22:00:00Z').open, true);
+  // Christmas 2026 falls on Friday: same long closure.
+  assert.equal(at('2026-12-24T22:00:00Z').holiday, 'Christmas Day');
+  assert.equal(at('2026-12-25T12:00:00Z').reopensAt, '2026-12-27T22:00:00.000Z');
+  // Midweek New Year 2026 (Thursday): closed Wed 22:00 to Thu 22:00 UTC.
+  assert.equal(at('2025-12-31T22:30:00Z').open, false);
+  assert.equal(at('2026-01-01T12:00:00Z').reopensAt, '2026-01-01T22:00:00.000Z');
+  // Good Friday 2027: London and CME closed, treated as closed for GBP/USD.
+  assert.equal(at('2027-03-26T12:00:00Z').open, false);
+  assert.equal(at('2027-03-26T12:00:00Z').holiday, 'Good Friday');
+  assert.equal(at('2027-03-26T12:00:00Z').reopensAt, '2027-03-28T22:00:00.000Z');
+  // Normal weeks and thin bank holidays stay open.
+  assert.equal(at('2027-01-04T12:00:00Z').open, true);
+  assert.equal(at('2027-01-18T14:00:00Z').open, true); // MLK Day, thin only
+  assert.equal(at('2026-12-31T15:00:00Z').open, true); // New Year Eve daytime
+});
+
+test('confirmation shadow lane record: honest comparison, chain and frequency', () => {
+  const rows = [
+    ['won', 'pullback', '65-79'], ['lost', 'pullback', '50-64'],
+    ['lost', 'reversal', '80+'], ['lost', 'pullback', '65-79'],
+    ['won', 'reversal', '50-64'],
+  ].map(([result, kind, band], i) => ({ result, kind, similarity_band: band,
+    direction: 'CALL', score: 70, window_start: new Date(Date.parse('2027-01-04T08:00:00Z') + i * 3600000),
+    expires_at: new Date(Date.parse('2027-01-04T08:05:00Z') + i * 3600000) }));
+  rows.push({ result: null, kind: 'pullback', similarity_band: '65-79',
+    direction: 'PUT', score: 72, window_start: new Date('2027-01-05T08:00:00Z'),
+    expires_at: new Date('2027-01-05T08:05:00Z') });
+  const lane = confirmationShadowRecord(rows, Date.parse('2027-01-05T09:00:00Z'));
+  assert.equal(lane.setup, CONFIRMATION_SHADOW_SETUP);
+  assert.equal(lane.record.won, 2);
+  assert.equal(lane.record.lost, 3);
+  assert.equal(lane.record.winRate, 40);
+  assert.equal(lane.profitFactor, 0.533);
+  assert.equal(lane.maxLossChain, 3);
+  assert.equal(lane.pending, 1);
+  assert.equal(lane.promotion.settled, 5);
+  assert.equal(lane.promotion.needed, 200);
+  assert.match(lane.note, /never.*Telegram|does not gate Telegram/i);
+  assert.equal(lane.byKind.pullback.n, 3);
+  assert.equal(lane.byBand['65-79'].n, 2);
+});
+
+test('confirmation shadow lane is exposed apart from Telegram history', async () => {
+  const pool = fakePool();
+  pool.state.confirmationShadow.push({ id: 1, asset: 'GBP/USD', direction: 'CALL',
+    entry_price: '1.27000', exit_price: '1.27100',
+    window_start: new Date('2026-12-31T08:00:00Z'),
+    expires_at: new Date('2026-12-31T08:05:00Z'), kind: 'pullback',
+    dominant: 'up', score: 80, similarity_band: '80+', invalidation: '1.26500',
+    rsi: 52, result: 'won' });
+  const page = await readForexState(pool, {
+    now: () => Date.parse('2026-12-31T09:00:00Z'), apiKey: 'k' });
+  assert.equal(page.confirmationShadow.record.won, 1);
+  assert.equal(page.telegramHistoryCount, 0);
+  assert.equal(page.deliveredRecord.n, 0);
+  assert.equal(page.shadowRecord.n, 0);
 });

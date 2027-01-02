@@ -127,6 +127,20 @@ export const FOREX_SETUP = 'forex-fade-1m-t1'; // legacy rows; tiers carry their
 export const FOREX_LIVE_PAIR = 'GBP/USD';
 export const FOREX_SHADOW_PAIRS = Object.freeze(['EUR/GBP', 'USD/JPY']);
 export const forexExecutionRole = pair => pair === FOREX_LIVE_PAIR ? 'live' : 'shadow';
+// GBP/USD confirmation shadow lane (2027-01-02 weekend repair). Dominant
+// direction, confirmation zones, pullback or break and retest entry,
+// invalidation and market imperfection tolerance from
+// binary-confirmation.js, with RSI stored as one feature only and never
+// deciding direction. Own table, own forward record, settled at the same
+// 5 minute expiry, compared honestly by win rate, profit factor, loss
+// chains and frequency. It never sends Telegram, never gates delivery,
+// never triggers protection and never enters Telegram history. Naive
+// confirmation entries measured 47.98% at 5 minute expiry over about
+// 5,500 in walk forward work, so this lane starts as evidence, not as a
+// claim. Promotion needs at least 200 settled forward trades above the
+// 55.6% break even and Franklin decision.
+export const CONFIRMATION_SHADOW_SETUP = 'forex-confirmation-shadow-1m';
+export const CONFIRMATION_SHADOW_MIN_SCORE = 50;
 export const FOREX_CANDLE_MINUTES = 1;
 export const FOREX_EXPIRY_MINUTES = 5;
 export const FOREX_EVALUATION_CADENCE_MINUTES = 1;
@@ -174,19 +188,83 @@ export const FOREX_OTC_NOTE = 'A typical 1-minute move on these signals is 0.8 p
 
 // --- The market clock -----------------------------------------------------
 // All UTC, as backtested. The week closes Friday 22:00 and reopens Sunday
-// 22:00; 22:00–24:00 on a trading day is rollover, when spreads widen
+// 22:00; 22:00-24:00 on a trading day is rollover, when spreads widen
 // sharply and the backtest's flattering 64.1% isn't trustworthy.
+//
+// Holiday closures (2027-01-02 weekend repair, Franklin approved): spot
+// forex has no central exchange, and most bank holidays only thin
+// liquidity, so they stay open here. The full closures are Christmas Day
+// and New Year's Day, when almost every bank and broker stops, plus Good
+// Friday for GBP/USD because London and CME currency futures are closed.
+// Each holiday closure runs 22:00 UTC the evening before to 22:00 UTC on
+// the holiday (5pm New York in winter), merging with the weekend when
+// they touch, which is how the Thursday night New Year close of
+// 2026-12-31 is recognised instead of treated like a normal Friday.
+// Observed weekday shifts apply when Christmas or New Year falls on a
+// weekend: Saturday moves to the preceding Friday, Sunday to Monday.
+const DAY_MS = 86400000;
+function easterSundayUtc(year) {
+  // Anonymous Gregorian computus.
+  const a = year % 19, b = Math.floor(year / 100), c = year % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return Date.UTC(year, month - 1, day);
+}
+export function forexHolidayClosures(year) {
+  const observed = (month, day, name) => {
+    let date = Date.UTC(year, month, day);
+    const dow = new Date(date).getUTCDay();
+    if (dow === 6) date -= DAY_MS;
+    else if (dow === 0) date += DAY_MS;
+    return { name, date };
+  };
+  return [
+    observed(0, 1, "New Year's Day"),
+    { name: 'Good Friday', date: easterSundayUtc(year) - 2 * DAY_MS },
+    observed(11, 25, 'Christmas Day'),
+  ].map(({ name, date }) => ({ name,
+    closesAt: date - 2 * 3600000, // 22:00 UTC the evening before
+    reopensAt: date + 22 * 3600000 })); // 22:00 UTC on the holiday
+}
+function weekendReopen(ms) {
+  const d = new Date(ms), day = d.getUTCDay();
+  const open = new Date(d); open.setUTCHours(22, 0, 0, 0);
+  open.setUTCDate(open.getUTCDate() + ((7 - day) % 7));
+  if (open.getTime() <= ms) open.setUTCDate(open.getUTCDate() + 7);
+  return open.getTime();
+}
 export function forexClock(ms) {
   const d = new Date(ms);
   const day = d.getUTCDay(), hour = d.getUTCHours();
-  const closed = day === 6 || (day === 5 && hour >= 22) || (day === 0 && hour < 22);
-  if (closed) {
-    // Next Sunday 22:00 UTC strictly after ms.
-    const open = new Date(d); open.setUTCHours(22, 0, 0, 0);
-    open.setUTCDate(open.getUTCDate() + ((7 - day) % 7));
-    if (open.getTime() <= ms) open.setUTCDate(open.getUTCDate() + 7);
+  const weekendClosed = day === 6 || (day === 5 && hour >= 22) || (day === 0 && hour < 22);
+  const year = d.getUTCFullYear();
+  const holiday = [year - 1, year, year + 1]
+    .flatMap(forexHolidayClosures)
+    .find(h => ms >= h.closesAt && ms < h.reopensAt);
+  if (weekendClosed || holiday) {
+    // Reopen is the later of the weekend and holiday ends, iterated so a
+    // holiday touching the weekend merges into one closure.
+    let reopen = weekendClosed ? weekendReopen(ms) : holiday.reopensAt;
+    if (holiday) reopen = Math.max(reopen, holiday.reopensAt);
+    for (let guard = 0; guard < 4; guard++) {
+      const atReopen = forexClockOpenCheck(reopen);
+      if (atReopen) break;
+      reopen = Math.max(weekendReopen(reopen), reopen + DAY_MS);
+      const nextHoliday = [year - 1, year, year + 1, year + 2]
+        .flatMap(forexHolidayClosures)
+        .find(h => reopen >= h.closesAt && reopen < h.reopensAt);
+      if (nextHoliday) reopen = Math.max(reopen, nextHoliday.reopensAt);
+    }
     return { open: false, rollover: false, session: 'closed',
-      sessionLabel: 'Market closed', reopensAt: open.toISOString() };
+      sessionLabel: 'Market closed', holiday: holiday?.name ?? null,
+      closedReason: holiday ? `${holiday.name} holiday closure` : 'Weekend closure',
+      reopensAt: new Date(reopen).toISOString() };
   }
   const session = hour >= 22 ? 'rollover' : hour < 8 ? 'asian'
     : hour < 13 ? 'london' : hour < 17 ? 'overlap' : 'new-york';
@@ -194,7 +272,15 @@ export function forexClock(ms) {
     overlap: 'London/New York overlap', 'new-york': 'New York session',
     rollover: 'Daily rollover' };
   return { open: true, rollover: session === 'rollover', session,
-    sessionLabel: labels[session], reopensAt: null };
+    sessionLabel: labels[session], holiday: null, closedReason: null,
+    reopensAt: null };
+}
+function forexClockOpenCheck(ms) {
+  const d = new Date(ms), day = d.getUTCDay(), hour = d.getUTCHours();
+  if (day === 6 || (day === 5 && hour >= 22) || (day === 0 && hour < 22)) return false;
+  const year = d.getUTCFullYear();
+  return ![year - 1, year, year + 1].flatMap(forexHolidayClosures)
+    .some(h => ms >= h.closesAt && ms < h.reopensAt);
 }
 
 // --- Twelve Data feed -----------------------------------------------------
@@ -381,6 +467,20 @@ export function createForexTables(db) {
         id INT NOT NULL PRIMARY KEY, summary JSON DEFAULT NULL,
         updated_at DATETIME(3) NOT NULL
       ) ENGINE=InnoDB`);
+      await db.query(`CREATE TABLE IF NOT EXISTS binary_forex_confirmation_shadow (
+        id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        asset VARCHAR(16) NOT NULL, direction ENUM('CALL','PUT') NOT NULL,
+        entry_price DECIMAL(24,8) NOT NULL,
+        window_start DATETIME(3) NOT NULL, created_at DATETIME(3) NOT NULL,
+        expires_at DATETIME(3) NOT NULL, exit_price DECIMAL(24,8) DEFAULT NULL,
+        result ENUM('won','lost','draw') DEFAULT NULL,
+        kind VARCHAR(24) DEFAULT NULL, dominant VARCHAR(16) DEFAULT NULL,
+        score INT DEFAULT NULL, similarity_band VARCHAR(16) DEFAULT NULL,
+        invalidation DECIMAL(24,8) DEFAULT NULL, rsi INT DEFAULT NULL,
+        reasons JSON DEFAULT NULL,
+        UNIQUE KEY uniq_confirmation_window (window_start),
+        INDEX created (created_at)
+      ) ENGINE=InnoDB`);
       await migrateForexTables(db);
     })().catch(error => { tablesReady.delete(db); throw error; });
     tablesReady.set(db, work);
@@ -518,7 +618,7 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
     note: 'Forex is built and waiting for its data feed. No Twelve Data key is configured yet, so nothing is fetched and crypto runs exactly as before.' };
   if (target == null) return { ...base, state: clock.open ? 'idle' : 'closed' };
   if (!clock.open) return { ...base, state: 'closed', reopensAt: clock.reopensAt,
-    note: 'The forex market is closed for the weekend. No stale signals, no Saturday confidence.' };
+    note: `The forex market is closed (${clock.closedReason || 'weekend closure'}). No stale signals, no closed market confidence.` };
 
   try {
     await createForexTables(pool);
@@ -647,6 +747,22 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
         [settled.result, settled.exit, row.id]);
       if (updated?.affectedRows) settledCount++;
     }
+    // Confirmation shadow lane settles from the same GBP/USD series at no
+    // extra credit cost. Its results feed only its own record.
+    const lanePending = rowsOf(await pool.execute(
+      `SELECT id, asset, direction, entry_price, expires_at
+       FROM binary_forex_confirmation_shadow
+       WHERE result IS NULL AND expires_at <= UTC_TIMESTAMP(3)
+       ORDER BY expires_at LIMIT 50`).catch(() => [[]]));
+    for (const row of lanePending) {
+      const series = fetched.find(f => f.pair.pair === row.asset)?.candles;
+      const settled = series && settleExact(series, { direction: row.direction,
+        entryPrice: row.entry_price, expiresAtMs: new Date(iso(row.expires_at)).getTime() });
+      if (!settled) continue;
+      await pool.execute(
+        'UPDATE binary_forex_confirmation_shadow SET result=?, exit_price=? WHERE id=? AND result IS NULL',
+        [settled.result, settled.exit, row.id]).catch(() => {});
+    }
 
     // Two-loss protection must judge THIS boundary on the record as it
     // stands after settlement above, not on the snapshot the cycle took
@@ -720,6 +836,29 @@ export async function runForexShadow(pool, { fetcher = fetch, now = Date.now,
     ];
     const sessions = forexSessions(target);
     const assets = boundaryRuns[boundaryRuns.length - 1].assets;
+
+    // Confirmation shadow lane: GBP/USD only, live target boundary only,
+    // never recovered, never rollover, never Telegram. Direction comes
+    // from dominant structure and confirmation zones; RSI rides along as
+    // one stored feature and decides nothing here.
+    const laneAsset = assets.find(a => a.pair === FOREX_LIVE_PAIR);
+    const laneReading = laneAsset?.confirmation;
+    if (!recovery && laneAsset && !laneAsset.rollover && laneAsset.price != null
+        && laneReading?.direction
+        && laneReading.score >= CONFIRMATION_SHADOW_MIN_SCORE
+        && ['pullback', 'reversal'].includes(laneReading.kind)) {
+      await pool.execute(
+        `INSERT IGNORE INTO binary_forex_confirmation_shadow
+         (asset, direction, entry_price, window_start, created_at, expires_at,
+          kind, dominant, score, similarity_band, invalidation, rsi, reasons)
+         VALUES (?, ?, ?, ?, UTC_TIMESTAMP(3), ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [FOREX_LIVE_PAIR, laneReading.direction, laneAsset.price,
+         new Date(target), new Date(target + FOREX_EXPIRY_MINUTES * 60000),
+         laneReading.kind, laneReading.dominant, laneReading.score,
+         laneReading.similarityBand, laneReading.invalidation,
+         laneAsset.rsi ?? null, JSON.stringify(laneReading.reasons || [])])
+        .catch(() => {});
+    }
 
     const stored = [];
     for (const run of boundaryRuns) {
@@ -913,12 +1052,58 @@ export async function loadForexSettledRows(pool) {
      FROM binary_forex_signals WHERE result IS NOT NULL ORDER BY expires_at DESC`));
 }
 
+
+export function confirmationShadowRecord(rows = [], nowMs = Date.now()) {
+  const ordered = [...rows].sort((a, b) =>
+    new Date(a.window_start).getTime() - new Date(b.window_start).getTime());
+  const settled = ordered.filter(r => r.result);
+  const record = forexTally(settled);
+  let maxLossChain = 0, chain = 0;
+  for (const row of settled) {
+    chain = row.result === 'lost' ? chain + 1 : 0;
+    maxLossChain = Math.max(maxLossChain, chain);
+  }
+  const grossProfit = record.won * 0.8, grossLoss = record.lost;
+  const group = key => Object.fromEntries(
+    [...new Set(settled.map(r => r[key]).filter(Boolean))].sort().map(value => {
+      const part = settled.filter(r => r[key] === value);
+      const tally = forexTally(part);
+      return [value, { n: tally.n, won: tally.won, lost: tally.lost,
+        winRate: tally.winRate }];
+    }));
+  const firstAt = ordered.length ? new Date(ordered[0].window_start).getTime() : null;
+  const spanDays = firstAt == null ? null
+    : Math.max(1, (nowMs - firstAt) / DAY_MS);
+  const latest = ordered[ordered.length - 1] || null;
+  return {
+    setup: CONFIRMATION_SHADOW_SETUP,
+    asset: FOREX_LIVE_PAIR,
+    expiryMinutes: FOREX_EXPIRY_MINUTES,
+    record, pending: ordered.length - settled.length,
+    profitFactor: grossLoss ? Math.round((grossProfit / grossLoss) * 1000) / 1000 : null,
+    netUnits: Math.round((grossProfit - grossLoss) * 10) / 10,
+    maxLossChain, currentLossChain: chain,
+    frequencyPerDay: spanDays ? Math.round((ordered.length / spanDays) * 100) / 100 : null,
+    byKind: group('kind'), byBand: group('similarity_band'),
+    promotion: { settled: record.n, needed: 200,
+      breakEvenWinRate: 55.6, targetWinRate: 80,
+      ready: record.n >= 200 && (record.winRate ?? 0) > 55.6 },
+    latest: latest ? { direction: latest.direction, kind: latest.kind,
+      dominant: latest.dominant, score: latest.score,
+      similarityBand: latest.similarity_band, result: latest.result,
+      windowStart: iso(latest.window_start),
+      expiresAt: iso(latest.expires_at) } : null,
+    note: 'Shadow only. Dominant direction, confirmation zones, pullback or break and retest entry, invalidation and imperfection tolerance decide this lane. RSI is one stored feature only. It does not gate Telegram, never sends, and needs 200 settled forward trades above 55.6% break even plus Franklin decision before any promotion. Naive confirmation entries measured 47.98% at 5 minute expiry over about 5,500 in walk forward work, and the target remains 80%.',
+  };
+}
+
 export async function readForexState(pool, { now = Date.now,
     apiKey = process.env.TWELVEDATA_API_KEY } = {}) {
   const clock = forexClock(now());
   const state = !apiKey ? 'awaiting-feed' : !clock.open ? 'closed'
     : clock.rollover ? 'rollover' : 'active';
   let settled = [], history = [], telegramHistoryCount = 0, last = null, pending = 0;
+  let confirmationRows = [];
   try {
     await createForexTables(pool);
     settled = rowsOf(await pool.execute(
@@ -938,6 +1123,12 @@ export async function readForexState(pool, { now = Date.now,
        WHERE delivered = 1 AND telegram_sent > 0`))[0]?.telegram_n || 0;
     pending = rowsOf(await pool.execute(
       'SELECT COUNT(*) AS n FROM binary_forex_signals WHERE result IS NULL'))[0]?.n || 0;
+    confirmationRows = rowsOf(await pool.execute(
+      `SELECT asset, direction, entry_price, exit_price, window_start,
+              expires_at, result, kind, dominant, score, similarity_band,
+              invalidation, rsi
+       FROM binary_forex_confirmation_shadow
+       ORDER BY window_start DESC LIMIT 500`).catch(() => [[]]));
     const row = rowsOf(await pool.execute(
       'SELECT summary, updated_at FROM binary_forex_state WHERE id = 1'))[0];
     last = row ? (typeof row.summary === 'string' ? JSON.parse(row.summary) : row.summary) : null;
@@ -1021,7 +1212,8 @@ export async function readForexState(pool, { now = Date.now,
     };
   });
   return {
-    state, reopensAt: clock.reopensAt, shadow: false,
+    state, reopensAt: clock.reopensAt, holiday: clock.holiday ?? null,
+    closedReason: clock.closedReason ?? null, shadow: false,
     livePair: FOREX_LIVE_PAIR, deliveryPairs: [FOREX_LIVE_PAIR],
     shadowPairs: [...FOREX_SHADOW_PAIRS],
     executionFocus: 'GBP/USD only for live delivery, protection and headline reporting. EUR/GBP is a shadow specialist. USD/JPY is shadow only.',
@@ -1073,11 +1265,12 @@ export async function readForexState(pool, { now = Date.now,
     feedNote: state === 'awaiting-feed'
       ? 'Built, tested and waiting for its data feed. Once the Twelve Data key is in Vercel and the site has redeployed, the next 5-minute boundary starts checking on its own; Telegram delivery still follows Franklin\'s on/off switch.'
       : state === 'closed'
-        ? 'The forex market is closed for the weekend (Friday 22:00 to Sunday 22:00 UTC). No stale signals, no Saturday confidence.'
+        ? `The forex market is closed (${clock.closedReason || 'weekend closure'}, Friday 22:00 to Sunday 22:00 UTC plus Christmas, New Year and Good Friday holiday closures from 22:00 UTC the evening before). No stale signals, no closed market confidence.`
         : state === 'rollover'
           ? 'Daily rollover right now (22:00–24:00 UTC). Candidates get logged under the rollover flag, but nothing counts toward the record.'
           : `Telegram delivery approved by Franklin on 2026-12-29, behind his on/off switch. Twelve Data publishes a closed forex candle late (first seen 17-40 seconds after the close), so the engine polls 35 seconds past each 5-minute boundary and retries once at +50 seconds only for a pair whose candle is still unpublished (capped at ${FOREX_RETRY_DAILY_CAP} retry credits a day, inside the free budget while shadow pairs continue to be measured). A signal older than ${FOREX_SEND_MAX_AGE_MS / 1000} seconds at send time is shadow-logged, never sent stale — entering a minute late measured 50.5-52.5% pooled.`, 
     telegramHistoryCount: Number(telegramHistoryCount) || 0,
+    confirmationShadow: confirmationShadowRecord(confirmationRows, now()),
     telegramHistory,
     history: telegramHistory,
   };
